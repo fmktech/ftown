@@ -71,13 +71,22 @@ export type DirectMessage =
   | { kind: 'hello'; clientId: string; protocolVersion: number }
   | { kind: 'hello_ack'; bridgeId: string; protocolVersion: number }
   /** Bridge → client, once the channel is authorized: what this channel offers beyond terminal frames. Unknown to older clients, which ignore it. */
-  | { kind: 'capabilities'; commands: boolean }
-  | { kind: 'attach'; sessionId: string }
+  | { kind: 'capabilities'; commands: boolean; /** Input can be numbered, see `attach`. */ numberedInput?: boolean }
+  /**
+   * A terminal that numbers its input names itself by a random `writer`, counts its attaches in `a`, and says the last number it has
+   * `sent`. It is answered with `written`, and from then on its input is taken only from this connection.
+   */
+  | { kind: 'attach'; sessionId: string; writer?: string; a?: number; sent?: number }
+  /**
+   * Bridge → client: `n` is the last input of this writer that was handed to the terminal. Nothing after it was, or will be before the
+   * next attach. Comes at once after attach `a`, before the screen, and when input was refused. `unknown`: nobody can say any more.
+   */
+  | { kind: 'written'; sessionId: string; writer: string; a: number; n: number; unknown?: true }
   | { kind: 'detach'; sessionId: string }
   /** Full serialized screen; resets the output stream for the session. */
   | { kind: 'screen'; sessionId: string; data: string; seq: number }
   | { kind: 'output'; sessionId: string; data: string; seq: number }
-  | { kind: 'input'; sessionId: string; data: string }
+  | { kind: 'input'; sessionId: string; data: string; writer?: string; n?: number }
   | { kind: 'resize'; sessionId: string; cols: number; rows: number }
   | { kind: 'ping' }
   | { kind: 'pong' };

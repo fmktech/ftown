@@ -46,7 +46,9 @@ import {
 // HybridTerminalTransport does not exist yet — this import is expected to fail until
 // A3 lands it. Only the class is imported; its options/peer/centrifuge types are
 // deliberately not, per the note above.
-import { DIRECT_ADDRESSES_STORAGE_KEY, HybridTerminalTransport, LOCAL_PORTS_STORAGE_KEY } from './hybrid-terminal-transport';
+import { MAX_WS_DATA_CHARS } from '../../../../bridge/src/workspace/pq/session-protocol';
+import { DIRECT_ADDRESSES_STORAGE_KEY, HybridTerminalTransport, LOCAL_PORTS_STORAGE_KEY, MAX_INPUT_PIECE_CHARS } from './hybrid-terminal-transport';
+import { InputWriter } from './input-writer';
 
 interface PeerFactoryOpts {
   bridgeId: string;
@@ -554,6 +556,20 @@ describe('HybridTerminalTransport', () => {
     publishCommand.mockClear();
     await vi.advanceTimersByTimeAsync(WATCH_HEARTBEAT_MS);
     expect(watchCommands()).toEqual(watches);
+  });
+
+  it('sends a large paste in pieces that fit one message, in order and with whole characters', async () => {
+    const { transport } = makeTransport((opts) => new FakePeer(opts.bridgeId));
+    transport.subscribeTerminal('session-1', 'bridge-1', handlers());
+    await flush();
+    const paste = 'a' + '\u{1F600}'.repeat(150_000);
+    transport.sendInput('session-1', paste);
+    transport.sendInput('session-1', '\r');
+    const pieces = FakePeer.instances[0].sendInputCalls.map(([, data]) => data);
+    expect(pieces.join('')).toBe(paste + '\r');
+    expect(pieces.every(piece => piece.length <= MAX_INPUT_PIECE_CHARS && piece.isWellFormed())).toBe(true);
+    // Sealed: at worst six characters each as JSON, and a third more in base64, beside the envelope.
+    expect(Math.ceil(MAX_INPUT_PIECE_CHARS * 6 * 4 / 3) + 10_000).toBeLessThan(MAX_WS_DATA_CHARS);
   });
 
   it('routes sendInput/sendResize to the active path (peer frame vs terminal-input publish)', async () => {
@@ -2003,6 +2019,15 @@ describe('HybridTerminalTransport — transport upgrade (transport-upgrade-adden
     expect(transport.getMode('session')).toBe('unavailable');
     expect(centrifuge.subs.size).toBe(0);
     expect(publishCommand).not.toHaveBeenCalled();
+  });
+
+  it.each([[false, 'a connection that comes back'], [true, 'the change from the LAN hub to a connection']])('hands on what numbers the input, hub %s: %s', async soloHub => {
+    const webrtcMode: { value: 'resolve' | 'reject' } = { value: 'reject' };
+    const { transport } = makeUpgradeTransport({ webrtcMode, loopbackMode: { value: 'reject' }, advert: { value: null }, soloHub });
+    const writer = new InputWriter({ screen: () => null, place: () => 1, notWritten: vi.fn(), lost: vi.fn(), changed: vi.fn() });
+    transport.subscribeTerminal('session', 'bridge-1', { ...handlers(), writer });
+    await flush(); webrtcMode.value = 'resolve'; await vi.advanceTimersByTimeAsync(1000);
+    expect(FakePeer.instances.at(-1)!.attachCalls[0][1].writer).toBe(writer);
   });
 
   it('(T1) lands on centrifugo, both rungs failing: backoff re-runs the ladder and walks/repeats the array', async () => {

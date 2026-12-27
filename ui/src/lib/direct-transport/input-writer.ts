@@ -1,0 +1,225 @@
+import type { DirectMessage } from './contract';
+
+/** A text that nobody confirmed is dropped after this time: it can be a password. */
+export const KEEP_MS = 5 * 60_000;
+/** More is sent, but not kept: then only the beginning can be offered again. */
+export const MAX_KEPT_CHARS = 1_000_000;
+/** Pause before asking again after a refusal: a session that has ended refuses every key. */
+export const REFUSED_MS = 1_000;
+/** Timers stand still while the computer sleeps, the clock does not: it is looked at this often. */
+const LOOK_MS = 5_000;
+
+type Written = Extract<DirectMessage, { kind: 'written' }>;
+
+/** Typed input that was sent and not confirmed. */
+interface Kept {
+  n: number;
+  /** The attach it was sent after. */
+  a: number;
+  /** Its number on the connection, for the answers to pings. */
+  mark: number;
+  /** Null: too much to keep. */
+  data: string | null;
+  characters: number;
+  at: number;
+  screen: string | null;
+  place: number;
+}
+
+/** Where input belongs among what waits: the earliest place of its parts, since a text sent later can have been typed before, and the place of the last one. */
+export interface Span { from: number; to: number }
+
+/** Input the computer has not written. `parts` begin with the first of it. */
+export interface NotWritten {
+  parts: string[];
+  /** The screen the first of it was typed for, and when. */
+  screen: string | null;
+  at: number;
+  /** The computer refused it, so it must not go by itself again. */
+  refused: boolean;
+  /** Something behind it was too large to keep: what was typed later does not follow on it. */
+  cut: boolean;
+  span: Span;
+}
+
+/**
+ * Numbers what one terminal sends, and keeps typed input until the computer has it. When a connection ends, nobody knows how much of it
+ * arrived. The next attach asks, and the answer (`written`) is final: the rest was not written and never will be, so it can be sent again.
+ * Until then nothing of this terminal may leave. Lives as long as the terminal is on the page, across connections. In memory only.
+ */
+export class InputWriter {
+  private id = newId();
+  private a = 0;
+  private n = 0;
+  /** `open`: input can go. `unconfirmed`: the connection ended. `asked`: an attach is not answered. `refused`: the computer takes nothing until the next attach. */
+  private state: 'open' | 'unconfirmed' | 'asked' | 'refused' = 'open';
+  /** What the computer on this connection does. `plain`: it takes no further writer, so nothing is numbered. */
+  private mode: 'unknown' | 'numbered' | 'old' | 'plain' = 'unknown';
+  /** Whether the computer numbered input when it last said so. */
+  private numbered = false;
+  private line?: object;
+  private answered = false;
+  private sentBefore = 0;
+  private kept: Kept[] = [];
+  private size = 0;
+  private disposed = false;
+  private timer?: ReturnType<typeof setTimeout>;
+  private retry?: ReturnType<typeof setTimeout>;
+
+  constructor(private readonly deps: {
+    /** What the person sees now. */
+    screen(): string | null;
+    /** Where what is sent now belongs if it comes back. */
+    place(): number;
+    notWritten(rest: NotWritten): void;
+    /** Nobody can say any more whether typed input arrived. */
+    lost(): void;
+    /** `free` or `unconfirmed` may have changed. */
+    changed(): void;
+  }) {}
+
+  /** Whether input may be sent, as far as this terminal is concerned. */
+  get free(): boolean { return this.state === 'open'; }
+
+  /** Whether input sent on a dead connection can be found out and sent again. */
+  get numbers(): boolean { return this.numbered; }
+
+  /** Characters that may or may not have arrived, while this is being found out. */
+  get unconfirmed(): number { return this.free ? 0 : this.kept.reduce((sum, input) => sum + input.characters, 0); }
+
+  /** Where the input belongs that `unconfirmed` counts. */
+  get span(): Span | null { return this.free || !this.kept.length ? null : spanOf(this.kept); }
+
+  /** Whether this finds out, or has found out, what became of numbered input on a connection that ended. */
+  get follows(): boolean { return !this.disposed && this.mode !== 'plain'; }
+
+  /** What the attach on this connection carries. */
+  attach(line: object): { writer?: string; a?: number; sent?: number } {
+    clearTimeout(this.retry);
+    const same = line === this.line;
+    this.line = line;
+    if (this.mode === 'plain') { this.state = 'open'; return {}; }
+    if (!same) this.mode = 'unknown';
+    // On the same connection, and before anything was sent, input can follow at once: the connection keeps the order.
+    if (this.n === 0) this.state = 'open';
+    else if (!same || !this.free) this.state = 'asked';
+    this.a++; this.answered = false; this.sentBefore = this.n;
+    if (!this.free) this.deps.changed();
+    return { writer: this.id, a: this.a, sent: this.n };
+  }
+
+  /** What the input carries; null when it must not be sent. `mark`: its number on the connection. */
+  send(line: object, data: string, typed: boolean, mark: number): { writer?: string; n?: number } | null {
+    if (this.mode === 'old' || this.mode === 'plain' || line !== this.line) return {};
+    if (!this.free) { if (typed) this.keep(data, { n: Infinity, a: 0, mark: Infinity }); return null; }
+    this.n++;
+    if (typed) this.keep(data, { n: this.n, a: this.a, mark });
+    return { writer: this.id, n: this.n };
+  }
+
+  private keep(data: string, where: Pick<Kept, 'n' | 'a' | 'mark'>): void {
+    const fits = this.size + data.length <= MAX_KEPT_CHARS;
+    if (fits) this.size += data.length;
+    this.kept.push({ ...where, data: fits ? data : null, characters: [...data].length, at: Date.now(), screen: this.deps.screen(), place: this.deps.place() });
+  }
+
+  /**
+   * The answer to a ping: everything on this connection up to `mark` has arrived. Of input sent before the last attach only the answer
+   * to that attach tells: it may have been refused.
+   */
+  arrived(line: object, mark: number): void {
+    if (line === this.line) this.settle(input => input.a === this.a && input.mark <= mark);
+  }
+
+  /** `again` sends another attach on this connection. */
+  written(line: object, { writer, a, n, unknown }: Written, again: () => void): void {
+    // One refusal is enough: the page may have noticed it before the computer's report comes.
+    if (line !== this.line || writer !== this.id || a !== this.a || this.state === 'refused') return;
+    this.mode = 'numbered'; this.numbered = true;
+    const first = !this.answered;
+    this.answered = true;
+    if (unknown) { this.start(this.sentBefore === 0, again); return; }
+    this.settle(input => input.n <= n);
+    if (first && !this.kept.some(input => input.a < a)) {
+      if (!this.free) { this.n = n; this.state = 'open'; this.deps.changed(); }
+      return;
+    }
+    // Asked after a connection ended: the rest goes on from here. Otherwise the computer has refused something.
+    const refused = !first || this.free;
+    this.n = n;
+    this.state = refused ? 'refused' : 'open';
+    if (refused) this.retry = setTimeout(again, REFUSED_MS);
+    this.giveBack(refused);
+    this.deps.changed();
+  }
+
+  /** The computer does not know this writer any more, or takes no new one. */
+  private start(full: boolean, again: () => void): void {
+    if (full) { this.mode = 'plain'; this.numbered = false; this.state = 'refused'; this.giveBack(true); }
+    else {
+      this.id = newId(); this.a = this.n = 0; this.state = 'refused';
+      if (this.drop()) this.deps.lost();
+    }
+    again();
+    this.deps.changed();
+  }
+
+  /** The computer on this connection cannot number input. */
+  old(line: object): void {
+    if (line !== this.line) return;
+    this.mode = 'old'; this.numbered = false; this.state = 'open';
+    const before = this.kept.some(input => input.a < this.a);
+    this.clear();
+    if (before) this.deps.lost();
+    this.deps.changed();
+  }
+
+  /** The connection ended. */
+  ended(line: object): void {
+    if (line !== this.line) return;
+    clearTimeout(this.retry);
+    if (!this.kept.length) return;
+    this.state = 'unconfirmed';
+    this.look();
+    this.deps.changed();
+  }
+
+  /** Forgets the text, and says whether there was any. */
+  drop(): boolean {
+    const typed = this.kept.length > 0;
+    this.clear();
+    return typed;
+  }
+
+  dispose(): void { this.disposed = true; clearTimeout(this.retry); this.clear(); }
+
+  private clear(): void { clearTimeout(this.timer); this.kept = []; this.size = 0; }
+
+  private settle(done: (input: Kept) => boolean): void {
+    this.kept = this.kept.filter(input => {
+      if (!done(input)) return true;
+      this.size -= input.data?.length ?? 0;
+      return false;
+    });
+  }
+
+  private giveBack(refused: boolean): void {
+    const rest = this.kept;
+    this.clear();
+    if (!rest.length) return;
+    const end = rest.findIndex(input => input.data === null);
+    const parts = (end < 0 ? rest : rest.slice(0, end)).map(input => input.data!);
+    this.deps.notWritten({ parts, screen: rest[0].screen, at: rest[0].at, refused, cut: end >= 0, span: spanOf(rest) });
+  }
+
+  private look(): void {
+    clearTimeout(this.timer);
+    if (this.free || !this.kept.length) return;
+    const left = this.kept.at(-1)!.at + KEEP_MS - Date.now();
+    if (left <= 0) { this.drop(); this.deps.lost(); this.deps.changed(); }
+    else this.timer = setTimeout(() => this.look(), Math.min(LOOK_MS, left));
+  }
+}
+
+function spanOf(inputs: Kept[]): Span { return { from: inputs.reduce((least, input) => Math.min(least, input.place), Infinity), to: inputs.at(-1)!.place }; }
+function newId(): string { return crypto.randomUUID(); }

@@ -36,6 +36,7 @@ import { AddressInfo } from 'node:net';
 import WebSocket from 'ws';
 
 import { LoopbackPeerServer } from './loopback-server.js';
+import { InputWriters } from './input-writers.js';
 import { DIRECT_PROTOCOL_VERSION } from './contract.js';
 import type { DirectMessage } from './contract.js';
 import { waitUntil } from '../wait-until.test.js';
@@ -60,6 +61,7 @@ interface Harness {
 async function startHarness(overrides?: {
   attachScreens?: Map<string, string>;
   onAttach?: (sessionId: string, deliver: (screen: string) => void) => string | void;
+  writers?: InputWriters;
 }): Promise<Harness> {
   const httpServer = createServer();
   const directory = await mkdtemp(join(tmpdir(), 'ftown-loopback-unit-'));
@@ -76,6 +78,7 @@ async function startHarness(overrides?: {
     bridgeId: BRIDGE_ID,
     onInput: (sessionId: string, data: string) => onInputCalls.push([sessionId, data]),
     onResize: (sessionId: string, cols: number, rows: number) => onResizeCalls.push([sessionId, cols, rows]),
+    writers: overrides?.writers,
     onAttach: overrides?.onAttach ?? ((sessionId: string) => attachScreens.get(sessionId) ?? ''),
   });
   loopback.attach(httpServer);
@@ -340,6 +343,67 @@ describe('LoopbackPeerServer hello gating (L3)', () => {
     assert.deepStrictEqual(h.onInputCalls, [['sess-1', 'ls\n']]);
     assert.deepStrictEqual(h.onResizeCalls, [['sess-1', 80, 24]]);
     socket.close();
+  });
+});
+
+describe('LoopbackPeerServer numbered input', () => {
+  const WRITER = 'writer-0123456789';
+  async function numbered(onAttach?: () => string | void) {
+    const typed: string[] = []; const state = { accepts: true };
+    const writers = new InputWriters({ write: (_id, data) => { if (state.accepts) typed.push(data); return state.accepts; }, startOf: () => 1 });
+    const h = await startHarness({ writers, ...(onAttach && { onAttach }) }); h.attachScreens.set('sess-1', 'SCREEN');
+    const open = async () => {
+      const socket = await handshake(h.port);
+      assert.deepStrictEqual(await waitForMessage(socket), { kind: 'capabilities', commands: false, numberedInput: true });
+      const send = (frame: DirectMessage) => { socket.send(JSON.stringify(frame)); };
+      return { socket, send, next: () => waitForMessage(socket),
+        attach: (a: number, sent: number) => send({ kind: 'attach', sessionId: 'sess-1', writer: WRITER, a, sent }),
+        input: (n: number, data: string) => send({ kind: 'input', sessionId: 'sess-1', writer: WRITER, n, data }) };
+    };
+    return { h, typed, state, open };
+  }
+  const written = (a: number, n: number) => ({ kind: 'written', sessionId: 'sess-1', writer: WRITER, a, n });
+
+  it('answers the attach before the screen, and a second connection learns what the first one brought', async () => {
+    const t = await numbered();
+    try {
+      const one = await t.open(); one.attach(1, 0);
+      assert.deepStrictEqual(await one.next(), written(1, 0)); assert.strictEqual((await one.next()).kind, 'screen');
+      one.input(1, 'a'); one.input(2, 'b'); one.send({ kind: 'ping' }); assert.strictEqual((await one.next()).kind, 'pong');
+      const two = await t.open(); two.attach(2, 4);
+      assert.deepStrictEqual(await two.next(), written(2, 2)); assert.strictEqual((await two.next()).kind, 'screen');
+      one.input(3, 'late'); one.send({ kind: 'ping' }); assert.strictEqual((await one.next()).kind, 'pong');
+      two.input(3, 'c'); two.send({ kind: 'ping' }); assert.strictEqual((await two.next()).kind, 'pong');
+      assert.deepStrictEqual(t.typed, ['a', 'b', 'c']);
+    } finally { await stopHarness(t.h); }
+  });
+
+  it('lets go of the writer when the page leaves the terminal and when the connection ends', async () => {
+    const calls: unknown[] = [];
+    class Watched extends InputWriters {
+      override detach(line: object, sessionId: string) { calls.push(sessionId); super.detach(line, sessionId); }
+      override end(line: object) { calls.push('end'); super.end(line); }
+    }
+    const h = await startHarness({ writers: new Watched({ write: () => true, startOf: () => 1 }) });
+    try {
+      const socket = await handshake(h.port);
+      socket.send(JSON.stringify({ kind: 'detach', sessionId: 'sess-1' } satisfies DirectMessage)); await waitUntil(() => calls.length === 1);
+      socket.close(); await waitUntil(() => calls.length === 2); assert.deepStrictEqual(calls, ['sess-1', 'end']);
+    } finally { await stopHarness(h); }
+  });
+
+  it('answers also when no screen comes', async () => {
+    const t = await numbered(() => undefined);
+    try { const one = await t.open(); one.attach(1, 0); assert.deepStrictEqual(await one.next(), written(1, 0)); } finally { await stopHarness(t.h); }
+  });
+
+  it('tells of refused input before the pong that would confirm it', async () => {
+    const t = await numbered();
+    try {
+      const one = await t.open(); one.attach(1, 0); await one.next(); await one.next();
+      t.state.accepts = false; one.input(1, 'a'); one.input(2, 'b'); one.send({ kind: 'ping' });
+      assert.deepStrictEqual(await one.next(), written(1, 0)); assert.strictEqual((await one.next()).kind, 'pong');
+    } finally { await stopHarness(t.h); }
   });
 });
 
