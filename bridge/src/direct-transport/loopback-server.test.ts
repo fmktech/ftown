@@ -41,7 +41,7 @@ import { betweenSequences, catchUpScreen } from '../stored-screen.js';
 import { LoopbackPeerServer } from './loopback-server.js';
 import { InputWriters } from './input-writers.js';
 import { WAITING_BYTES } from './line-pace.js';
-import { DIRECT_PROTOCOL_VERSION } from './contract.js';
+import { DIRECT_PROTOCOL_VERSION, PING_INTERVAL_MS } from './contract.js';
 import type { DirectMessage } from './contract.js';
 import { HUNG_MS, waitUntil } from '../wait-until.test.js';
 
@@ -778,16 +778,29 @@ describe('LoopbackPeerServer missing Origin header (L1)', () => {
   });
 });
 
-// Keepalive-death coverage gap (reviewed, intentionally not tested here):
-// the implementation pings on the imported PING_INTERVAL_MS constant (15_000 ms,
-// contract.ts) with MAX_MISSED_PINGS = 2, so a socket that never answers is only
-// torn down after ~30-45 s of real time — far over this suite's budget — and
-// LoopbackPeerServerOptions exposes no timer/interval injection point (unlike
-// WatchRegistry's injectable clock). Making this testable requires the
-// implementation to accept an injectable `pingIntervalMs` (or scheduler/clock)
-// in its options. Until then, only the ping/pong protocol conformance (server
-// answers `ping` with `pong`; `pong` resets the miss counter) is reachable from
-// contract tests; the death path runs only in production.
+describe('LoopbackPeerServer and a page that does not answer pings', () => {
+  for (const says of ['input', 'ping'] as const) it(`stays connected while its ${says} arrives, and is let go once nothing comes`, async t => {
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    const h = await startHarness({ onAttach: () => 'screen' });
+    try {
+      const socket = await handshake(h.port), closed = waitForClose(socket);
+      socket.send(JSON.stringify({ kind: 'attach', sessionId: 's' }));
+      assert.equal((await waitForMessage(socket)).kind, 'screen');
+      for (let i = 1; i <= 6; i++) {
+        t.mock.timers.tick(PING_INTERVAL_MS);
+        assert.ok(h.loopback.hasAttachedPeers('s'), `gone after ${i} pings`);
+        socket.send(JSON.stringify(says === 'input' ? { kind: says, sessionId: 's', data: 'x' } : { kind: says }));
+        if (says === 'input') await waitUntil(() => h.onInputCalls.length === i);
+        else assert.deepEqual(await waitForMessage(socket), { kind: 'pong' });
+      }
+      t.mock.timers.tick(2 * PING_INTERVAL_MS);
+      assert.ok(h.loopback.hasAttachedPeers('s'));
+      t.mock.timers.tick(PING_INTERVAL_MS);
+      assert.ok(!h.loopback.hasAttachedPeers('s'));
+      await closed;
+    } finally { await stopHarness(h); }
+  });
+});
 
 describe('LoopbackPeerServer and a page that reads too slowly', () => {
   const PORTION = 'x'.repeat(32_000);

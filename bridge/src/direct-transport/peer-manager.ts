@@ -283,6 +283,8 @@ class DirectPeer {
     } catch {
       return;
     }
+    // Whatever the page says shows that it is there. On a slow line its pong waits behind the keys it has sent.
+    if (this.helloOk) this.missedPings = 0;
     switch (msg.kind) {
       case 'hello': {
         if (msg.protocolVersion !== DIRECT_PROTOCOL_VERSION) {
@@ -335,12 +337,8 @@ class DirectPeer {
         this.send({ kind: 'pong' });
         return;
       }
-      case 'pong': {
-        this.missedPings = 0;
-        return;
-      }
       default:
-        // Unknown kind ⇒ ignore.
+        // A pong is only a sign of life. Unknown kind ⇒ ignore.
         return;
     }
   }
