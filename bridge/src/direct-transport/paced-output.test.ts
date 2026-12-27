@@ -1,7 +1,7 @@
 import { it } from 'node:test';
 import assert from 'node:assert/strict';
 import { ENVELOPE_BYTES, LinePace, MOST_BYTES, sealedBytes, START_BYTES, WAITING_BYTES } from './line-pace.js';
-import { PacedOutput } from './paced-output.js';
+import { ASK_EVERY_MS, PacedOutput } from './paced-output.js';
 
 const KB = 1000, MB = 1_000_000;
 type Line = { speed: number; rtt: number; then?: { at: number; speed: number }; silent?: boolean };
@@ -173,9 +173,19 @@ it('answers that arrive in bunches do not make a steady line look faster than it
 });
 
 it('an answer that is faster than all before tells the way, not the speed', () => {
+  for (const bytes of [9000, 40_000]) {
+    let now = 0; const pace = new LinePace(() => now);
+    for (let way = 100; way > 50; way -= 5) { pace.wrote(bytes); pace.ask(); now += way; pace.answered(); now += 1000; }
+    assert.equal(pace.speed, undefined);
+  }
+});
+
+it('a way that has become longer is known half a minute later, and its answers are not late any more', () => {
   let now = 0; const pace = new LinePace(() => now);
-  for (let way = 100; way > 50; way -= 5) { pace.wrote(9000); pace.ask(); now += way; pace.answered(); now += 1000; }
-  assert.equal(pace.speed, undefined);
+  const little = (way: number, seconds: number) => { for (const end = now + seconds * 1000; now < end;) { pace.wrote(500); pace.ask(); now += way; pace.answered(); now += 200; } };
+  const lateAfter = (ms: number) => { pace.wrote(500); pace.ask(); now += ms; const late = pace.lateIn === 0; pace.answered(); return late; };
+  little(50, 5); assert.equal(lateAfter(800), true);
+  little(800, 32); assert.equal(lateAfter(900), false); assert.equal(lateAfter(1400), true);
 });
 
 it('answers that come together after the line stood still do not make a good line slow', () => {
@@ -229,8 +239,8 @@ it('a page that answers and then falls silent is noticed, also when nothing more
   output.asked(); asked++; until(40); answer(1);
   for (let i = 0; i < 6; i++) { until(50 + i * 50); output.push('s', 'x'.repeat(8000)); }
   for (const ms of [800, 1400]) { until(ms); answer(1); }
+  until(2000); answer(1); // the line is known, and the page is late
   for (let i = 0; i < 100; i++) output.push('s', 'x'.repeat(8000));
-  until(2000); answer(1); // the line is known now, and the page is late
   until(2050); answer(asked); // here is what it had not answered: it is not late
   until(2101); assert.equal(skips, 0);
   until(5000); assert.equal(skips, 1);
@@ -244,13 +254,13 @@ it('what was measured long ago does not count: a line that has turned slow is kn
   carry(400 * KB, 20 * KB); assert.equal(pace.slow, true);
 });
 
-it('however fast a line is, the page is asked 25 times a second at most, and nothing stands still between two questions', () => {
+it('however fast a line is, the page is asked every 60 ms at most, and nothing stands still between two questions', () => {
   for (const rtt of [1, 30]) {
     const w = world({ speed: 100 * MB, rtt }); let expected = 0;
     for (let ms = 1000; ms < 11_000; ms += 5) w.at(ms, () => { expected += 10_000; w.print('x'.repeat(10_000)); }); // 2 MB a second
     w.run();
     assert.equal(w.seen.skips, 0); assert.equal(w.text().length, expected);
-    assert.ok(w.seen.pings <= 10 * 25 + 5, String(w.seen.pings));
+    assert.ok(w.seen.pings <= 10_000 / ASK_EVERY_MS + 5, String(w.seen.pings));
     assert.ok(w.seen.age <= 200, String(w.seen.age));
   }
 });

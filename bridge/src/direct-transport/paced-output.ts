@@ -1,8 +1,8 @@
 import { ENVELOPE_BYTES, LinePace, sealedBytes, WAITING_BYTES } from './line-pace.js';
 
 const LOOK_AGAIN_MS = 100;
-/** Not more than one question in this time, of all pages together. Each answer is a message that the computer remembers for a minute, and it remembers a limited number. */
-const ASK_EVERY_MS = 40;
+/** Not more than one question in this time, of all pages together. */
+export const ASK_EVERY_MS = 60;
 const ASKED_LATELY_MS = 1_000;
 /** Output that follows an input this soon is not held back: it may be the letter somebody has typed. */
 const TYPED_MS = 300;
