@@ -168,7 +168,7 @@ describe('ProcessRunner pre-attachment dimensions', () => {
     runner.hasTmuxSession = id => id === 'restored';
     assert.equal(runner.resize('unknown', 90, 25), false);
     runner.resize('restored', 126, 35);
-    for (const [cols, rows] of [[0, 35], [126, -1], [NaN, 35], [126, Infinity], [80.5, 35], [126, 2.5]]) assert.equal(runner.resize('restored', cols, rows), false);
+    for (const [cols, rows] of [[0, 35], [126, -1], [NaN, 35], [126, Infinity], [80.5, 35], [126, 2.5], [1001, 35], [126, 1001]]) assert.equal(runner.resize('restored', cols, rows), false);
     assert.equal(runner.resize('../invalid', 80, 24), false);
     runner.reattach('restored');
     runner.hasTmuxSession = () => true;

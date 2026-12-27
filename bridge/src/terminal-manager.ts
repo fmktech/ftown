@@ -1,6 +1,7 @@
 import xtermHeadless, { type Terminal as TerminalType } from '@xterm/headless';
 import serializeAddon from '@xterm/addon-serialize';
 
+import { isTerminalSize } from './terminal-size.js';
 import { cutLongLines, storedScreen } from './stored-screen.js';
 import { FTOWN_XTERM_THEME } from './xterm-theme.js';
 
@@ -188,7 +189,7 @@ export class TerminalManager {
   }
 
   resize(sessionId: string, cols: number, rows: number): void {
-    if (!/^[A-Za-z0-9_-]{1,200}$/.test(sessionId) || !Number.isSafeInteger(cols) || !Number.isSafeInteger(rows) || cols < 1 || rows < 1) return;
+    if (!/^[A-Za-z0-9_-]{1,200}$/.test(sessionId) || !isTerminalSize(cols, rows)) return;
     const managed = this.terminals.get(sessionId);
     if (managed) {
       const size = managed.next = { cols, rows };

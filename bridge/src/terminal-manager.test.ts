@@ -40,7 +40,7 @@ describe('TerminalManager pre-attachment dimensions', () => {
   it('keeps the latest valid pending size, ignores invalid input and clears intent on destroy', () => {
     const manager = new TerminalManager();
     manager.resize('s1', 90, 30); manager.resize('s1', 126, 35);
-    for (const [cols, rows] of [[0, 35], [126, -1], [NaN, 35], [126, Infinity], [80.5, 35], [126, 2.5]]) manager.resize('s1', cols, rows);
+    for (const [cols, rows] of [[0, 35], [126, -1], [NaN, 35], [126, Infinity], [80.5, 35], [126, 2.5], [1001, 35], [126, 1001]]) manager.resize('s1', cols, rows);
     manager.write('s1', '');
     try {
       assert.deepEqual(manager.getSize('s1'), { cols: 126, rows: 35 });
@@ -241,6 +241,21 @@ describe('output that came before a change of size', () => {
       assert.deepEqual(text(inTurn), ['KEPT', 'x'.repeat(60), 'x'.repeat(40)]);
       assert.equal(inTurn.serialize('s', 100), waited.serialize('s', 100));
     } finally { inTurn.destroy('s'); waited.destroy('s'); }
+  });
+
+  it('only sizes up to 1000 by 1000 are taken, whether output is unread or not', async () => {
+    const manager = new TerminalManager();
+    try {
+      manager.resize('s', 120, 20); manager.write('s', 'text');
+      for (const unread of [true, false]) {
+        for (const [cols, rows] of [[1001, 20], [120, 1001]] as const) manager.resize('s', cols, rows);
+        assert.deepEqual(manager.getSize('s'), { cols: 120, rows: 20 }, `unread: ${unread}`);
+        await parsed(manager);
+      }
+      manager.resize('s', 1000, 1000);
+      assert.deepEqual(manager.getSize('s'), { cols: 1000, rows: 1000 });
+      assert.deepEqual(text(manager), ['text']);
+    } finally { manager.destroy('s'); }
   });
 
   it('several changes: output between them is read at its own size, and the last one stays', async () => {
