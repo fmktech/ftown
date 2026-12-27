@@ -17,11 +17,11 @@ import { ReloadButton, useVisibleSeconds } from '@/components/StartGuard';
 import { startGuard } from '@/lib/start-guard';
 import { InviteDevice } from './InviteDevice';
 
-/** Promises only what is so: a computer whose address is not known drops out with the internet. */
+/** Promises only what is so: a computer whose address is not known drops out with the internet, and a known address says nothing about where this device is. */
 function NoInternet({ computers }: { computers: readonly WorkspaceComputer[] }) {
-  const near = computers.filter(computer => computer.online && computer.nearby).map(computer => computer.label);
+  const near = computers.filter(computer => computer.nearby).map(computer => computer.label);
   const text = computers.every(computer => computer.nearby) ? 'No internet. Computers on this network stay reachable.'
-    : near.length ? `No internet. On this network ftown can reach: ${near.join(', ')}.` : 'No internet. ftown does not know yet how to reach your computers over this network.';
+    : near.length ? `No internet. Only these stay reachable, if they are on this network: ${near.join(', ')}.` : 'No internet. ftown does not know yet how to reach your computers over this network.';
   return <p role="status" className="shrink-0 border-b border-[var(--border-muted)] bg-[var(--bg-surface)] px-4 py-2 text-sm">{text}</p>;
 }
 

@@ -66,7 +66,9 @@ it('says that there is no internet, and whether computers on this network can be
   const show = (next: typeof computers) => act(() => { computers = next; for (const fn of listeners) fn(); });
   const old = { label: 'Old', online: true, nearby: false };
   show([...computers, old]);
-  expect(screen.getByRole('status').textContent).toBe('No internet. On this network ftown can reach: New.');
+  expect(screen.getByRole('status').textContent).toBe('No internet. Only these stay reachable, if they are on this network: New, Asleep.');
+  show([old, { label: 'Asleep', online: false, nearby: true }]);
+  expect(screen.getByRole('status').textContent).toBe('No internet. Only these stay reachable, if they are on this network: Asleep.');
   show([old]);
   expect(screen.getByRole('status').textContent).toBe('No internet. ftown does not know yet how to reach your computers over this network.');
   internet(true);
