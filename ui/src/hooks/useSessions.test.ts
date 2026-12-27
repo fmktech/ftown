@@ -9,6 +9,7 @@ import { useSessions, mergeSessionSnapshot } from "./useSessions";
 import { useBridgeRpc } from "./useBridgeRpc";
 import type { MessageClient, MessageEvents, MessageSubscription } from "@/lib/message-client";
 import type { SecureEndpointRuntime } from "@/lib/secure-endpoint-runtime";
+import { WorkspaceMessageClient } from "@/lib/pq/workspace-message-client";
 import { SessionList } from "@/components/SessionList";
 
 const row = (id: string, bridgeId = "a", extra: Partial<Session> = {}): Session => ({
@@ -929,6 +930,30 @@ describe("one question for the sessions of each computer", () => {
     const h = setup(); const start = h.commands.length;
     for (const id of computers) connects(h, id);
     expect(owners(lists(h, start))).toEqual(computers);
+  });
+
+  it("asks once when the computer is there before the page, over the real workspace client", async () => {
+    const asked: string[] = [];
+    const runtime = { ownerId: "w", identity: null, snapshot: () => [], onChange: () => () => {}, state: () => ({ status: "ready" }) } as unknown as SecureEndpointRuntime;
+    const computer = (id: string) => ({ boot: { bridgeId: id, userId: "w", ownerId: "w", relayUserId: "w", endpoint: { ownerId: "w" } }, device: { bridgeId: id }, securityRuntime: runtime,
+      presence: () => ({ clients: {} }), removeSubscription() {},
+      newSubscription: () => { const on = new Map<string, (ctx: object) => void>(); return { on: (event: string, listener: (ctx: object) => void) => on.set(event, listener),
+        subscribe: () => on.get("subscribed")?.({ recovered: false }), unsubscribe() {}, removeAllListeners() {} }; },
+      command: async (command: Command) => { if (command.type === "list_sessions") asked.push(id); return { requestId: command.requestId, success: true, data: { bridgeId: id, sessions: [row("s", id)] } }; } });
+    const client = new WorkspaceMessageClient(runtime);
+    client.add(computer("a") as never);
+    const { result, unmount } = renderHook(() => useSessions(client, "w", useBridgeRpc(client, "w")));
+    await act(() => vi.advanceTimersByTimeAsync(1_500));
+    act(() => result.current.refreshSessions("a", true)); // its connection is reported as usable only now
+    await act(() => vi.advanceTimersByTimeAsync(1_500));
+    expect(asked).toEqual(["a"]); expect(result.current.sessions).toHaveLength(1);
+    act(() => client.add(computer("b") as never)); act(() => result.current.refreshSessions("b", true));
+    await act(() => vi.advanceTimersByTimeAsync(1_500));
+    expect(asked).toEqual(["a", "b"]);
+    // After a gap it is asked again.
+    act(() => { client.remove("a"); client.add(computer("a") as never); }); act(() => result.current.refreshSessions("a", true));
+    await act(() => vi.advanceTimersByTimeAsync(1_500));
+    expect(asked).toEqual(["a", "b", "a"]); unmount();
   });
 
   it("asks a computer anew when it connects again, though the first question has no answer", () => {
