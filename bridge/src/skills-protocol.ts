@@ -118,7 +118,7 @@ export const SKILLS_DELETE_SINCE = '0.30.134';
 /** First bridge version that shares a skill with other accounts on each computer. */
 /** A page sent a change for something that it had not shown: nothing was planned or changed. */
 export const SKILL_CHANGED = 'This has changed since you looked';
-export const SKILLS_PER_COMPUTER_SINCE = '0.30.141';
+export const SKILLS_PER_COMPUTER_SINCE = '0.30.142';
 /** First bridge version that deletes earlier versions when a person asks for it. */
 export const SKILLS_CLEAN_SINCE = '0.30.138';
 const place = text(SKILL_PATH_CHARS);

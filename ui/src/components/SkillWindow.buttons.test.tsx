@@ -33,7 +33,7 @@ const page = async (net: Net, ...shown: Id[]) => {
     try { return { requestId: "r", success: true, data: JSON.parse(JSON.stringify((command.type as string) === "list_skills" ? await services[bridgeId].page(payload) : await net[bridgeId].ask(skillChangeRequest(payload)))) } as CommandResponse; }
     catch (error) { return { requestId: "r", success: false, error: (error as Error).message } as CommandResponse; }
   };
-  render(<SkillsPage computers={shown.map(id => ({ id, name: `Computer ${id}`, ready: true, control: true, version: "0.30.141" }))} send={send} close={vi.fn()} />);
+  render(<SkillsPage computers={shown.map(id => ({ id, name: `Computer ${id}`, ready: true, control: true, version: "0.30.142" }))} send={send} close={vi.fn()} />);
   await press(/^pdf/);
   // Every list is there: with only some of them the question is seen from another computer.
   await waitFor(() => expect((screen.getByRole("button", { name: "Refresh" }) as HTMLButtonElement).disabled).toBe(false), { timeout: 10_000 });

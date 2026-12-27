@@ -27,7 +27,7 @@ export interface SharingOptions extends Omit<ScanOptions, 'project' | 'changing'
   /** Tests stop or fail a change here. */ checkpoint?: (step: string) => void | Promise<void>;
   /** Called when folders may have changed. */ onChange?: () => void;
   /** How long to wait for a change by another process. */ lockMs?: number;
-  /** How long an edit must rest before it goes to other computers. */ settleMs?: number; /** Tests: this computer still has an ftown before 0.30.141, with its rule for links and without what its record did not know. */ older?: () => boolean; /** How long the answer of a clean-up waits for the deleting. */ freeMs?: number; now?: () => number;
+  /** How long an edit must rest before it goes to other computers. */ settleMs?: number; /** Tests: this computer still has an ftown before 0.30.142, with its rule for links and without what its record did not know. */ older?: () => boolean; /** How long the answer of a clean-up waits for the deleting. */ freeMs?: number; now?: () => number;
 }
 export interface SkillSharing {
   /** Everything but `clean`, which needs to know what other computers say. */

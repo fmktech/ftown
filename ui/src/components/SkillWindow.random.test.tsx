@@ -130,7 +130,7 @@ for (let run = 0; run < RUNS; run++) it(`seed ${SEED + run}`, async () => {
       return { requestId: "r", success: true, data: JSON.parse(JSON.stringify(data)) } as CommandResponse;
     } catch (error) { return { requestId: "r", success: false, error: (error as Error).message } as CommandResponse; }
   };
-  render(<SkillsPage computers={shown.map(id => ({ id, name: `Computer ${id}`, ready: !net.away.has(id), control: true, version: "0.30.141" }))} send={send} close={vi.fn()} />);
+  render(<SkillsPage computers={shown.map(id => ({ id, name: `Computer ${id}`, ready: !net.away.has(id), control: true, version: "0.30.142" }))} send={send} close={vi.fn()} />);
   const context = () => log.join("\n");
   try {
     fireEvent.click(await screen.findByRole("button", { name: /^pdf/ }, { timeout: 10_000 }));

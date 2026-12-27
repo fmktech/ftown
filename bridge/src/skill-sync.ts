@@ -170,7 +170,7 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
     passed.set(peer.bridgeId, new Map(statement.skills.flatMap(({ name, passed }) => passed ? [[name, passed] as const] : [])));
     const brought = (name: string) => [...passed.values()].flatMap(skills => skills.get(name) ?? []);
     const others = [...(await known()).values()].flatMap(other => other.skills), own = said.skills.some(skill => choiceOfVersion(skill).kind === 'lost') ? (await sharing.sync.current('look')).skills : [];
-    // The same for a choice for each computer, which an ftown before 0.30.141 drops.
+    // The same for a choice for each computer, which an ftown before 0.30.142 drops.
     const skills = withMarks(said.skills, others).map(skill => filled(skill, [...others, ...own].filter(other => other.name === skill.name).flatMap(other => [knownReach(other), ...(other as OwnVersion).before ?? []]).concat(brought(skill.name))));
     await sharing.sync.heard(skills, await mates(), new Map(skills.map(({ name }) => [name, brought(name)])));
     latest.set(peer.bridgeId, { run: said.run, turn: said.turn });
@@ -508,7 +508,7 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
   }
   /** As of its last answer. One that never answered is not known to be older. */
   const isOlder = (one: Heard | undefined): boolean => !!one && one.perComputer !== true && (one.perComputer === false || one.contact === 'ok' || one.contact === 'outdated' || one.skills.length > 0);
-  /** An ftown before 0.30.141 cannot pass on a choice for each computer, and knows only what all of them have in common. */
+  /** An ftown before 0.30.142 cannot pass on a choice for each computer, and knows only what all of them have in common. */
   async function refuseOlder(request: SkillChangeRequest, own: SkillVersion | undefined, computers: SkillChangeRequest['computers']): Promise<void> {
     const present = own?.state === 'shared' ? own.computers : 'here', wanted = computers ?? present;
     const stays = own?.state === 'shared' && choiceOfVersion(own).kind !== 'plain' && request.harnesses === undefined && request.accounts === undefined;

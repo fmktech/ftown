@@ -20,7 +20,7 @@ export async function network(t: TestContext, ...names: string[]) { return netwo
 export async function networkWith(t: TestContext, accounts: Record<string, string[]>, ...names: string[]) {
   const ids = names.map(name => name.split('=')[0]), homeOf = new Map(names.flatMap(name => name.includes('=') ? [name.split('=') as [string, string]] : [])), homes = new Map<string, string>();
   /** Computers whose ftown is from before the marks: nobody gets any from them, and they read none. */ const old = new Set<string>();
-  /** Computers before 0.30.141: they know the marks, but no choice for each computer. */ const plainChoice = new Set<string>();
+  /** Computers before 0.30.142: they know the marks, but no choice for each computer. */ const plainChoice = new Set<string>();
   const plain = <T>(from: string, to: string, value: T): T => [from, to].some(id => old.has(id) || plainChoice.has(id)) ? JSON.parse(JSON.stringify(value, (key, item) => (key === 'marks' && (old.has(from) || old.has(to))) || key === 'reach' || key === 'named' || key === 'chosen' || key === 'passed' || key === 'perComputer' ? undefined : item)) : value;
   /** The other side works in this process, so a look costs next to nothing; the 200 ms are for a real line. */ const limits: { exchangeMs?: number; transferMs?: number; busyMs?: number } = { busyMs: 5 };
   const syncs = new Map<string, SkillSync>();
