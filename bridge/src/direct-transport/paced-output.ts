@@ -89,8 +89,8 @@ export class PacedOutput {
   typed(sessionId: string): void { this.typedUntil.set(sessionId, this.now() + TYPED_MS); }
 
   has(sessionId: string): boolean { return this.waiting.some(item => item.sessionId === sessionId); }
-  /** On a good line more is printed than the page reads. What waits would hold up the other terminals. */
-  get floods(): boolean { return !this.pace.slow && this.waitingBytes > FLOOD_BYTES; }
+  /** Far more is printed than the page reads. What waits would hold up the other terminals. */
+  get floods(): boolean { return this.waitingBytes > FLOOD_BYTES; }
   get empty(): boolean { return !this.waiting.length; }
 
   /** Nothing is owed to the page for this session any more. */

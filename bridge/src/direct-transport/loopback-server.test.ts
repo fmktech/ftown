@@ -890,7 +890,7 @@ describe('LoopbackPeerServer and a page that reads too slowly', () => {
     for (let i = 0; i < count; i++) seqs.push((await waitForMessage(socket) as { seq: number }).seq);
     return seqs;
   }
-  type Peer = { secure: { send(frame: DirectMessage): void }; joined: { flush(): void }; output: { empty: boolean }; handleFrame(json: string, device: string): void };
+  type Peer = { secure: { send(frame: DirectMessage): void }; joined: { flush(): void }; output: { empty: boolean; has(sessionId: string): boolean }; handleFrame(json: string, device: string): void };
   const open = () => (h.loopback as unknown as { peers: Set<Peer> }).peers;
   /** Small pieces do not wait for more now. */
   const flush = () => { for (const peer of open()) peer.joined.flush(); };
@@ -997,6 +997,23 @@ describe('LoopbackPeerServer and a page that reads too slowly', () => {
     assert.deepEqual(kinds, ['screen']); // `u` is still missing
     socket.send(JSON.stringify({ kind: 'detach', sessionId: 'u' })); await waitUntil(() => kinds.length === 2);
     assert.deepEqual(kinds, ['screen', 'settled']);
+    assert.equal(([...open()][0] as unknown as { printed: Map<string, number> }).printed.size, 0);
+  });
+
+  it('small output that waits for more goes before the answer, and is not forgotten when its program ends', async () => {
+    const lines = Array.from({ length: 30 }, (_, i) => `<${i}>`), print = () => { for (const line of lines) h.loopback.sendOutput('s', line); };
+    print(); socket.send(JSON.stringify({ kind: 'settle', id: 3 })); let text = '';
+    for (let m = await waitForMessage(socket) as { kind: string; data?: string }; m.kind !== 'settled'; m = await waitForMessage(socket) as { kind: string; data?: string }) text += m.data;
+    assert.equal(text, lines.join(''));
+    print(); assert.equal(typeof h.loopback.sessionEnding('s'), 'function');
+  });
+
+  it('leaves no timer behind when the connection ends', async () => {
+    const old = await connect(); old.send(JSON.stringify({ kind: 'attach', sessionId: 's' })); await waitForMessage(old); // an older page, whose ping waits
+    await fallBehind(); for (let i = 0; i < 3; i++) h.loopback.sendOutput('s', PORTION); pass(4_000);
+    old.send(JSON.stringify({ kind: 'ping' })); await waitUntil(() => [...open()].some(peer => (peer as unknown as { unanswered: unknown[] }).unanswered.length > 0));
+    (([...open()][0]) as unknown as { waitForRoom(): void }).waitForRoom();
+    assert.ok(timers.length > 0); h.loopback.closeAll(); assert.deepEqual(timers, []); old.terminate();
   });
 
   it('a page cannot leave any number of questions here: the oldest are dropped', async () => {
@@ -1054,11 +1071,11 @@ describe('LoopbackPeerServer and a page that reads too slowly', () => {
   it('a page that asks all the time while many terminals print a little gets no more messages for it', async () => {
     const peer = () => [...open()][0]!, ids = Array.from({ length: 14 }, (_, i) => `n${i}`); for (const id of ids) await attach(id);
     const { got } = await twoMinutes('today', (ms, out) => { for (const id of ids) out(id, '.'); if (ms % 200 === 0) peer().handleFrame('{"kind":"ping"}', 'device'); });
-    assert.equal(got.filter(m => m.kind === 'pong').length, 600); assert.ok(got.filter(m => m.kind === 'output').length < 3_700, String(got.filter(m => m.kind === 'output').length));
+    assert.equal(got.filter(m => m.kind === 'pong').length, 600); assert.ok(got.filter(m => m.kind === 'output').length < 3_700 && got.filter(m => m.kind === 'output').length > 2_500, String(got.filter(m => m.kind === 'output').length));
   });
 
   it('a page of today is asked inside the output; nothing is skipped and nothing stays behind', async () => {
-    const line = 'l'.repeat(4_000); let end = 0;
+    const line = 'l'.repeat(8_000); let end = 0;
     const { got, after } = await twoMinutes('today', (ms, out) => { if (ms < 60_000) { out('s', line); end = ms; } });
     const pings = got.filter(m => m.kind === 'ping').length, asks = got.filter(m => m.ask).length;
     assert.ok(asks > 500, String(asks)); assert.ok(pings < 40, String(pings));
@@ -1146,9 +1163,11 @@ describe('LoopbackPeerServer and a page that reads too slowly', () => {
     await attach('u');
     for (let bytes = 0; bytes <= WAITING_BYTES; bytes += PORTION.length) h.loopback.sendOutput('s', PORTION);
     h.loopback.sendOutput('u', 'beside it'); assert.equal(catchUps.length, 0);
+    assert.equal([...open()][0]!.output.has('s'), false); // makes room for the others at once
     pass(NEXT_MS); await soFar(); pass(1_000);
     assert.deepEqual(catchUps.map(([id]) => id), ['s']); catchUps[0]![1]('now');
-    assert.deepEqual((await rest()).filter(data => data !== PORTION).sort(), ['beside it', 'now']);
+    const more = await rest(); assert.deepEqual(more.filter(data => data !== PORTION).sort(), ['beside it', 'now']);
+    assert.ok(more.length <= 2, String(more.length)); // what waited for the terminal is gone: the screen has it
   });
 
   it('a page that missed the end of a program gets its last screen, although the computer has let go of it', async () => {
