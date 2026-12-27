@@ -304,3 +304,18 @@ it("a stop key pressed after a return, in a planned change, stays before the tex
   const next = await silenceInAChange("question 1", () => { router.setSilent("b", true, true); type("\x03"); }, () => type("l"));
   expect([first.sent, next.sent]).toEqual([[], []]); expect(router.heldText("s")).toBe("\x03l"); expect(term.view).toMatchObject({ state: "waiting", key: "Ctrl-C" });
 });
+
+it.each(["late", "no longer usable"])("keeps the order when a planned change is given up during a silence: %s", async kind => {
+  let settle!: (value: boolean) => void, calls = 0, usable = true;
+  Object.assign(first.api, { inputSettled: () => calls++ ? new Promise<boolean>(done => { settle = done; }) : Promise.resolve(true) });
+  void router.handover("b", () => { throw new Error("must not change"); }, () => usable); await vi.advanceTimersByTimeAsync(0);
+  type("l"); router.setSilent("b", true); type("s", "\r");
+  if (kind === "late") await vi.advanceTimersByTimeAsync(HANDOVER_MS); else { usable = false; settle(true); await vi.advanceTimersByTimeAsync(0); }
+  router.setSilent("b", false); first.settled.at(-1)!(true); await vi.advanceTimersByTimeAsync(0); term.draw(); usable = false;
+  expect(first.sent).toEqual(["l", "s", "\r"]); expect(term.view).toBeNull();
+});
+
+it("keys typed on two different screens do not go by themselves when the first one comes back", async () => {
+  const next = await silenceInAChange("question 1", () => { type("l"); first.handlers.onOutput(", another one"); term.draw(); }, () => type("y"));
+  expect([first.sent, next.sent]).toEqual([[], []]); expect(router.heldText("s")).toBe("ly"); expect(term.view?.state).toBe("waiting");
+});

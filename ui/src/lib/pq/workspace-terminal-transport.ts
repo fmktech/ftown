@@ -425,7 +425,11 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     const stands = this.bridges.get(bridgeId)?.transport === from;
     if (this.handovers.get(bridgeId) === handover && stands && settled !== false && (settled === 'late' || !usable())) {
       this.handovers.delete(bridgeId);
-      for (const input of handover.held.splice(0)) this.sendAgain(input);
+      const rest = handover.held.splice(0);
+      for (const id of new Set(rest.map(input => input.id))) {
+        const mine = rest.filter(input => input.id === id);
+        if (!this.putInFront(handover, id, mine)) for (const input of mine) this.sendAgain(input);
+      }
       return false;
     }
     if (settled !== true) this.offerHeld(bridgeId, handover);
@@ -477,13 +481,20 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     if (shown && (!shown.held.view || handover.ready.has(id))) shown.planned = owner;
     const mine = handover.held.filter(input => input.id === id);
     handover.held = handover.held.filter(input => input.id !== id);
-    // Typed before what is held since the line fell silent: it goes in front of that, and both wait for the screen.
-    const first = handover.first.get(id), typed = mine.filter(input => input.typed ?? isTypedInput(input.data));
-    if (shown?.held.view?.state === 'holding' && first && typed.length) {
-      const from = typed.reduce((least, { place }) => Math.min(least, place ?? least), Infinity);
-      if (shown.held.takeBack(typed.map(input => input.data), first.screen, first.at, false, false, { from, to: from })) { shown.planned = undefined; return; }
-    }
+    if (this.putInFront(handover, id, mine)) { if (shown) shown.planned = undefined; return; }
     for (const input of mine) this.sendAgain(input);
+  }
+
+  /** Typed before what is held since the line fell silent: it goes in front of that, and both wait for the screen. */
+  private putInFront(handover: Handover, id: string, mine: Handover['held']): boolean {
+    const shown = this.shown.get(id), first = handover.first.get(id), typed = mine.filter(input => input.typed ?? isTypedInput(input.data));
+    if (!shown?.held.view || !first || !typed.length) return false;
+    // Where input goes straight on, it goes past what waits.
+    if (shown.held.view.state === 'waiting' && (this.isReady(id, shown) || (this.isAttached(id) && shown.planned === this.owner(id)))) return false;
+    const from = typed.reduce((least, { place }) => Math.min(least, place ?? least), Infinity);
+    // Keys typed for two screens: the first one coming back is not enough.
+    const changed = first.screen !== (shown.terminal.screen() ?? shown.before);
+    return shown.held.takeBack(typed.map(input => input.data), first.screen, first.at, changed, false, { from, to: from });
   }
 
   private sendAgain({ id, data, typed, place }: Handover['held'][number]): void {
