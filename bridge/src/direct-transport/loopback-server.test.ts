@@ -1031,15 +1031,15 @@ describe('LoopbackPeerServer and a page that reads too slowly', () => {
     assert.deepEqual(await waitForMessage(socket), { kind: 'settled', id: 5 });
   });
 
-  /** Prints for two minutes to a page that reads everything within 40 ms. Nothing is encrypted here, and the time is the test's own. */
-  async function twoMinutes(page: 'today' | 'older', print: (ms: number, out: (sessionId: string, data: string) => void) => void) {
+  /** Prints for two minutes to a page that answers after 40 ms. Nothing is encrypted here, and the time is the test's own. */
+  async function twoMinutes(page: 'today' | 'older', print: (ms: number, out: (sessionId: string, data: string) => void) => void, answers = 40) {
     if (page === 'older') { socket.terminate(); await waitUntil(() => !open().size); socket = await connect(); answered = 0; await attach('s'); }
     await attach('quiet'); await attach('t'); pass(1_000); await rest();
     type Got = { at: number; kind: string; sessionId?: string; data?: string; ask?: true };
     const got: Got[] = [], peer = [...open()][0]!;
     peer.secure.send = frame => {
       got.push({ at: now, ...frame } as Got);
-      if (frame.kind === 'ping' || 'ask' in frame) clock.later(40, () => peer.handleFrame('{"kind":"pong"}', 'device'));
+      if (frame.kind === 'ping' || 'ask' in frame) clock.later(answers, () => peer.handleFrame('{"kind":"pong"}', 'device'));
     };
     const start = now, screens = () => { for (const [sessionId, deliver] of catchUps.splice(0)) deliver(`screen of ${sessionId}`); };
     for (let ms = 0; ms < 120_000; ms += 10) { print(ms, (id, data) => h.loopback.sendOutput(id, data)); pass(10); screens(); }
@@ -1061,6 +1061,24 @@ describe('LoopbackPeerServer and a page that reads too slowly', () => {
       assert.ok(seen.length > 10); seen.forEach((at, i) => assert.ok(!i || (at - seen[i - 1]! < 5_000 && at - seen[i - 1]! >= 490), `${at - seen[i - 1]!}`));
       assert.ok(after.some(m => m.sessionId === id) || got.at(-1)!.at - got.findLast(m => m.sessionId === id)!.at < 100);
     }
+  });
+
+  for (const page of ['today', 'older'] as const) it(`a program with large, uneven pieces does not make the terminal beside it skip (page: ${page})`, async () => {
+    const piece = (ms: number) => 'f'.repeat(8_000 + (ms * 7_919) % 23_900); // 8,000 to 31,900 characters, 2 MB a second
+    const { got, start } = await twoMinutes(page, (ms, out) => { out('s', piece(ms)); out('t', piece(ms + 5)); if (ms % 120 === 0) out('quiet', `<${ms}>`); }, 200);
+    const quiet = got.filter(m => m.sessionId === 'quiet').flatMap(m => [...m.data!.matchAll(/<(\d+)>/g)].map(([, ms]) => ({ late: m.at - start - +ms!, ms: +ms! })));
+    assert.ok(got.every(m => m.data !== 'screen of quiet'));
+    assert.deepEqual(quiet.map(({ ms }) => ms), Array.from({ length: quiet.length }, (_, i) => i * 120)); assert.ok(quiet.length > 990);
+    assert.ok(Math.max(...quiet.map(({ late }) => late)) <= 600, String(Math.max(...quiet.map(({ late }) => late)))); assert.ok(got.length < 4_700, String(got.length));
+  });
+
+  it('on a good but long way the page is not skipped for one program that prints much, once the speed is known', async () => {
+    const { got, start } = await twoMinutes('today', (ms, out) => { out('s', 'f'.repeat(8_000 + (ms * 7_919) % 23_900)); if (ms % 120 === 0) out('quiet', `<${ms}>`); }, 800);
+    const later = got.filter(m => m.sessionId === 'quiet' && m.at - start > 6_000);
+    assert.equal(later.filter(m => m.data === 'screen of quiet').length, 0);
+    const quiet = later.flatMap(m => [...m.data!.matchAll(/<(\d+)>/g)].map(([, ms]) => ({ late: m.at - start - +ms!, ms: +ms! })));
+    assert.deepEqual(quiet.map(({ ms }) => ms), Array.from({ length: quiet.length }, (_, i) => quiet[0]!.ms + i * 120)); assert.ok(quiet.length > 930, String(quiet.length));
+    assert.ok(Math.max(...quiet.map(({ late }) => late)) <= 1_200, String(Math.max(...quiet.map(({ late }) => late))));
   });
 
   it('an older page is asked by messages of their own, so its output comes in fewer ones', async () => {

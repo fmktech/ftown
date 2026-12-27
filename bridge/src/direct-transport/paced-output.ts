@@ -11,6 +11,8 @@ const TYPED_MS = 300;
 const JOINED_LEAST_BYTES = 4_000;
 const JOINED_MOST_BYTES = 16_000;
 const FLOOD_BYTES = 1.5 * 1024 * 1024;
+/** Or, on a good line, what the page reads in this time: sooner than the whole page counts as behind. */
+const FLOOD_S = 3;
 /** On a good line a terminal with no more than this goes before those that print much. */
 const LITTLE_BYTES = 8_000;
 
@@ -90,7 +92,7 @@ export class PacedOutput {
 
   has(sessionId: string): boolean { return this.waiting.some(item => item.sessionId === sessionId); }
   /** Far more is printed than the page reads. What waits would hold up the other terminals. */
-  get floods(): boolean { return this.waitingBytes > FLOOD_BYTES; }
+  get floods(): boolean { return this.waitingBytes > (this.pace.slow ? FLOOD_BYTES : Math.min(FLOOD_BYTES, FLOOD_S * (this.pace.speed ?? Infinity))); }
   get empty(): boolean { return !this.waiting.length; }
 
   /** Nothing is owed to the page for this session any more. */
