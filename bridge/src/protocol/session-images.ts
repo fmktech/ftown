@@ -1,7 +1,9 @@
 /** Images pasted in the browser and stored on the bridge that owns the session. Shared with the UI. */
 export const SESSION_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
+/** A piece of an image is any row of whole units; only the last unit of the image may be shorter. */
+export const SESSION_IMAGE_UNIT_BYTES = 8_192;
 /**
- * Image bytes per command. A command that goes through a gateway bridge is base64 encoded three times (chunk, envelope for the
+ * Most image bytes per command, 12 units. A command that goes through a gateway bridge is base64 encoded three times (chunk, envelope for the
  * owner, envelope for the gateway): 98,304 bytes become about 233 KB, under every message limit on the way (262,144 bytes on a
  * workspace session, 300,000 on the hub, 450,000 for an envelope).
  */
@@ -12,7 +14,7 @@ export type SessionImageType = 'png' | 'jpg' | 'gif' | 'webp';
 
 export type SessionImageErrorCode = 'invalid' | 'unsupported_type' | 'too_large' | 'busy' | 'corrupt' | 'session_unavailable' | 'storage';
 
-/** Every chunk describes the whole file, so there is no begin or end message and any chunk can be sent again. */
+/** Every piece describes the whole file, so there is no begin or end message and any unit can be sent again. Computers before 0.30.140 take only pieces of SESSION_IMAGE_CHUNK_BYTES. */
 export interface UploadSessionImagePayload {
   bridgeId: string;
   sessionId: string;
@@ -23,7 +25,16 @@ export interface UploadSessionImagePayload {
   dataBase64: string;
 }
 
-export type UploadSessionImageResult = { state: 'partial' } | { state: 'complete'; path: string };
+/** The person cancelled: the pieces are forgotten. Only for a computer that announces `unitBytes`. */
+export interface CancelSessionImagePayload {
+  bridgeId: string;
+  sessionId: string;
+  uploadId: string;
+  cancel: true;
+}
+
+/** `received`: how many bytes of the image the computer has. Less than before means that it has forgotten the upload. */
+export type UploadSessionImageResult = { state: 'partial'; received?: number } | { state: 'cancelled' } | { state: 'complete'; path: string };
 
 /** Pastes finished uploads into their session on the bridge, for a browser that shows another session by now. */
 export interface PasteSessionImagesPayload {
@@ -37,6 +48,8 @@ export interface PasteSessionImagesPayload {
 /** Part of the `list_sessions` answer. A bridge that leaves it out cannot receive images. */
 export interface BridgeClipboardInfo {
   images: true;
+  /** Pieces may be any row of units of this size, and an upload can be cancelled. Left out before 0.30.140. */
+  unitBytes?: number;
   /** Whether programs on this computer can read a clipboard there. Left out until the bridge knows. */
   host?: boolean;
 }

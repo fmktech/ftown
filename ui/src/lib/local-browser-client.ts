@@ -23,12 +23,12 @@ export function localOrigin(port: string | number): string {
 export function browserBridgeOrigin(address: Pick<LocalDevice, 'port' | 'gatewayOrigin'>): string {
   return address.gatewayOrigin === undefined ? localOrigin(address.port) : workspaceGatewayOrigin(address.gatewayOrigin);
 }
-export async function localRequest<T>(address: number | Pick<LocalDevice, 'port' | 'gatewayOrigin'>, path: string, _credential?: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+export async function localRequest<T>(address: number | Pick<LocalDevice, 'port' | 'gatewayOrigin'>, path: string, _credential?: string, body?: unknown, signal?: AbortSignal, timeoutMs = 40_000): Promise<T> {
   if (!path.startsWith('/api/security/')) throw new LocalAccessError('Upgrade required: plaintext browser commands are disabled.', 426);
   const target = typeof address === 'number' ? localOrigin(address) : browserBridgeOrigin(address);
   const response = await fetch(`${target}${path}`, { method: body === undefined ? 'GET' : 'POST', credentials: 'omit', redirect: 'error', cache: 'no-store',
     headers: body === undefined ? {} : { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body),
-    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(40_000)]) : AbortSignal.timeout(40_000) });
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs) });
   if (!response.ok) {
     let code: 'invalid_command' | undefined;
     if (response.status === 400) try {
@@ -105,6 +105,16 @@ class LocalSubscription extends LocalSubscriptionEvents implements MessageSubscr
   }
 }
 
+/** A workspace connection to one computer. `heardAt`: when something proven last came from this very computer, over any of its connections. */
+export interface ComputerLink { readonly open: boolean; readonly heardAt: number }
+/** Nothing at all from the computer for this long: it does not answer. */
+const SILENT_MS = 30_000;
+/** Only news are missing: the dashboard would show old states as if they were new. */
+const NO_NEWS_MS = 90_000;
+/** Until then an answer can still arrive on a slow line. The encryption drops it after 120 s. */
+const NEWS_MS = 110_000;
+const WATCH_MS = 1_000;
+
 /** Encrypted local commands/events adapted to the shared dashboard hooks. */
 export class LocalBrowserClient implements MessageClient {
   readonly commandTimeoutMs = 40_000;
@@ -119,7 +129,8 @@ export class LocalBrowserClient implements MessageClient {
     private unauthorized: () => void,
     private bootstrapChanged?: () => void,
     readonly securityRuntime?: SecureEndpointRuntime,
-    private sessionRequest?: (path: string, packet: unknown, signal?: AbortSignal) => Promise<unknown>) {}
+    private sessionRequest?: (path: string, packet: unknown, signal?: AbortSignal) => Promise<unknown>,
+    private link?: ComputerLink) {}
   get sessionSnapshotBridgeId(): string { return this.boot.bridgeId; }
   newSubscription(channel: string): LocalSubscription {
     if (this.subscriptions.has(channel)) throw new Error(`Duplicate subscription: ${channel}`);
@@ -137,7 +148,7 @@ export class LocalBrowserClient implements MessageClient {
     this.admit(options);
     const remaining = (options?.deadline ?? Date.now() + this.commandTimeoutMs) - Date.now();
     const signal = AbortSignal.any([this.abort.signal, AbortSignal.timeout(Math.max(1, remaining)), ...(options?.signal ? [options.signal] : [])]);
-    const reply = this.sessionRequest ? await this.sessionRequest(path, packet, signal) : await localRequest<unknown>(this.device, path, undefined, packet, signal);
+    const reply = this.sessionRequest ? await this.sessionRequest(path, packet, signal) : await localRequest<unknown>(this.device, path, undefined, packet, signal, options ? Math.max(1, remaining) : undefined);
     await this.securityRuntime!.receive(reply, channel);
   };
   private admit(options?: MessagePublishOptions): void {
@@ -165,7 +176,8 @@ export class LocalBrowserClient implements MessageClient {
       const channel = `local-http:${this.boot.bridgeId}`;
       const reply = await this.securityRuntime!.request(this.boot.bridgeId, channel,
         { kind: 'command', requestId: command.requestId, command: command.type, sessionId: 'sessionId' in command.payload ? String(command.payload.sessionId) : null },
-        { ...command, payload: { ...command.payload, bridgeId: this.boot.bridgeId } }, this.transmit(channel, '/api/security/envelope', options));
+        { ...command, payload: { ...command.payload, bridgeId: this.boot.bridgeId } }, this.transmit(channel, '/api/security/envelope', options),
+        Math.max(1, (options.deadline ?? Date.now() + this.commandTimeoutMs) - Date.now()));
       if (reply && typeof reply === 'object' && !Array.isArray(reply) && reply.type === 'command_response' && reply.response) return reply.response as unknown as CommandResponse;
       if (legacySummary && reply && typeof reply === 'object' && !Array.isArray(reply) && reply.status === 400
         && reply.body && typeof reply.body === 'object' && !Array.isArray(reply.body) && reply.body.code === 'invalid_command') return unsupportedSummary();
@@ -195,32 +207,55 @@ export class LocalBrowserClient implements MessageClient {
     if (this.lostAuthority(error)) { this.close(); this.unauthorized(); }
   }
   start(): void { if (!this.running) { this.running = true; void this.poll(); } }
+  /**
+   * Says that the computer does not answer, without giving up the question: a second one would only wait behind the first answer.
+   * Returns what ends the watch.
+   */
+  private watchNews(): () => void {
+    const { link } = this;
+    if (!link) return () => undefined;
+    let since = Date.now(), last = since, silentFrom = since;
+    const timer = setInterval(() => {
+      const now = Date.now(), slept = now - last - WATCH_MS; last = now;
+      if (slept > 4 * WATCH_MS) { since += slept; silentFrom = now; } // the page stood still, not the computer
+      if (now - Math.max(silentFrom, link.heardAt) < SILENT_MS && now - since < NO_NEWS_MS) return;
+      clearInterval(timer); this.online = false; this.status(false, 'This computer does not answer.');
+    }, WATCH_MS);
+    return () => clearInterval(timer);
+  }
   private async poll(): Promise<void> {
+    let askedAnew = false;
     while (!this.abort.signal.aborted) {
+      let endWatch = () => {};
       try {
         await this.ensureReady();
         const recovered = !this.online; this.online = true;
         if (recovered) for (const sub of this.subscriptions.values()) if (sub.state === 'subscribed') sub.emit('subscribed', UNRECOVERED_SUBSCRIBED_CONTEXT);
         this.status(true);
         const channel = `local-events:${this.boot.bridgeId}`;
+        endWatch = this.watchNews();
         const result = await this.securityRuntime!.request(this.boot.bridgeId, channel,
           { kind: 'http', requestId: crypto.randomUUID(), method: 'GET', path: `/api/browser/events?after=${this.cursor}` }, {},
-          this.transmit(channel, '/api/security/events')) as unknown as LocalEventPage;
+          this.transmit(channel, '/api/security/events', this.link && { deadline: Date.now() + NEWS_MS }), this.link && NEWS_MS) as unknown as LocalEventPage;
         if (this.abort.signal.aborted) return;
         // A concurrent command may already have recovered the bridge while this old poll was in flight.
         if (isEpochChangedReply(result) && this.securityRuntime!.state(this.boot.bridgeId).status === 'ready') continue;
         if (!Array.isArray(result.events) || !Number.isSafeInteger(result.cursor)) throw new Error('Invalid local event page');
+        askedAnew = false;
         this.cursor = result.cursor;
         for (const event of result.events) this.deliver(event.channel, event.data);
         if (result.reset) for (const sub of this.subscriptions.values()) if (sub.state === 'subscribed') sub.emit('subscribed', UNRECOVERED_SUBSCRIBED_CONTEXT);
       } catch (error) {
+        // The connection it was asked on ended, or the page slept through the answer, and another connection stands: ask there. Once, until news arrive.
+        if (this.link?.open && this.online && !this.lostAuthority(error) && !askedAnew) { askedAnew = true; continue; }
+        askedAnew = false;
         this.handleError(error);
         if (this.abort.signal.aborted) return;
         await new Promise<void>(resolve => {
           const done = () => { clearTimeout(timer); this.abort.signal.removeEventListener('abort', done); resolve(); };
           const timer = setTimeout(done, 2000); this.abort.signal.addEventListener('abort', done, { once: true });
         });
-      }
+      } finally { endWatch(); }
     }
   }
   close(): void { this.abort.abort(); this.subscriptions.clear(); }

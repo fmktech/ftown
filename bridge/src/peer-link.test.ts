@@ -158,6 +158,28 @@ test('idle workspace peers retain one authenticated roster channel and retire du
   assert.deepEqual(links.status(), [{ bridgeId: peer.bridgeId, pairId: 'first' }]);
 });
 
+test('one that fails when a link opens stops neither the others nor the link', t => {
+  const logged: string[] = [], heard: string[] = [];
+  const links = new PeerLinks({
+    bridgeId: 'self', endpointId: 'me', peers: () => [peer],
+    hybridTls: { available: true, requireHybrid: true, cert: '', key: '', fingerprint, has: () => true, remember() {},
+      independentTrust: { cert: '', key: '', fingerprint256: fingerprint, requireAll: true, fingerprint: () => fingerprint } },
+    execute: async () => { throw new Error('Unexpected request'); }, log: line => { logged.push(line); },
+  });
+  t.after(() => links.closeAll());
+  links.onOpen(() => { throw new Error('the disk is full'); });
+  links.onOpen(id => { heard.push(id); });
+  let opened: (() => void) | undefined, isOpen = false;
+  const dc: LinkDataChannel = { isOpen: () => isOpen, onOpen(cb) { opened = cb; }, onMessage() {}, onClosed() {}, onError() {}, sendMessage: () => true, close() {} };
+  links.adoptLan(peer, 'one', dc, fingerprint);
+  assert.deepEqual(heard, []);
+  isOpen = true;
+  opened!(); // from the event of a connection: an error here would end the whole program
+  assert.deepEqual(heard, [peer.bridgeId]);
+  assert.deepEqual(links.status(), [{ bridgeId: peer.bridgeId, pairId: 'one' }]);
+  assert.ok(logged.some(line => line.includes('the disk is full')), logged.join('\n'));
+});
+
 test('a repeated setup for an active pair leaves the connection usable', async t => {
   const f = fixture(false, false);
   t.after(() => f.links.closeAll());
@@ -286,6 +308,24 @@ test('network changes reset automated backoff while IPv6 privacy suffixes and in
   address = '2001:db8:0:2::1'; await dial(); assert.equal(calls, 2);
   now = 60_000; await dial(); assert.equal(calls, 2); // the change kept the doubled delay
   now = 120_000; await dial(); assert.equal(calls, 3);
+});
+
+test('the system does not tell the interfaces (no file descriptor left): the network counts as the same, and a dial does not throw', async t => {
+  let calls = 0, blind = true, address = '192.168.1.2';
+  const interfaces: NonNullable<PeerLinksOptions['interfaces']> = () => {
+    if (blind) throw new Error('uv_interface_addresses returned Unknown system error 24');
+    return { eth: [{ address, family: 'IPv4', internal: false, netmask: '255.255.255.0', mac: '', cidr: null }] };
+  };
+  const links = new PeerLinks({ bridgeId: 'self', endpointId: 'me', peers: () => [peer], now: () => 0, interfaces,
+    execute: async () => { throw new Error('unexpected'); }, factory: () => { calls++; throw new Error('factory'); }, log() {} });
+  t.after(() => links.closeAll());
+  const dial = () => links.ensure(peer, async () => ({ sdp: description }));
+  assert.equal(links.networkFingerprint(), '');
+  blind = false; await dial(); assert.equal(calls, 1);
+  const known = links.networkFingerprint();
+  blind = true; assert.equal(await dial(), false); assert.equal(calls, 1);
+  assert.equal(links.networkFingerprint(), known);
+  blind = false; address = '10.0.0.2'; await dial(); assert.equal(calls, 2);
 });
 
 test('flapping interfaces allow one immediate automated dial per minute and keep the accumulated delay', async t => {
