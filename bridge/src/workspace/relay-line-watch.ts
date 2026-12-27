@@ -6,9 +6,10 @@ import WebSocket from 'ws';
  * Notices that the line to the relay is dead long before the relay's own ping is missed (25 s, and 10 s of patience): when this
  * computer changed its network, or woke up, its old connection gets no word that it leads nowhere.
  *
- * Starting over ends every page's session. So it takes a sign that a line which lives cannot give: the computer no longer has the address
- * the line uses, or it stood still for longer than the relay waits. And a second connection must stand first. Silence is no such sign: with
- * lost packets a line that lives is silent for 20 s and more (measured with 10, 15 and 20 s of patience, all of them cut such lines).
+ * Starting over ends every page's session. So it takes a clear sign: the computer no longer has the address the line uses (on Linux also
+ * while its cable is out: nothing passes then), or it stood still for longer than the relay waits. And a second connection must stand
+ * first. Silence is no such sign: with lost packets a line that lives is silent for 20 s and more (measured with 10, 15 and 20 s of
+ * patience, all of them cut such lines).
  */
 const LOOK_MS = 1_000;
 /** The relay asks every 25 s and gives up 20 s later: whoever stood still for longer has no connection any more. */
@@ -71,11 +72,12 @@ interface Watched {
 
 export class RelayLineWatch {
   private current?: Watched;
-  private addresses: Set<string>;
+  private addresses = new Set<string>();
   private lookedAt: number;
   private next = 0;
   private checking = false;
   private pause = { until: 0, delay: SECOND_AGAIN_MS };
+  private triedAt = -Infinity;
   private untried = false;
   private tryNowPause = { until: 0, delay: NEW_ADDRESS_AGAIN_MS };
   private stopped = false;
@@ -114,7 +116,10 @@ export class RelayLineWatch {
 
   private readAddresses(): Set<string> {
     const found = new Set<string>();
-    for (const entries of Object.values((this.options.interfaces ?? networkInterfaces)())) for (const entry of entries ?? []) {
+    let cards: ReturnType<typeof networkInterfaces>;
+    // The system refuses when this process has no file descriptor left: then what was known last still holds.
+    try { cards = (this.options.interfaces ?? networkInterfaces)(); } catch { return this.addresses; }
+    for (const entries of Object.values(cards)) for (const entry of entries ?? []) {
       const address = canonicalAddress(entry.address);
       if (address) found.add(address);
     }
@@ -127,7 +132,8 @@ export class RelayLineWatch {
     this.lookedAt = up;
     const before = this.addresses, addresses = this.addresses = this.readAddresses();
     const added = [...addresses].some(address => !before.has(address) && !linkLocal(address));
-    if (added || before.size !== addresses.size) this.pause = { until: 0, delay: SECOND_AGAIN_MS };
+    // Soon again, but a card that comes and goes must not bring a try every time.
+    if (added) this.pause = { until: Math.min(this.pause.until, this.triedAt + NEW_ADDRESS_AGAIN_MS), delay: Math.min(this.pause.delay, NEW_ADDRESS_AGAIN_MS) };
     const watched = this.current;
     if (!watched) {
       this.untried ||= added;
@@ -146,7 +152,7 @@ export class RelayLineWatch {
       this.pause = { until: 0, delay: SECOND_AGAIN_MS };
       try { watched.line.ask(watched.ask); } catch { /* The connection reports its own end. */ }
     }
-    if (watched.address !== null) watched.missing = addresses.has(watched.address) ? 0 : watched.missing + 1;
+    if (watched.address !== null && addresses !== before) watched.missing = addresses.has(watched.address) ? 0 : watched.missing + 1;
     if (now < this.pause.until) return;
     if (watched.missing >= 2) void this.suspect(watched, 'address');
     else if (watched.ask !== undefined && now - watched.quietSince >= WAIT_FORGOTTEN_MS) void this.suspect(watched, 'sleep');
@@ -154,7 +160,7 @@ export class RelayLineWatch {
 
   private async suspect(watched: Watched, signal: 'address' | 'sleep'): Promise<void> {
     if (this.checking) return;
-    this.checking = true;
+    this.checking = true; this.triedAt = this.now();
     const read = watched.line.bytesRead();
     const still = () => !this.stopped && this.current === watched &&
       (signal === 'address' ? !this.readAddresses().has(watched.address!) : watched.ask !== undefined && watched.line.bytesRead() === read);

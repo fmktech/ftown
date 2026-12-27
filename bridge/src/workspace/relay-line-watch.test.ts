@@ -13,7 +13,7 @@ const cards = (...addresses: string[]): Cards => Object.fromEntries(addresses.ma
 /** A computer with a line to the relay, on a clock of its own. `answer` says after how long an ask comes back; null: never. */
 function computer(t: TestContext, options: { address?: string } = {}) {
   t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
-  const state = { now: 0, up: 0, addresses: [wifi, docker], answer: 50 as number | null, second: 'stands' as 'stands' | 'refused' | 'hangs', own: '10.0.0.7' };
+  const state = { now: 0, up: 0, addresses: [wifi, docker], answer: 50 as number | null, second: 'stands' as 'stands' | 'refused' | 'hangs', blind: false, own: '10.0.0.7' };
   const over: number[] = [], tries: number[] = [], seconds: number[] = [], log: string[] = [];
   const due: { at: number; run(): void }[] = [];
   let watch: RelayLineWatch, asked = 0, hanging: ((address: string | null) => void)[] = [];
@@ -25,7 +25,7 @@ function computer(t: TestContext, options: { address?: string } = {}) {
     return { line, receive() { read += 1_000; }, get ended() { return ended; } };
   };
   watch = new RelayLineWatch({ now: () => state.now, uptime: () => state.up, log: message => log.push(message),
-    interfaces: () => cards(...state.addresses),
+    interfaces: () => { if (state.blind) throw new Error('uv_interface_addresses returned Unknown system error 24'); return cards(...state.addresses); },
     startOver: () => over.push(state.now), tryNow: () => tries.push(state.now),
     second: async () => { seconds.push(state.now); return state.second === 'hangs' ? new Promise(resolve => hanging.push(resolve)) : state.second === 'stands' ? state.own : null; } });
   t.after(() => watch.stop());
@@ -96,6 +96,36 @@ test('own address missing in one single look: nothing is tried', async t => {
   const c = computer(t); c.connect();
   await c.pass(30, second => { c.state.addresses = second % 3 ? [wifi, docker] : [docker]; });
   assert.deepEqual([c.over, c.seconds], [[], []]);
+});
+
+test('the system does not tell the cards (no file descriptor left): what was known last holds, and such a look counts for nothing', async t => {
+  const c = computer(t);
+  c.state.blind = true; await c.pass(2);
+  c.state.blind = false; await c.pass(2);
+  c.connect(); await c.pass(5);
+  c.state.addresses = [docker]; await c.pass(1);
+  c.state.blind = true; await c.pass(10);
+  c.state.addresses = [wifi, docker]; c.state.blind = false; await c.pass(5);
+  assert.deepEqual([c.over, c.seconds], [[], []]);
+  // And while the second connection opens.
+  c.state.addresses = [docker]; c.state.second = 'hangs'; await c.pass(3);
+  assert.equal(c.seconds.length, 1);
+  c.state.blind = true; c.release('10.0.0.7'); await c.settle();
+  assert.equal(c.over.length, 1);
+});
+
+test('own address gone, no way to the relay, and a card that comes and goes: tried at most every 5 s, but a new address soon', async t => {
+  const c = computer(t); c.connect();
+  await c.pass(10);
+  c.state.second = 'refused';
+  await c.pass(60, second => { c.state.addresses = second % 2 ? [docker] : [docker, '10.8.0.2']; });
+  assert.ok(c.seconds.length >= 5 && c.seconds.length <= 14, String(c.seconds.length));
+  // Long enough that the pause has grown to half a minute, and right after a try.
+  c.state.addresses = [docker]; await c.pass(90);
+  for (const before = c.seconds.length; c.seconds.length === before;) await c.pass(1);
+  c.state.addresses = [docker, '10.0.0.7']; c.state.second = 'stands';
+  await c.pass(6);
+  assert.equal(c.over.length, 1);
 });
 
 test('other cards that come and go change nothing', async t => {
