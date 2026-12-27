@@ -3,9 +3,10 @@ import type { SecureEndpointRuntime } from "./secure-endpoint-runtime";
 import { LocalBrowserClient, type BrowserBootstrap } from "./local-browser-client";
 
 /** The dashboard's question for news over a workspace connection. `heard`: something proven came from this very computer. */
-function computer(position: number | null = 0) {
+function computer(position: number | null = 0, quiet?: () => Promise<void>) {
   const boot = { version: 1, protocolVersion: 1, ownerId: "o", bridgeId: "b1", endpoint: {}, relayUserId: "o", userId: "o", hostname: "air", localPort: 1 } as unknown as BrowserBootstrap;
-  const asked: { path: string; answer: (cursor: number, events?: unknown[]) => void; fail: (error: Error) => void }[] = []; let ready = true, epoch = "boot-1";
+  const asked: { path: string; answer: (cursor: number, events?: unknown[]) => void; fail: (error: Error) => void }[] = []; const old: typeof asked = [];
+  let ready = true, epoch = "boot-1";
   const commands: { command: string; answer: (data: unknown) => void; fail: (error: Error) => void }[] = [];
   const link = { open: true, heardAt: Date.now() }, said: boolean[] = [];
   const runtime = {
@@ -15,16 +16,16 @@ function computer(position: number | null = 0) {
       commands.push({ command: route.command!, fail: reject, answer: data => resolve({ type: "command_response", response: { requestId: "r", success: true, data } }) });
     }) : new Promise((resolve, reject) => {
       const limit = setTimeout(() => reject(new Error("timed out")), timeoutMs);
-      asked.push({ path: route.path, answer: (cursor, events = []) => { clearTimeout(limit); link.heardAt = Date.now(); resolve({ cursor, events }); }, fail: error => { clearTimeout(limit); reject(error); } });
+      (route.path.includes("recent") ? old : asked).push({ path: route.path, answer: (cursor, events = []) => { clearTimeout(limit); link.heardAt = Date.now(); resolve({ cursor, events }); }, fail: error => { clearTimeout(limit); reject(error); } });
     }),
   };
-  const client = new LocalBrowserClient({ port: 1, bridgeId: "b1" }, boot, online => { if (said.at(-1) !== online) said.push(online); }, vi.fn(), undefined, runtime as unknown as SecureEndpointRuntime, async () => ({}), link);
+  const client = new LocalBrowserClient({ port: 1, bridgeId: "b1" }, boot, online => { if (said.at(-1) !== online) said.push(online); }, vi.fn(), undefined, runtime as unknown as SecureEndpointRuntime, async () => ({}), link, quiet);
   const sub = client.newSubscription("sessions#o"), news = vi.fn(); sub.on("publication", news); sub.subscribe(); client.start();
   const hear = async (ms: number, every = 5000) => { for (let at = 0; at < ms; at += every) { await vi.advanceTimersByTimeAsync(every); link.heardAt = Date.now(); } };
   const ask = (type: "list_sessions" | "get_session_board" | "get_attention_summary") => { const answer = client.command({ type, requestId: "r", payload: {} } as never); answer.catch(() => {}); return answer; };
   // Somebody asks for the sessions as soon as the computer is there, and the answer says where its news begin.
   if (position !== null) { void ask("list_sessions"); void Promise.resolve().then(async () => { while (!commands[0]) await Promise.resolve(); commands[0].answer({ eventPosition: { cursor: position, epoch } }); }); }
-  return { client, asked, link, said, news, runtime, hear, sub, commands, ask, restart: () => { epoch = "boot-2"; } };
+  return { client, asked, link, said, news, runtime, hear, old, sub, commands, ask, restart: () => { epoch = "boot-2"; } };
 }
 beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { vi.useRealTimers(); });
@@ -119,4 +120,22 @@ it("keeps the place over a gap", async () => {
 it("ends a wait for the place with the connection", async () => {
   const c = computer(null); await pass(); const board = c.ask("get_session_board"); c.client.close(); await pass();
   await expect(board).rejects.toThrow(); expect(c.asked).toEqual([]);
+});
+
+it("asks once for older news when the line is quiet, apart from the running ones, and marks them", async () => {
+  let quiet!: () => void; const c = computer(812, () => new Promise(done => { quiet = done; })); const events = c.client.newSubscription("events:s#o"), heard = vi.fn(); events.on("publication", heard); events.subscribe();
+  await pass(10_000); expect(places(c)).toEqual(["812"]); expect(c.old).toEqual([]);
+  quiet(); await pass(); expect(c.old.map(q => q.path)).toEqual(["/api/browser/events?after=792&recent=1"]);
+  // A computer that does not know the question gives everything after that place, other kinds and new ones too.
+  c.old[0].answer(815, [{ channel: "sessions#o", cursor: 800, data: { n: 0 } }, { channel: "events:s#o", cursor: 801, data: { n: 1 } }, { channel: "events:s#o", cursor: 814, data: { n: 2 } }]); await pass(60_000);
+  expect(heard.mock.calls).toEqual([[expect.objectContaining({ data: { n: 1 }, past: true })]]); expect(c.news).not.toHaveBeenCalled();
+  expect(places(c)).toEqual(["812"]); expect(c.old).toHaveLength(1); c.client.close();
+});
+it("asks for no older news when it began with the oldest, and never before the first of them", async () => {
+  const all = computer(0); await pass(30_000); expect(all.old).toEqual([]); all.client.close();
+  const few = computer(5); await pass(); expect(few.old[0].path).toContain("after=0&"); few.client.close();
+});
+it("tries again when the connection changes, three times at most, and not after a restart there", async () => {
+  const c = computer(812); await pass(); for (let i = 0; i < 3; i++) { expect(c.old).toHaveLength(i + 1); c.old[i].fail(new Error("Session closed")); await pass(5000); } await pass(60_000); expect(c.old).toHaveLength(3); c.client.close();
+  const d = computer(812); await pass(); d.old[0].fail(new Error("Session closed")); d.restart(); d.asked[0].fail(new Error("Session closed")); await pass(5000); expect(d.old).toHaveLength(1); d.client.close();
 });

@@ -117,6 +117,10 @@ const WATCH_MS = 1_000;
 /** For so long the news wait for somebody to ask for the sessions, and then for the answer. After that they begin with the oldest. */
 const LIST_ASKED_MS = 5_000;
 const LIST_ANSWER_MS = 20_000;
+/** So many news from before the list are read, once, for what each session was doing. A computer that knows `recent` gives just that. */
+const PAST_NEWS = 20;
+const PAST_TRIES = 3;
+const PAST_AGAIN_MS = 5_000;
 /** Reads whose changes come as news. They follow the start of the news, so that no change can fall between the two. */
 const FOLLOWED_BY_NEWS = new Set<Command['type']>(['get_session_board', 'get_attention_summary']);
 
@@ -144,7 +148,7 @@ export class LocalBrowserClient implements MessageClient {
     private bootstrapChanged?: () => void,
     readonly securityRuntime?: SecureEndpointRuntime,
     private sessionRequest?: (path: string, packet: unknown, signal?: AbortSignal) => Promise<unknown>,
-    private link?: ComputerLink) {}
+    private link?: ComputerLink, private quiet?: (signal: AbortSignal) => Promise<void>) {}
   get sessionSnapshotBridgeId(): string { return this.boot.bridgeId; }
   newSubscription(channel: string): LocalSubscription {
     if (this.subscriptions.has(channel)) throw new Error(`Duplicate subscription: ${channel}`);
@@ -153,10 +157,10 @@ export class LocalBrowserClient implements MessageClient {
   getSubscription(channel: string): LocalSubscription | null { return this.subscriptions.get(channel) ?? null; }
   removeSubscription(sub: { subscribe(): void } | null): void { for (const [channel, existing] of this.subscriptions) if (existing === sub) this.subscriptions.delete(channel); }
   presence() { return { clients: this.online ? { [this.boot.bridgeId]: { connInfo: { bridgeId: this.boot.bridgeId, hostname: this.boot.hostname, connectedAt: '', localPort: this.device.port } } } : {} }; }
-  deliver(channel: string, data: unknown): void {
+  deliver(channel: string, data: unknown, past = false): void {
     if (this.abort.signal.aborted || !channel.endsWith(`#${this.boot.userId}`)) return;
     const sub = this.subscriptions.get(channel);
-    if (sub?.state === 'subscribed') sub.emit('publication', { data, info: { user: this.boot.userId } });
+    if (sub?.state === 'subscribed') sub.emit('publication', { data, info: { user: this.boot.userId }, ...(past && { past }) });
   }
   private transmit = (channel: string, path: string, options?: MessagePublishOptions) => async (packet: import('@security/protocol').SecureEnvelope | import('@security/protocol').EnrollmentPacket): Promise<void> => {
     this.admit(options);
@@ -254,12 +258,34 @@ export class LocalBrowserClient implements MessageClient {
       if (this.begin !== begin) return;
       clearTimeout(timer); this.abort.signal.removeEventListener('abort', oldest);
       this.begin = null; this.cursor = cursor; resolve();
+      if (cursor > 0) void this.readPast(cursor, this.newsEpoch);
     };
     const oldest = () => at(0);
     let timer = setTimeout(oldest, LIST_ASKED_MS), asked = false;
     const begin = { done, at, asked: () => { if (asked) return; asked = true; clearTimeout(timer); timer = setTimeout(oldest, LIST_ANSWER_MS); } };
     this.abort.signal.addEventListener('abort', oldest, { once: true });
     return this.begin = begin;
+  }
+  /** What the sessions were doing before the news begin. It is large at times and nobody waits for it: it goes when the line is quiet. */
+  private async readPast(before: number, epoch: string | undefined): Promise<void> {
+    const { signal } = this.abort;
+    const current = () => !signal.aborted && this.newsEpoch === epoch;
+    for (let attempt = 0; attempt < PAST_TRIES; attempt++) {
+      if (attempt) await new Promise(resolve => setTimeout(resolve, PAST_AGAIN_MS));
+      await this.quiet?.(signal);
+      if (!current()) return;
+      if (!this.online) continue;
+      try {
+        const channel = `local-events:${this.boot.bridgeId}`;
+        const page = await this.securityRuntime!.request(this.boot.bridgeId, channel,
+          { kind: 'http', requestId: crypto.randomUUID(), method: 'GET', path: `/api/browser/events?after=${Math.max(0, before - PAST_NEWS)}&recent=1` }, {},
+          this.transmit(channel, '/api/security/events', this.link && { deadline: Date.now() + NEWS_MS }), this.link && NEWS_MS) as unknown as LocalEventPage;
+        if (!current() || !Array.isArray(page.events)) return;
+        // The running news bring everything after that place themselves.
+        for (const event of page.events) if (event.cursor <= before && event.channel.startsWith('events:')) this.deliver(event.channel, event.data, true);
+        return;
+      } catch { /* The connection may have changed. The running news say it when the computer is away. */ }
+    }
   }
   private async poll(): Promise<void> {
     let askedAnew = false;

@@ -17,7 +17,8 @@ export function commandTimeoutError(command: string, delivery: CommandDelivery):
 }
 
 export interface MessageEvents {
-  publication: { data: unknown; info?: { user?: string }; offset?: number; epoch?: string };
+  /** `past`: from before this page was opened. It fills in what is not known, and is never shown as something new. */
+  publication: { data: unknown; info?: { user?: string }; offset?: number; epoch?: string; past?: boolean };
   /** Synthetic command-ready signals identify the bridges that recovered. Broker resubscriptions cover all bridges. */
   subscribed: { readyBridgeIds?: readonly string[]; recovered?: boolean; positioned?: boolean; wasRecovering?: boolean; offset?: number; epoch?: string };
   join: { info: { client: string; connInfo?: unknown } };
