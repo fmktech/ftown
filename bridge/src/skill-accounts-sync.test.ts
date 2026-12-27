@@ -1143,39 +1143,37 @@ test('an edit and one choice for all computers, made apart, are joined as well',
 
 /** Who is paired with whom: only neighbours in this row. */
 const inRow = (net: { gone: Set<string> }, ...row: string[]) => { net.gone.clear(); for (const [i, a] of row.entries()) for (const [k, b] of row.entries()) if (Math.abs(i - k) > 1) net.gone.add(`${a} ${b}`); };
-test('a choice only for later computers comes through an older ftown, and its content later: who had the skill and was not named keeps it', async t => {
-  for (const edit of [false, true]) {
-    const net = await networkWith(t, { ...ACCOUNTS, D: [] }, 'A', 'B', 'C', 'D'), { A, B, C, D, plainChoice, rounds } = net;
-    inRow(net, 'A', 'B', 'D', 'C'); plainChoice.add('D');
-    await A.share('all');
-    await rounds();
-    const had = await C.where();
-    assert.equal(had, 'agents claude claude:home');
-    await A.share(undefined, { chosen: { later: none, on: [] }, shows: ['A', 'B'] });
-    await rounds();
-    if (edit) { await D.edit('two'); await rounds(); }
-    assert.deepEqual([await C.where(), (await C.sync())?.unknown], [had, true]);
-    net.gone.delete('B C'); net.gone.delete('C B');
-    await rounds();
-    assert.deepEqual([await C.where(), (await C.sync())?.unknown], [had, true], 'nobody said it, and no plan named it');
-    // It stays so: also after a start, and with the next edit.
-    await C.restart(async () => {});
-    await B.edit('three');
-    await rounds();
-    assert.equal(await C.where(), had);
-    // Somebody names it: that counts.
-    plainChoice.clear(); net.gone.clear();
-    await rounds();
-    await A.share(undefined, { ...on({ C: claude('home') }), shows: ['A', 'B', 'C', 'D'] });
-    await rounds();
-    // D has the skill, too, and is still not named: both sides say so, and either can answer.
-    assert.deepEqual([(await A.states()).D, (await D.states()).A, await D.where()], ['conflict', 'conflict', 'agents claude']);
-    await (edit ? D : A).pick(edit ? 'A' : 'here');
-    await rounds();
-    await quiet(A, B, C, D);
-    assert.equal(await D.where(), '');
-    assert.deepEqual([await C.where(), (await C.sync())?.unknown], ['claude:home', undefined]);
-  }
+for (const edit of [false, true]) test(`a choice only for later computers comes through an older ftown${edit ? ' that edits it' : ''}, and its content later: who had the skill and was not named keeps it`, async t => {
+  const net = await networkWith(t, { ...ACCOUNTS, D: [] }, 'A', 'B', 'C', 'D'), { A, B, C, D, plainChoice, rounds } = net;
+  inRow(net, 'A', 'B', 'D', 'C'); plainChoice.add('D');
+  await A.share('all');
+  await rounds();
+  const had = await C.where();
+  assert.equal(had, 'agents claude claude:home');
+  await A.share(undefined, { chosen: { later: none, on: [] }, shows: ['A', 'B'] });
+  await rounds();
+  if (edit) { await D.edit('two'); await rounds(); }
+  assert.deepEqual([await C.where(), (await C.sync())?.unknown], [had, true]);
+  net.gone.delete('B C'); net.gone.delete('C B');
+  await rounds();
+  assert.deepEqual([await C.where(), (await C.sync())?.unknown], [had, true], 'nobody said it, and no plan named it');
+  // It stays so: also after a start, and with the next edit.
+  await C.restart(async () => {});
+  await B.edit('three');
+  await rounds();
+  assert.equal(await C.where(), had);
+  // Somebody names it: that counts.
+  plainChoice.clear(); net.gone.clear();
+  await rounds();
+  await A.share(undefined, { ...on({ C: claude('home') }), shows: ['A', 'B', 'C', 'D'] });
+  await rounds();
+  // D has the skill, too, and is still not named: both sides say so, and either can answer.
+  assert.deepEqual([(await A.states()).D, (await D.states()).A, await D.where()], ['conflict', 'conflict', 'agents claude']);
+  await (edit ? D : A).pick(edit ? 'A' : 'here');
+  await rounds();
+  await quiet(A, B, C, D);
+  assert.equal(await D.where(), '');
+  assert.deepEqual([await C.where(), (await C.sync())?.unknown], ['claude:home', undefined]);
 });
 
 test('an update to this ftown takes the skill from nobody who was not named, and a person there can choose', async t => {
@@ -1257,4 +1255,60 @@ test('a choice that is not known cannot be picked: with other files the known on
     await quiet(A, B, C);
     assert.deepEqual([await B.where(), await C.where(), await A.shared()], ['claude:client', '', files ? 'of C' : 'one']);
   }
+});
+
+/** C had the skill, was updated, and nobody ever said who gets it there. */
+const unsaidAtC = async (t: TestContext, later: SkillAllowed) => {
+  const net = await networkWith(t, ACCOUNTS, 'A', 'B', 'C'), { A, C, plainChoice, rounds } = net;
+  inRow(net, 'A', 'B', 'C'); plainChoice.add('C');
+  await A.share('all');
+  await rounds();
+  await A.share(undefined, { chosen: { later, on: [] }, shows: ['A', 'B'] });
+  await rounds();
+  plainChoice.clear();
+  await rounds();
+  assert.equal((await C.sync())?.unknown, true);
+  return net;
+};
+const ALL_OF_C = 'agents claude claude:home';
+for (const later of [none, claude('home')]) test(`an edit asks nothing of a computer whose choice nobody said (later: ${later.harnesses.length ? 'one account' : 'nobody'}): it gets the files, and keeps its links`, async t => {
+  const { A, B, C, rounds } = await unsaidAtC(t, later);
+  for (const [one, text] of [[B, 'of B'], [C, 'of C'], [A, 'of A']] as const) {
+    await one.edit(text);
+    await rounds();
+    await quiet(A, B, C);
+    assert.deepEqual([await A.shared(), await B.shared(), await C.shared(), await C.where(), (await C.sync())?.unknown], [text, text, text, ALL_OF_C, true]);
+  }
+});
+
+for (const [who, pick, text] of [['B', 'here', 'of B'], ['B', 'C', 'of C'], ['C', 'here', 'of C'], ['C', 'B', 'of B']] as const) test(`edits on both sides, one of them where nobody said who gets it: ${who} picks ${pick}, that ends it, and no link goes unsaid`, async t => {
+  const net = await unsaidAtC(t, none), { A, B, C, away, rounds } = net;
+  away.add('C');
+  await B.edit('of B'); await C.edit('of C');
+  await rounds();
+  away.clear();
+  await rounds();
+  assert.deepEqual([(await B.states()).C, (await C.states()).B], ['conflict', 'conflict']);
+  for (const one of [B, C]) assert.ok((await one.sync())!.states.every(state => !state.reach), 'only the files are in question');
+  const plan = await net[who].plan({ action: 'share', pick });
+  assert.ok(!plan.steps.some(step => step.to === 'nothing'), JSON.stringify(plan.steps));
+  await net[who].pick(pick);
+  await rounds();
+  await quiet(A, B, C);
+  assert.deepEqual([await A.shared(), await B.shared(), await C.shared(), await C.where(), (await C.sync())?.unknown], [text, text, text, ALL_OF_C, true], `${who} picks ${pick}`);
+});
+
+for (const [who, pick] of [['B', 'here'], ['C', 'B']] as const) for (const edit of [false, true]) test(`another choice${edit ? ' and an edit meet' : ' meets'} a computer where nobody said who gets it: both sides ask, ${who} picks ${pick}, and the plan names that computer`, async t => {
+  const net = await unsaidAtC(t, none), { A, B, C, rounds } = net;
+  await B.share(undefined, { ...on({ B: claude('client') }), shows: ['A', 'B'] });
+  if (edit) await B.edit('of B');
+  await rounds();
+  assert.deepEqual([(await B.states()).C, (await C.states()).B, await C.where()], ['conflict', 'conflict', ALL_OF_C]);
+  for (const [one, other] of [[B, 'C'], [C, 'B']] as const) assert.ok((await one.sync())!.states.find(state => state.id === other)!.reach, 'it says that the choice is in question');
+  const plan = await net[who].plan({ action: 'share', pick });
+  assert.ok(plan.goesTo!.on.some(entry => entry.for.includes('C')), JSON.stringify(plan.goesTo));
+  await net[who].pick(pick);
+  await rounds();
+  await quiet(A, B, C);
+  assert.deepEqual([await B.where(), await C.where(), (await C.sync())?.unknown, await C.shared()], ['claude:client', '', undefined, edit ? 'of B' : 'one']);
 });

@@ -104,7 +104,8 @@ const givenTo = (version: SkillVersion, id: string) => { const choice = choiceOf
 /** Whether computer `id`, which has the skill with `now`, would get something else by a choice that was only for later computers and did not name it. */
 export function unnamedIn(next: SkillVersion, now: SkillVersion, id: string): boolean {
   const reach = knownReach(next), has = now.filled ? undefined : givenTo(now, id);
-  return !!reach?.later && now.state === 'shared' && next.state === 'shared' && isFor(now, id) && isFor(next, id) && !reach.on.some(entry => entry.for.includes(id)) && !(has && sameAllowed(has, reach.rest));
+  // The same choice, also when one of them does not know it: nothing new was said, and an edit asks nobody who gets the skill.
+  return !!reach?.later && !sameSettings(next, now) && now.state === 'shared' && next.state === 'shared' && isFor(now, id) && isFor(next, id) && !reach.on.some(entry => entry.for.includes(id)) && !(has && sameAllowed(has, reach.rest));
 }
 /**
  * For whom the two are when nobody has to be asked: the choice of the side that knew the other one. Two that were made apart are never put together:

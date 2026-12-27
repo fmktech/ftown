@@ -709,6 +709,11 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
       return (await planShare(view, { action: 'share', name }, { mode: 'synced', relink: true, tree: await readTree(own, false), sync: { ...synced, reach } })).steps.length > 0;
     } catch (error) { if (error instanceof SkillRefused) return true; throw error; }
   }
+  /** The same choice with other files: where nobody said who gets the skill here, it stays unknown, and no link changes. */
+  async function stillUnsaid(record: SharedRecord, name: string, next: Pick<SkillVersion, 'harnesses' | 'accounts' | 'reach'>): Promise<boolean> {
+    const synced = syncedAs(record, name), reach = knownReach(next);
+    return !!reach && synced?.state === 'shared' && choiceOfVersion(synced).kind === 'lost' && markerIn(synced.accounts) === marker(reach) && isUnsaid(record, name, reach, [bridgeId]);
+  }
   /** Puts the links right after it became known who gets these skills here. What cannot be done now is tried again with the next change. */
   async function relink(names: readonly string[]): Promise<void> {
     for (const name of names) try {
@@ -921,6 +926,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
         kept.settings = keptSettings(known[0], []).settings;
       }
     }
+    if (kept && !kept.answers && await stillUnsaid(view.record, name, kept.settings)) kept.settings = { ...kept.settings, reach: undefined };
     const settled = kept && { ...kept, names: [bridgeId, ...on].filter(id => isFor(kept.settings, id)).map(id => [id]) };
     const plan = theirs?.state === 'removed' ? await planEnd(view, 'remove', name, { everywhere: true, over, on })
       : theirs ? await planShare(view, { ...request, computers: settled!.settings.computers },
@@ -1046,6 +1052,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     if (decision !== 'take' && decision !== 'join') return 'nothing';
     // With its marks as they are, also when it has none: the own ones were made for another version, and would claim to be all there is to know.
     const { name: _name, ...target } = decision === 'join' ? joinVersions(mine!, theirs) : { ...theirs, marks: theirs.marks, reach: theirs.reach, chosen: theirs.chosen ?? (mine?.state === 'shared' && sameSettings(mine, theirs) ? chosenOf(mine) : undefined) };
+    if (target.state === 'shared' && isFor(target, bridgeId) && await stillUnsaid(view.record, name, target)) target.reach = undefined;
     fitting({ ...synced, ...target, scripts: {}, brought: [] });
     if (!synced && Object.keys(view.record.sync ?? {}).length >= MAX_SYNCED) return problem('refused', `More than ${MAX_SYNCED.toLocaleString('en')} skills are synced; ftown cannot follow more`);
     const active = mine?.state === 'shared';
