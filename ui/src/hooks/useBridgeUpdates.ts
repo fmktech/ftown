@@ -6,8 +6,8 @@ import type { BridgeUpdateStatus, BridgeUpdateAccepted, BridgeUpdateOperation, G
 
 type Send = (command: Command) => Promise<CommandResponse>;
 export type UpdateView = { status: BridgeUpdateStatus | null; lastKnownVersion?: string; loading: boolean; message: string | null; operation: { id: string; target: string } | null; complete: boolean;
-  /** No useful answer for minutes since an update was started here. The words about it stand while the computer is asked again. */
-  silent?: boolean };
+  /** No useful answer for minutes since an update was started here. The words about it stand while the computer is asked again; with `byHand` they name the setup by hand. */
+  silent?: boolean; byHand?: boolean };
 const empty = (): UpdateView => ({ status: null, loading: false, message: null, operation: null, complete: false });
 const obj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const version = (v: unknown): v is string => typeof v === "string" && v.length <= 100 && /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(v);
@@ -125,7 +125,7 @@ export class BridgeUpdatesController {
     const now = this.now();
     for (const [id, silence] of this.silence) {
       const ms = silence.look(now), words = SILENCE.find(([from]) => ms >= from)?.[1];
-      if (words && this.get(id).message !== words) this.put(id, { ...this.get(id), status: null, silent: true, message: words });
+      if (words && this.get(id).message !== words) this.put(id, { ...this.get(id), status: null, silent: true, byHand: words === SILENCE[0][1], message: words });
       void this.check(id);
     }
     for (const [id, starting] of this.starting) {
@@ -139,7 +139,7 @@ export class BridgeUpdatesController {
     const view = this.get(id);
     if (response && responseCode(response) === "permission_denied") {
       this.starting.delete(id); if (view.operation) this.silence.set(id, new AwakeTime(this.now()));
-      return this.put(id, { ...view, status: null, loading: false, silent: false, message: "This device cannot read update information for the selected computer." });
+      return this.put(id, { ...view, status: null, loading: false, silent: false, byHand: false, message: "This device cannot read update information for the selected computer." });
     }
     // While an update runs this is no verdict: the computer restarts. `look` tells when it takes too long.
     if (view.operation) return this.put(id, { ...view, loading: false });

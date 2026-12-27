@@ -79,12 +79,12 @@ describe("an update that was asked for", () => {
   it.each<[string, Answer | "away"]>([["fails to answer", early], ["stays away", "away"], ["leaves a read open", "never"]])("says after 3 and after 10 minutes that the computer %s", async (_name, answer) => {
     const t = lab(); await t.asked(); t.away(); if (answer !== "away") { t.world.answer = answer; await t.back(); }
     await t.pass(3 * MINUTE - UPDATE_LOOK_MS); expect(t.c.get("a")).toMatchObject({ message: WAITS }); expect(t.c.get("a").silent).toBeFalsy();
-    await t.pass(UPDATE_LOOK_MS); expect(t.c.get("a")).toMatchObject({ message: LONG, silent: true, status: null });
+    await t.pass(UPDATE_LOOK_MS); expect(t.c.get("a")).toMatchObject({ message: LONG, silent: true, byHand: false, status: null });
     await t.pass(7 * MINUTE - UPDATE_LOOK_MS); expect(t.c.get("a").message).toBe(LONG);
-    await t.pass(UPDATE_LOOK_MS); expect(t.c.get("a")).toMatchObject({ message: FAILED, silent: true });
+    await t.pass(UPDATE_LOOK_MS); expect(t.c.get("a")).toMatchObject({ message: FAILED, silent: true, byHand: true });
     await t.pass(MINUTE); expect(t.said).toEqual([WAITS, LONG, FAILED]);
     t.away(); t.world.answer = done(t.operation("succeeded")); await t.back();
-    expect(t.c.get("a")).toMatchObject({ complete: true, operation: null, message: "Update completed and the computer reconnected." }); expect(t.c.get("a").silent).toBeFalsy();
+    expect(t.c.get("a")).toMatchObject({ complete: true, operation: null, message: "Update completed and the computer reconnected." }); expect(t.c.get("a").silent).toBeFalsy(); expect(t.c.get("a").byHand).toBeFalsy();
   });
   it("keeps the words when the computer comes and goes without a useful answer", async () => {
     const t = lab(); await t.asked(); t.away(); await t.pass(3 * MINUTE); t.world.answer = early; await t.back(); expect(t.c.get("a").message).toBe(LONG); t.away(); expect(t.c.get("a").message).toBe(LONG);

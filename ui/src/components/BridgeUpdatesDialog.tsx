@@ -113,7 +113,7 @@ export function BridgeUpdatesDialog({ open, name, view, onClose, onCheck, onUpda
           : <p>{reason[status.blockedReason]&& nameComputer(reason[status.blockedReason], name)}</p>}
         {nodeBlocked && <dl className="mt-2 space-y-1 text-xs text-[var(--text-muted)]">{runtime}</dl>}
       </div>}
-      <details className="mt-4 rounded-lg border border-[var(--border-muted)]">
+      <details open={view.byHand || undefined} className="mt-4 rounded-lg border border-[var(--border-muted)]">
         <summary className="cursor-pointer rounded-lg px-3 py-2 font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]">Setup &amp; runtime details</summary>
         <div className="space-y-3 border-t border-[var(--border-muted)] p-3 text-xs text-[var(--text-secondary)]">
           {!nodeBlocked && (status?.currentNodeVersion || status?.requiredNodeEngine) && <dl className="space-y-1">{runtime}</dl>}
