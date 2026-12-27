@@ -33,3 +33,14 @@ it('shows the private computer in the total and reserves Connect for browser-rea
   expect(privateComputer.queryByRole('button', { name: 'Connect' })).toBeNull();
   expect(within(screen.getByRole('region', { name: 'Server' })).getByRole('button', { name: 'Connect' })).toBeTruthy();
 });
+it('names the version a computer needs to be reached without internet, when its own is older', () => {
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  HTMLDialogElement.prototype.close = function () { this.open = false; };
+  const computers = ['0.30.142', '0.30.143'].map(version => ({ id: version, label: version, online: false, ready: false, update: { status: null, lastKnownVersion: version },
+    workspaceComputer: { bridgeId: version, label: version, online: false, privateOnly: false, terminalGeneration: 0, localTry: { at: 1, step: 'no-address' as const } } }));
+  const action = vi.fn();
+  render(<BridgesDialog computers={computers} resources={new Map()} connect={action} create={action}
+    updates={action} security={action} routing={action} instructions={action} close={action} />);
+  expect(within(screen.getByRole('region', { name: '0.30.142' })).getByText('Without internet: this computer needs ftown 0.30.143 for that')).toBeTruthy();
+  expect(within(screen.getByRole('region', { name: '0.30.143' })).getByText(/no address known yet \(/)).toBeTruthy();
+});

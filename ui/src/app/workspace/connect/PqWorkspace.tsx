@@ -1,6 +1,6 @@
 'use client';
 
-import { lastLocalTry, localTryText, onLocalTry } from '@/lib/pq/local-dial';
+import { lastLocalTry, localTryText, nobodyNearbyText, onLocalTry } from '@/lib/pq/local-dial';
 import { useWebSilent } from '@/hooks/useWebSilent';
 import { askWeb, onWebBack, onWebReach, webSilent, webTrouble } from '@/lib/pq/web-reach';
 import { seenLately } from '@/lib/pq/seen-computers';
@@ -41,7 +41,7 @@ function NoComputerAnswered({ computers }: { computers: { id: string; label: str
   useEffect(() => { void askWeb(); return onLocalTry(() => again(n => n + 1)); }, []);
   const tries = computers.flatMap(({ id, label }) => { const last = lastLocalTry(id); return last ? [{ id, label, last }] : []; });
   return <>
-    <p role="status">{silent ? 'No internet, and no computer on this network answers. ftown keeps trying.' : 'No computer answered. Check the connection and that ftown is running there.'}</p>
+    <p role="status">{silent ? nobodyNearbyText(tries.map(({ last }) => last)) : 'No computer answered. Check the connection and that ftown is running there.'}</p>
     {tries.length > 0 && <details><summary>Connection details</summary>{tries.map(({ id, label, last }) => <p key={id} className="text-sm">{label}. {localTryText(last)}</p>)}</details>}
   </>;
 }
