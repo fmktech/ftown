@@ -331,7 +331,7 @@ export class WorkspaceDashboard {
       });
       signal.throwIfAborted();
       owner.client = new LocalBrowserClient({ bridgeId: id, port: boot.localPort }, boot,
-        setOnline, detach, undefined, this.security, tunnel.request);
+        setOnline, detach, undefined, this.security, tunnel.request, tunnel);
       if (owner.path !== 'Reconnecting') replaceTerminal(owner.client);
       owner.client.start();
       this.changed();

@@ -222,6 +222,31 @@ test('an unlocked browser detects a silent carrier after a bridge disappears', a
   assert.match(reason?.message ?? '', /heartbeat/i);
 });
 
+test('a long answer that comes down slowly keeps the connection, and each part of it counts as heard', async t => {
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: Date.now() });
+  const f = fixture(), [client, server] = carrierPair({}), waiting: Uint8Array[] = [];
+  live.carriers.push(client, server);
+  let slow = false, give: (bytes: Uint8Array) => void = () => {};
+  const line = new Proxy(client, { get(target, key) {
+    if (key === 'onData') return (listener: (bytes: Uint8Array) => void) => { give = listener; target.onData(bytes => { if (slow) waiting.push(bytes); else listener(bytes); }); };
+    const value = Reflect.get(target, key); return typeof value === 'function' ? value.bind(target) : value;
+  } });
+  const { session } = await unlocked(f, { carrier: line, peer: server });
+  let reason: Error | undefined; session.onClose(error => { reason = error; });
+  slow = true;
+  const answer = session.rpc('events', { news: 'n'.repeat(200_000) }); answer.catch(() => undefined);
+  while (waiting.reduce((sum, bytes) => sum + bytes.length, 0) < 200_000) await new Promise(resolve => setImmediate(resolve));
+  const all = Buffer.concat(waiting.splice(0)), part = Math.ceil(all.length / 5);
+  for (let i = 0; i < 5; i++) {
+    t.mock.timers.tick(25_000); assert.equal(reason, undefined, `closed after part ${i}: ${reason?.message}`);
+    give(new Uint8Array(all.subarray(i * part, (i + 1) * part))); assert.equal(session.heardAt, Date.now());
+  }
+  assert.equal(((await answer).body as { echo: { news: string } }).echo.news.length, 200_000);
+  // The answer to a heartbeat is on its way behind it. Nothing more at all: the connection ends as before.
+  const last = session.heardAt; t.mock.timers.tick(60_000); await new Promise(resolve => setImmediate(resolve)); t.mock.timers.tick(30_000);
+  assert.match(reason?.message ?? '', /heartbeat/i); assert.equal(session.heardAt, last);
+});
+
 // 1
 test('happy path: handshake, hello, nonce, unlock, rpc, socket echo, chunked roster, clean close', async () => {
   const f = fixture();

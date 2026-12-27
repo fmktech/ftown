@@ -14,7 +14,7 @@ export type SessionImageType = 'png' | 'jpg' | 'gif' | 'webp';
 
 export type SessionImageErrorCode = 'invalid' | 'unsupported_type' | 'too_large' | 'busy' | 'corrupt' | 'session_unavailable' | 'storage';
 
-/** Every piece describes the whole file, so there is no begin or end message and any unit can be sent again. Computers before 0.30.139 take only pieces of SESSION_IMAGE_CHUNK_BYTES. */
+/** Every piece describes the whole file, so there is no begin or end message and any unit can be sent again. Computers before 0.30.140 take only pieces of SESSION_IMAGE_CHUNK_BYTES. */
 export interface UploadSessionImagePayload {
   bridgeId: string;
   sessionId: string;
@@ -48,7 +48,7 @@ export interface PasteSessionImagesPayload {
 /** Part of the `list_sessions` answer. A bridge that leaves it out cannot receive images. */
 export interface BridgeClipboardInfo {
   images: true;
-  /** Pieces may be any row of units of this size, and an upload can be cancelled. Left out before 0.30.139. */
+  /** Pieces may be any row of units of this size, and an upload can be cancelled. Left out before 0.30.140. */
   unitBytes?: number;
   /** Whether programs on this computer can read a clipboard there. Left out until the bridge knows. */
   host?: boolean;

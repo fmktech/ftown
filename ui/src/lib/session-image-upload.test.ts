@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SESSION_IMAGE_CHUNK_BYTES, SESSION_IMAGE_MAX_BYTES, SESSION_IMAGE_UNIT_BYTES, type UploadSessionImagePayload } from "@ftown/protocol/session-images";
 import type { Command, CommandResponse } from "@/types";
 import { SessionImages } from "../../../bridge/src/session-images";
+import { pass, startFalseClock, whileClockStands } from "./false-clock";
 import { ImagePasteError, NO_ANSWER_MS, PIECE_MS, readImages, uploadImage } from "./session-image-upload";
 
 const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
@@ -75,9 +76,9 @@ describe("uploadImage", () => {
 
 /** The computer's real part, over a line that carries `rate` bytes a second, and none while it is `gone`. */
 describe("over a slow line", () => {
-  let folder: string, images: SessionImages, storing = 0;
-  beforeEach(async () => { vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] }); folder = await mkdtemp(join(tmpdir(), "ftown-image-")); images = computer(); });
-  afterEach(async () => { vi.useRealTimers(); await rm(folder, { recursive: true, force: true }); });
+  let folder: string, images: SessionImages;
+  beforeEach(async () => { startFalseClock(); folder = await mkdtemp(join(tmpdir(), "ftown-image-")); images = computer(); });
+  afterEach(async () => { vi.useRealTimers(); vi.restoreAllMocks(); await rm(folder, { recursive: true, force: true }); });
   const computer = () => new SessionImages({ sessionDir: () => folder, sessionIds: async () => [], inSessionDir: async (_id, work) => work(folder) });
   class Line {
     free = 0; gone = false; asked: Array<{ offset?: number; bytes: number; cancel?: boolean }> = []; dead: Array<() => void> = []; answers = 0;
@@ -88,18 +89,16 @@ describe("over a slow line", () => {
       this.asked.push({ offset: payload.offset, bytes: Math.floor(bytes * 3 / 4), cancel: payload.cancel });
       const now = Date.now(); this.free = Math.max(now, this.free) + 1.35 * bytes / this.rate * 1000;
       const limit = setTimeout(() => reject(new Error("timed out")), options?.timeoutMs ?? 40_000), end = () => { clearTimeout(limit); reject(new Error("the connection ended")); }; this.dead.push(end);
-      setTimeout(() => { void (async () => {
+      setTimeout(() => { void whileClockStands(async () => {
         let response: CommandResponse;
-        storing++; // the real disk does not follow the false clock
         try { response = { requestId: command.requestId, success: true, data: payload.cancel ? (images.cancel(payload), { state: "cancelled" }) : await images.upload(payload) }; if (!this.knowsUnits) delete (response.data as { received?: number }).received; }
         catch (error) { response = { requestId: command.requestId, success: false, error: "x", data: { code: (error as { code?: string }).code ?? "failed" } }; }
-        storing--;
         setTimeout(() => { if (!this.gone) { this.answers++; clearTimeout(limit); resolve(response); } }, this.way);
-      })(); }, this.free - now);
+      }); }, this.free - now);
     });
     cut() { this.gone = true; this.free = 0; for (const end of this.dead.splice(0)) end(); }
   }
-  async function run<T>(work: Promise<T>): Promise<T> { let over = false; const end = work.then(() => { over = true; }, () => { over = true; }); while (!over) { if (!storing) await vi.advanceTimersByTimeAsync(20); await new Promise(resolve => setImmediate(resolve)); } await end; return work; }
+  async function run<T>(work: Promise<T>): Promise<T> { let over = false; const end = work.then(() => { over = true; }, () => { over = true; }); await pass(Infinity, { step: 20, over: () => over }); await end; return work; }
   const stored = async (path: string, bytes: Uint8Array) => expect(Buffer.from(bytes).equals(await readFile(path))).toBe(true);
 
   it.each([[5, 100_000], [20, 500_000], [1000, 2_000_000]])("%i KB/s: arrives whole, nothing twice, and tells how far it is", async (kb, size) => {
