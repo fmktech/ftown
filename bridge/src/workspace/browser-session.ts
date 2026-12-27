@@ -527,8 +527,9 @@ class ServerSession implements PlaceHolder {
     try { this.#socket.end(encodeMessage(message)); } catch { return this.close(true); }
   }
 
+  /** A direct carrier has accepted what is still on its way, and closing it would drop that: there the page closes when it has read the reason. */
   #lingerCheck() {
-    if (this.#phase === 'closing' && this.#finished && this.#pendingCarrier === 0 && this.#wire.writableLength === 0) this.close(true);
+    if (this.#carrier.kind !== 'direct' && this.#phase === 'closing' && this.#finished && this.#pendingCarrier === 0 && this.#wire.writableLength === 0) this.close(true);
   }
 
   async #handle(raw: Record<string, unknown>) {

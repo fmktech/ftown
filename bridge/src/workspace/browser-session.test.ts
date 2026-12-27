@@ -1031,14 +1031,14 @@ async function realDoor(t: test.TestContext, f: Fixture) {
   const listener = new AddressedListener({ port, identity: dtls, log: () => {}, adopt: () => false });
   t.after(() => listener.stop());
   const door = openLocalDoor(dir, listener, () => f.server);
-  async function dial(ticket: string): Promise<ByteCarrier> {
+  async function dial(ticket: string, openMs = 5_000): Promise<ByteCarrier> {
     const pc = new PeerConnection('page', { iceServers: [], bindAddress: '127.0.0.1', disableAutoNegotiation: true });
     t.after(() => pc.close());
     const channel: DataChannel = pc.createDataChannel('', { negotiated: true, id: 0 });
     const offer = await new Promise<string>(resolve => { pc.onLocalDescription(sdp => resolve(sdp)); pc.setLocalDescription('offer'); });
     const name = localName(ticket, /a=ice-ufrag:(\S+)/.exec(offer)![1], /a=ice-pwd:(\S+)/.exec(offer)![1]);
     return new Promise((resolve, reject) => {
-      carryLocal(pc, channel, { openMs: 3_000, onCarrier: resolve, onEnd: () => reject(new Error('not let in')) });
+      carryLocal(pc, channel, { openMs, onCarrier: resolve, onEnd: () => reject(new Error('not let in')) });
       pc.setRemoteDescription(['v=0', 'o=- 0 0 IN IP4 127.0.0.1', 's=-', 't=0 0', 'a=ice-lite', `m=application ${port} UDP/DTLS/SCTP webrtc-datachannel`,
         'c=IN IP4 127.0.0.1', 'a=mid:0', 'a=setup:passive', `a=ice-ufrag:${name}`, `a=ice-pwd:${name}`, `a=fingerprint:sha-256 ${dtls.fingerprint}`,
         'a=sctp-port:5000', 'a=max-message-size:262144', `a=candidate:1 1 UDP 1 127.0.0.1 ${port} typ host`, 'a=end-of-candidates', ''].join('\r\n'), 'answer');
@@ -1063,13 +1063,13 @@ test('local, real packets: a page gets its session with no signaling, unlocks it
 test('local, real packets: no connection without a ticket of this computer, with the ticket of a removed device or of another device', { timeout: 30_000 }, async t => {
   const f = fixture(), { door, dial, session } = await realDoor(t, f);
   assert.equal(door.ticket(device().id), null);
-  await assert.rejects(dial(randomBytes(32).toString('base64').replace(/=/g, '')), /not let in/);
+  await assert.rejects(dial(randomBytes(32).toString('base64').replace(/=/g, ''), 1_000), /not let in/);
   // Two devices exchange their tickets: the door opens, the session does not.
   await assert.rejects(session(f.a, door.ticket(f.b.id)!), /refused/);
   const ticket = door.ticket(f.a.id)!;
   f.snap = { ...f.snap, revoked: [f.a.id] } as WorkspaceSnapshot; f.fire();
   assert.equal(door.ticket(f.a.id), null);
-  await assert.rejects(dial(ticket), /not let in/);
+  await assert.rejects(dial(ticket, 1_000), /not let in/);
   assert.equal(f.server.sessions(), 0);
 });
 
@@ -1094,7 +1094,8 @@ test('local: a silent one is not ended to make room for an offered connection, s
   await waitUntil(() => local.state.asked > 0 && offered.state.asked > 0);
   f.pass(10_000);
   assert.equal(f.server.freeDirect(f.a.id), true);
-  await waitUntil(() => offered.ended);
+  await waitUntil(() => offered.ended || local.ended);
+  assert.deepEqual([offered.ended, local.ended], [true, false]);
   assert.equal(f.server.freeDirect(f.a.id), false);
   assert.equal(local.ended, false);
 });
@@ -1103,7 +1104,7 @@ test('local: the door tells the session server who knocked and from where, and a
   const f = fixture(), from: unknown[] = [], accept = f.server.acceptLocal.bind(f.server);
   f.server.acceptLocal = (carrier, info) => { from.push(info); accept(carrier, info); };
   const { session, dir } = await realDoor(t, f);
-  await session();
+  (await session()).close();
   assert.deepEqual(from, [{ memberId: f.a.id, address: '127.0.0.1' }]);
 
   let opened: AddressedDoor<string> | undefined;
@@ -1121,4 +1122,18 @@ test('local: without a place for its secret the door opens all the same', async 
   console.warn = (...args: unknown[]) => { said.push(String(args[0])); };
   try { assert.ok(openLocalDoor(join(tmpdir(), 'ftown-no-such-folder', 'x'), { open() {} }, () => f.server).ticket(f.a.id)); } finally { console.warn = warn; }
   assert.equal(said.length, 1);
+});
+
+test('the reason of a refusal arrives also on a direct connection, where closing drops what is still on its way', async () => {
+  const f = fixture(), [near, far] = carrierPair({ kind: 'direct' });
+  live.carriers.push(near, far);
+  let gone = false;
+  const slow: ByteCarrier = { kind: 'direct', onClose: l => far.onClose(l), onData: l => far.onData(l), close() { gone = true; far.close(); },
+    // Accepted at once, there a little later.
+    async write(bytes) { const copy = new Uint8Array(bytes); setTimeout(() => { if (!gone) void far.write(copy); }, 30); } };
+  const started = Date.now();
+  await assert.rejects(connect(f, { who: device(), carrier: near, peer: slow, kind: 'direct' }).session, /refused: unknown/);
+  // The page closes when it has read it; the computer does not wait out its whole second.
+  await waitUntil(() => gone);
+  assert.ok(Date.now() - started < 900);
 });
