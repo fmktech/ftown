@@ -3,7 +3,8 @@ import { ENROLLMENT_CAPABILITY_REQUEST, type EnrollmentRequest } from '../../../
 import type { BrowserSession, SessionSocket } from '../../../../bridge/src/workspace/pq/session-client';
 import { RelayAuthorizationError } from '../../../../bridge/src/workspace/pq/relay-client';
 import type { WebSocketLike } from '../direct-transport/loopback-peer';
-import type { DeviceConnection } from './workspace-connection';
+import type { DeviceConnection, Reach } from './workspace-connection';
+import { onWebBack, webSilent } from './web-reach';
 import { openDirectCarrier, type DirectCarrier } from './direct-carrier';
 
 const STABLE_RELAY_MS = 60_000;
@@ -24,12 +25,14 @@ export const SILENT_RELAY_MS = 4_000;
 /** Pauses between those looks while the relay stays silent. The last one repeats. */
 export const NEARBY_PAUSES_MS = [10_000, 20_000, 30_000];
 
+/** Without internet a lost computer is looked for in the own network all the time. After ten tries it is more likely gone, or this is another network. */
+export const LONELY_TRIES = 10, LONELY_PAUSE_MS = 120_000;
+
 export type WorkspacePath = 'Direct connection' | 'Encrypted relay' | 'Reconnecting';
 
 /** The session that authenticates a socket owns it. Reattachment requests a fresh terminal screen. */
 export function workspaceDashboardTransport(initial: DeviceConnection, signal: AbortSignal, options: {
-  /** `relayOnly`: a direct connection stands, only its reserve is missing. */
-  reconnect(relayOnly: boolean): Promise<DeviceConnection>; changed(path: WorkspacePath): void; locked(): void; unavailable(): void;
+  reconnect(reach: Reach): Promise<DeviceConnection>; changed(path: WorkspacePath): void; locked(): void; unavailable(): void;
   /**
    * Opens what the terminals need over a proven direct connection while the relay still carries them, so that the change itself is
    * short. Rejects when it cannot be opened; it is then dropped and the relay stays.
@@ -58,7 +61,7 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
   let preparing: BrowserSession | undefined;
   // Each relay dial mints a broker token. A relay that drops soon after it opened (a suspended phone, a
   // refused stream) must not reset the backoff, or reconnects run at network speed.
-  let relayOpenedAt = 0, relayBackoffMs = 0, shortDrops = 0;
+  let relayOpenedAt = 0, relayBackoffMs = 0, shortDrops = 0, lonely = 0;
   let timer: ReturnType<typeof setTimeout>;
   const unlock = initial.session.unlockState;
   const unlockUntil = unlock.unlocked ? unlock.until : Date.now();
@@ -173,7 +176,7 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
     if (alone) setTimeout(() => { if (preparing === alone && !relay) alone.close(); }, PREPARE_ALONE_MS);
   };
   const adopt = (link: DeviceConnection) => {
-    relay = link;
+    relay = link; lonely = 0;
     trust();
     reachedOverRelay(silence); // the computer has just proved itself over it
     relayOpenedAt = Date.now();
@@ -199,7 +202,7 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
       if (!relay) {
         dialing = true;
         restoreRelay = false;
-        const link = await options.reconnect(!!direct);
+        const link = await options.reconnect(direct ? 'relay' : 'any');
         if (signal.aborted) { link.close(); return; }
         if (!link.session.unlockState.unlocked) { link.close(); options.locked(); return; }
         adopt(link);
@@ -256,18 +259,27 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
     } catch (error) {
       if (!signal.aborted && !direct && !relay && error instanceof RelayAuthorizationError) { options.unavailable(); return; }
       retryMs = Math.min(relay ? 60_000 : 10_000, 2 * retryMs);
+      if (dialing) lonely++;
       if (dialing) relayBackoffMs = Math.min(MAX_RELAY_BACKOFF_MS, Math.max(1000, 2 * relayBackoffMs));
     } finally {
       busy = false;
-      if (!relay || (!direct && !relay.local)) schedule(lookNearby ? 0 : restoreRelay ? relayBackoffMs : retryMs);
+      if (!relay || (!direct && !relay.local)) schedule(lookNearby ? 0 : restoreRelay ? relayBackoffMs : !relay && webSilent() && lonely >= LONELY_TRIES ? LONELY_PAUSE_MS : retryMs);
     }
   }
+  /** What waited only because of the outage goes on now. */
+  const goOn = () => {
+    if (relay) return;
+    relayBackoffMs = lonely = 0; retryMs = 1000;
+    if (!busy) schedule(0);
+  };
   const wake = () => {
     if (document.hidden) away = true;
     if (document.hidden || signal.aborted) return;
     if (Date.now() >= unlockUntil) { options.locked(); return; }
     // Resuming keeps a pending relay backoff; it only cuts short an idle wait while connected.
-    schedule(relay ? 0 : Math.max(0, dueAt - Date.now()));
+    // Without internet there is no relay to spare, and the computer may be near again.
+    if (!relay && webSilent()) goOn();
+    else schedule(relay ? 0 : Math.max(0, dueAt - Date.now()));
     prove();
   };
   const socketOver = (session: BrowserSession, pairId: string): WebSocketLike => {
@@ -288,11 +300,13 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
     }).catch(finish);
     return socket;
   };
+  const stopBack = onWebBack(goOn);
   adopt(initial);
   window.addEventListener('online', wake);
   window.addEventListener('pageshow', wake);
   document.addEventListener('visibilitychange', wake);
   signal.addEventListener('abort', () => {
+    stopBack();
     clearTimeout(timer); clearTimeout(unlockTimer); clearTimeout(askTimer); endSilence(); window.removeEventListener('online', wake); window.removeEventListener('pageshow', wake);
     document.removeEventListener('visibilitychange', wake); direct?.close(); relay?.close();
   }, { once: true });

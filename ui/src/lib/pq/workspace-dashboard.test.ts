@@ -146,27 +146,20 @@ it('backs off automatic dials to a bridge that failed or stayed locked instead o
   const roster: WorkspaceSnapshot = { workspaceId, head: 'h', generation: 1, revision: 1, policy: 'strict',
     writerId: member.id, leaseUntil: Date.now() + 3_600_000, accounts: [], members: [member], revoked: [], delegationVersion: 4 };
   vi.useFakeTimers();
-  const dial = vi.mocked(openDeviceSession).mockRejectedValue(new Error('relay down'));
+  const dial = vi.mocked(openDeviceSession).mockRejectedValue(new Error('relay down')), random = vi.spyOn(Math, 'random').mockReturnValue(0);
   const dashboard = new WorkspaceDashboard(device, roster);
   try {
     dashboard.connectAvailable();
     await vi.advanceTimersByTimeAsync(0);
     expect(dial).toHaveBeenCalledTimes(1);
     dashboard.connectAvailable();
-    await vi.advanceTimersByTimeAsync(59_999);
-    dashboard.connectAvailable();
-    expect(dial).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(1);
-    dashboard.connectAvailable();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(dial).toHaveBeenCalledTimes(2);
-    await vi.advanceTimersByTimeAsync(119_999);
-    dashboard.connectAvailable();
-    expect(dial).toHaveBeenCalledTimes(2);
-    await vi.advanceTimersByTimeAsync(1);
-    dashboard.connectAvailable();
-    expect(dial).toHaveBeenCalledTimes(3);
-  } finally { dashboard.dispose(); vi.useRealTimers(); dial.mockReset(); }
+    // Nothing speaks for an outage: one more try, then the long pauses. The page keeps the time itself.
+    let times = 1;
+    for (const pause of [15_000, 60_000, 120_000, 240_000]) {
+      await vi.advanceTimersByTimeAsync(pause - 1); dashboard.connectAvailable(); expect(dial).toHaveBeenCalledTimes(times);
+      await vi.advanceTimersByTimeAsync(1); expect(dial).toHaveBeenCalledTimes(++times);
+    }
+  } finally { dashboard.dispose(); random.mockRestore(); vi.useRealTimers(); dial.mockReset(); }
 });
 
 it('tries the computers again soon while a newer list is loading, and at once when it is there', async () => {
@@ -191,7 +184,7 @@ it('tries the computers again soon while a newer list is loading, and at once wh
     vi.mocked(rosterAwaited).mockReturnValue(false);
     dashboard.updateRoster({ ...roster, head: 'next', revision: 2 });
     await vi.advanceTimersByTimeAsync(0); expect(dial).toHaveBeenCalledTimes(++times);
-    await vi.advanceTimersByTimeAsync(59_000); expect(dial).toHaveBeenCalledTimes(times);
+    await vi.advanceTimersByTimeAsync(14_000); expect(dial).toHaveBeenCalledTimes(times);
     // A list over a session that is open already counts as well.
     const snapshot = { ...roster, head: 'last', revision: 3 };
     vi.mocked(acceptRosterUpdate).mockResolvedValue({ snapshot } as never);

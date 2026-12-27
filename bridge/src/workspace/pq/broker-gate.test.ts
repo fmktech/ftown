@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test, { beforeEach } from 'node:test';
-import { brokerFetch, BrokerCooldownError, MAX_BROKER_COOLDOWN_MS, resetBrokerGates } from './broker-gate.js';
+import { brokerFetch, BrokerCooldownError, endBrokerPause, MAX_BROKER_COOLDOWN_MS, resetBrokerGates } from './broker-gate.js';
 
 beforeEach(resetBrokerGates);
 const url = 'https://broker.example/api';
@@ -75,4 +75,72 @@ test('after too many requests the caller waits as long as the broker says, a min
     const seconds = await open(odd);
     assert.ok(seconds >= 60 && seconds <= 66, `${odd}: ${seconds}`);
   }
+});
+
+const late = async () => { throw new DOMException('late', 'TimeoutError'); };
+/** Fails so often, each time as soon as it may, that the next pause is the longest. */
+async function longPause(t: { mock: { timers: { tick(ms: number): void } } }, ...answers: (() => Promise<Response>)[]) {
+  for (let n = 0; n < 8; n++) {
+    await brokerFetch(url, {}, answers[n % answers.length]).catch(() => {});
+    if (n < 7) t.mock.timers.tick(MAX_BROKER_COOLDOWN_MS * 1.2);
+  }
+  await assert.rejects(brokerFetch(url, {}, status(200)), BrokerCooldownError);
+}
+
+test('a pause from requests without any answer can be ended: one request goes first, the others wait for its result', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000_000_000 });
+  assert.equal(endBrokerPause(url), 0); // nothing to end
+  await longPause(t, late);
+  assert.equal(endBrokerPause(url), 0);
+  const answer = Promise.withResolvers<Response>(), sent: number[] = [];
+  const all = [0, 1, 2].map(n => brokerFetch(url, {}, async () => { sent.push(n); return n ? new Response() : answer.promise; }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(sent, [0]);
+  answer.resolve(new Response());
+  assert.deepEqual((await Promise.all(all)).map(response => response.status), [200, 200, 200]);
+  assert.deepEqual(sent, [0, 1, 2]);
+});
+
+test('when the first request after an early end fails too, the pause is long again and the others were not sent', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000_000_000 });
+  await longPause(t, late); endBrokerPause(url);
+  const answer = Promise.withResolvers<Response>(), other = t.mock.fn(status(200));
+  const first = brokerFetch(url, {}, () => answer.promise), second = brokerFetch(url, {}, other);
+  const refused = assert.rejects(second, (error: BrokerCooldownError) => error instanceof BrokerCooldownError && error.retryAt - Date.now() >= MAX_BROKER_COOLDOWN_MS * 0.8);
+  answer.reject(new DOMException('late', 'TimeoutError'));
+  await assert.rejects(first, /late/); await refused;
+  assert.equal(other.mock.callCount(), 0);
+  // Not a second time within a minute.
+  const wait = endBrokerPause(url);
+  assert.ok(wait > 59_000 && wait <= 60_000, String(wait));
+  await assert.rejects(brokerFetch(url, {}, other), BrokerCooldownError);
+  t.mock.timers.tick(wait);
+  assert.equal(endBrokerPause(url), 0);
+  assert.equal((await brokerFetch(url, {}, other)).status, 200);
+});
+
+test('a server that answered with an error or a limit keeps its pause, also when other requests got no answer', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000_000_000 });
+  for (const answers of [[status(503)], [status(429)], [late, status(503)], [status(503), late]]) {
+    resetBrokerGates();
+    await longPause(t, ...answers);
+    assert.equal(endBrokerPause(url), 0);
+    await assert.rejects(brokerFetch(url, {}, status(200)), BrokerCooldownError);
+  }
+  // A success forgets it.
+  t.mock.timers.tick(MAX_BROKER_COOLDOWN_MS * 1.2); await brokerFetch(url, {}, status(200));
+  await longPause(t, late); endBrokerPause(url);
+  assert.equal((await brokerFetch(url, {}, status(200))).status, 200);
+});
+
+test('who waits for the first request and is ended meanwhile does not count as a failure of the server', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000_000_000 });
+  await longPause(t, late); endBrokerPause(url);
+  const answer = Promise.withResolvers<Response>(), first = brokerFetch(url, {}, () => answer.promise);
+  const left = new AbortController(), slow = new AbortController();
+  const gone = assert.rejects(brokerFetch(url, { signal: left.signal }, status(200)), /left/), tooLate = assert.rejects(brokerFetch(url, { signal: slow.signal }, status(200)), BrokerCooldownError);
+  left.abort(new Error('left')); slow.abort(new DOMException('late', 'TimeoutError'));
+  await gone; await tooLate;
+  answer.resolve(new Response()); await first;
+  assert.equal((await brokerFetch(url, {}, status(200))).status, 200);
 });

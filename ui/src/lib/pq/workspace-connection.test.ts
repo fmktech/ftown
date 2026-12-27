@@ -16,8 +16,8 @@ const publications: ((data: unknown) => void)[] = [];
 const relayPeers: string[] = [];
 const relayFailure = vi.fn<(peer: string) => Error | undefined>();
 const relayReady = vi.fn<() => Promise<void> | undefined>();
-const local = vi.hoisted(() => ({ way: null as unknown, dials: [] as number[], webSilent: false }));
-vi.mock('./web-reach', () => ({ askWeb: async () => {}, webSilent: () => local.webSilent }));
+const local = vi.hoisted(() => ({ way: null as unknown, dials: [] as number[], webSilent: false, suspected: 0 }));
+vi.mock('./web-reach', () => ({ askWeb: async () => {}, suspectOutage: () => { local.suspected++; }, webSilent: () => local.webSilent }));
 vi.mock('./local-dial', () => ({ localWay: () => local.way, noteLocalTry() {}, dialLocal: async () => { local.dials.push(Date.now()); return { kind: 'direct', close() {} }; } }));
 vi.mock('./wasm', () => ({ loadPageWasm: async () => ({}) }));
 vi.mock('./device-signer', () => ({ deviceSigner: () => ({ memberId: 'browser', sign: async () => new Uint8Array() }) }));
@@ -460,4 +460,19 @@ it('a local connection that broke within 30 s leaves the first turn to the relay
     local.webSilent = false; await vi.advanceTimersByTimeAsync(60_000);
     expect(await dialledAfter()).toEqual([1_500]);
   } finally { local.way = null; local.webSilent = false; vi.useRealTimers(); vi.unstubAllGlobals(); connectSession.mockReset(); acceptStored.mockReset(); relayReady.mockReset(); }
+});
+
+it('a relay that gives no answer, or is not even asked because of that, points to an outage; an answer with an error does not', async () => {
+  const device = { workspaceId: 'workspace', publicKey, account: { id: 'account' }, endpoint: { endpoint: { id: 'browser' } } } as StoredDevice;
+  const suspected = async (error: Error, reach?: 'any' | 'local') => {
+    local.suspected = 0; relayFailure.mockReset().mockReturnValue(error); relayPeers.length = 0;
+    await expect(openDeviceSession(device, cached.members[0] as never, new AbortController().signal, reach)).rejects.toThrow();
+    return local.suspected;
+  };
+  try {
+    for (const silence of [new DOMException('late', 'TimeoutError'), new TypeError('Failed to fetch'), new BrokerCooldownError(Date.now() + 60_000)]) expect(await suspected(silence)).toBe(1);
+    expect(await suspected(new RelayAuthorizationError(401))).toBe(0);
+    // Only the own network, and no address is known: the relay is not asked.
+    expect(await suspected(new TypeError('Failed to fetch'), 'local')).toBe(0); expect(relayPeers).toEqual([]);
+  } finally { relayFailure.mockReset(); }
 });

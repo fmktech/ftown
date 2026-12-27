@@ -4,6 +4,8 @@ import type { DeviceConnection } from './workspace-connection';
 import { openDirectCarrier } from './direct-carrier';
 import { INTERRUPTED_MAX_MS, INTERRUPTED_WITH_RELAY_MS, SILENT_RELAY_MS, PREPARE_ALONE_MS, STALE_MS, workspaceDashboardTransport } from './dashboard-transport';
 
+const reach = vi.hoisted(() => ({ silent: false, back: new Set<() => void>() }));
+vi.mock('./web-reach', () => ({ webSilent: () => reach.silent, onWebBack(listener: () => void) { reach.back.add(listener); return () => reach.back.delete(listener); } }));
 vi.mock('./direct-carrier', () => ({ openDirectCarrier: vi.fn() }));
 afterEach(() => { vi.useRealTimers(); vi.resetAllMocks(); });
 
@@ -515,4 +517,26 @@ it('a direct connection that is ready stays when the relay falls silent while th
     expect(line!.aborted).toBe(false); expect(direct.close).not.toHaveBeenCalled(); expect(silent!()).toBe(true);
     waiting.resolve(); await vi.advanceTimersByTimeAsync(1); expect(changed).toHaveBeenCalledWith('Direct connection');
   } finally { controller.abort(); }
+});
+
+it('a lost computer is dialled at once when the internet is back; without internet less often after ten tries, and again when somebody looks', async () => {
+  vi.useFakeTimers();
+  const controller = new AbortController(), reconnect = vi.fn(async () => { throw new Error('no way'); });
+  let ended = () => {};
+  const session = { heardAt: Date.now(), unlockState: { unlocked: true, until: Date.now() + 86_400_000 }, rpc: vi.fn(), ping: async () => {}, onLocked() {}, onClose(listener: () => void) { ended = listener; }, close: vi.fn() };
+  vi.mocked(openDirectCarrier).mockReturnValue(new Promise(() => {}));
+  workspaceDashboardTransport({ close() {}, session, local: true } as unknown as DeviceConnection, controller.signal, { reconnect: reconnect as never, changed() {}, locked() {}, unavailable() {} });
+  const within = async (ms: number) => { reconnect.mockClear(); await vi.advanceTimersByTimeAsync(ms); return reconnect.mock.calls.length; };
+  try {
+    await vi.advanceTimersByTimeAsync(1); ended(); await vi.advanceTimersByTimeAsync(300_000);
+    expect(await within(60_000)).toBe(6); // with internet every 10 s, as ever
+    reach.silent = true; await vi.advanceTimersByTimeAsync(130_000);
+    expect(await within(240_000)).toBe(2);
+    document.dispatchEvent(new Event('visibilitychange')); expect(await within(1)).toBe(1);
+    expect(await within(60_000)).toBeGreaterThan(5);
+    await vi.advanceTimersByTimeAsync(300_000);
+    reach.silent = false; for (const listener of reach.back) listener(); expect(await within(1)).toBe(1);
+    expect(reconnect).toHaveBeenLastCalledWith('any');
+  } finally { reach.silent = false; controller.abort(); }
+  expect(reach.back.size).toBe(0);
 });

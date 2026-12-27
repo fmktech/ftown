@@ -15,8 +15,8 @@ function roster(labels: string[], revision: number) {
   return { workspaceId: device.workspaceId, generation: 1, revision, head: String(revision),
     members: labels.map(label => ({ role: 'bridge', bridgeId: label, id: label, label, rendezvousGrantDigest: label === 'Mac Studio' ? undefined : label })) } as WorkspaceSnapshot;
 }
-const web = vi.hoisted(() => ({ silent: false }));
-vi.mock('@/lib/pq/web-reach', () => ({ askWeb: async () => {}, webSilent: () => web.silent, onWebReach: () => () => {} }));
+const web = vi.hoisted(() => ({ silent: false, back: () => {} }));
+vi.mock('@/lib/pq/web-reach', () => ({ askWeb: async () => {}, webSilent: () => web.silent, webTrouble: () => web.silent, onWebReach: () => () => {}, onWebBack: (listener: () => void) => { web.back = listener; return () => {}; } }));
 vi.mock('./ConnectedWorkspace', () => ({ BridgeConnectionDialog: ({ onCancel, member, opened }: { onCancel(): void; member: { id: string }; opened: { current?: unknown } }) => <dialog open aria-label={`${member.id} ${opened.current ? 'open already' : 'to connect'}`}><button onClick={onCancel}>Cancel</button></dialog>, ConnectedWorkspace: () => null }));
 vi.mock('@/lib/pq/device-store', () => ({ listDevices: vi.fn(async () => [{ ok: true, device }]), loadDevice: vi.fn() }));
 vi.mock('@/lib/pq/wasm', () => ({ loadPageWasm: async () => ({}) }));
@@ -136,7 +136,7 @@ it('without internet it says so, and how far the way over the own network came f
     render(<PqWorkspace savedGateway={false} invitation={null} onInvitation={vi.fn()} />);
     await screen.findByText('Connecting to your computers…');
     for (const delay of [2_000, 5_000, 15_000]) await act(() => vi.advanceTimersByTimeAsync(delay));
-    expect(screen.getByRole('status').textContent).toBe('No internet, and no computer on this network answered.');
+    expect(screen.getByRole('status').textContent).toBe('No internet, and no computer on this network answers. ftown keeps trying.');
     expect(screen.getByText('Connection details')).toBeTruthy();
     expect(screen.getByText(/^Laptop\. Over this network: the computer did not answer at its address \(/)).toBeTruthy();
   } finally { web.silent = false; vi.useRealTimers(); }
@@ -207,15 +207,55 @@ it('goes on with the session of the computer that answered first, and with one o
 
 it('leaves a computer that somebody has picked meanwhile alone', async () => {
   vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(true);
-  let go!: () => void; const taken: boolean[] = [];
+  let go: (() => void) | undefined; const taken: boolean[] = [];
   vi.mocked(refreshDeviceRoster).mockReset().mockImplementation(async (_device, _signal, publish, enter) => {
     await new Promise<void>(resolve => { go = resolve; });
     publish(roster(['Laptop', 'Desktop', 'Server'], 2), 'Laptop'); taken.push(enter!('Laptop', { controller: new AbortController() } as never));
     return true;
   });
   render(<PqWorkspace savedGateway={false} invitation={null} onInvitation={vi.fn()} />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Desktop' }));
-  await act(async () => { go(); });
+  const button = await screen.findByRole('button', { name: 'Desktop' });
+  // The button can be there a moment before the page asks the computers.
+  await vi.waitFor(() => expect(go).toBeTruthy());
+  fireEvent.click(button);
+  await act(async () => { go!(); });
   expect(taken).toEqual([false]);
   expect(screen.getByRole('dialog', { name: 'Desktop to connect' })).toBeTruthy();
+});
+
+it('a start page that has given up goes on by itself when the internet is back, also when that comes during a try', async () => {
+  vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(true);
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const go = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  try {
+    vi.mocked(refreshDeviceRoster).mockReset().mockResolvedValue(false);
+    render(<PqWorkspace savedGateway={false} invitation={null} onInvitation={vi.fn()} />);
+    await screen.findByText('Connecting to your computers…');
+    for (const delay of [2_000, 5_000, 15_000]) await go(delay);
+    expect(refreshDeviceRoster).toHaveBeenCalledTimes(4); await go(120_000); expect(refreshDeviceRoster).toHaveBeenCalledTimes(4);
+    let end = (_: boolean) => {};
+    vi.mocked(refreshDeviceRoster).mockReturnValueOnce(new Promise(resolve => { end = resolve; }));
+    await act(async () => web.back()); expect(refreshDeviceRoster).toHaveBeenCalledTimes(5);
+    await act(async () => web.back()); expect(refreshDeviceRoster).toHaveBeenCalledTimes(5);
+    vi.mocked(refreshDeviceRoster).mockImplementation(async (_device, _signal, publish, enter) => { publish(roster(['Laptop'], 2), 'Laptop'); enter?.('Laptop'); return true; });
+    await act(async () => { end(false); await vi.advanceTimersByTimeAsync(0); });
+    expect(refreshDeviceRoster).toHaveBeenCalledTimes(6); expect(await screen.findByRole('dialog', { name: /^Laptop/ })).toBeTruthy();
+  } finally { vi.useRealTimers(); }
+});
+
+it('without internet a start page goes on looking in the own network only, and says so', async () => {
+  vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(true);
+  vi.useFakeTimers({ shouldAdvanceTime: true }); web.silent = true;
+  const go = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); }), ways = () => vi.mocked(refreshDeviceRoster).mock.calls.map(call => call[5]);
+  try {
+    vi.mocked(refreshDeviceRoster).mockReset().mockResolvedValue(false);
+    render(<PqWorkspace savedGateway={false} invitation={null} onInvitation={vi.fn()} />);
+    await screen.findByText('Connecting to your computers…');
+    for (const delay of [2_000, 5_000, 15_000]) await go(delay);
+    expect(ways()).toEqual(['any', 'any', 'any', 'any']);
+    await go(30_000); await go(30_000);
+    expect(ways().slice(4)).toEqual(['local', 'local']); expect(screen.getByRole('status').textContent).toContain('ftown keeps trying');
+    vi.mocked(refreshDeviceRoster).mockImplementation(async (_device, _signal, publish, enter) => { publish(roster(['Laptop'], 2), 'Laptop'); enter?.('Laptop'); return true; });
+    await go(30_000); expect(await screen.findByRole('dialog', { name: /^Laptop/ })).toBeTruthy();
+  } finally { web.silent = false; vi.useRealTimers(); }
 });

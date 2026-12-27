@@ -2,7 +2,8 @@
 
 import { lastLocalTry, localTryText, onLocalTry } from '@/lib/pq/local-dial';
 import { useWebSilent } from '@/hooks/useWebSilent';
-import { askWeb } from '@/lib/pq/web-reach';
+import { askWeb, onWebBack, onWebReach, webSilent, webTrouble } from '@/lib/pq/web-reach';
+import { seenLately } from '@/lib/pq/seen-computers';
 import { connectionProblem } from '@/lib/pq/connection-problem';
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { CopyStartDetails, Opening, ReloadButton } from '@/components/StartGuard';
@@ -18,7 +19,7 @@ import { beginPair, prepareDevice, provePair, selectAccount, waitForApproval, ty
 import { loadPageWasm } from '@/lib/pq/wasm';
 import { AUTHORITATIVE_ROSTER_ERRORS, refreshDeviceRoster, rosterAwaited, type OpenedSession } from '@/lib/pq/workspace-connection';
 import { loadRoster } from '@/lib/pq/ledger-store';
-import { WorkspaceDashboard, workspaceBridges } from '@/lib/pq/workspace-dashboard';
+import { FRONT_AGAIN_MS, LOCAL_LOOK_LATER_MS, LOCAL_LOOK_MS, LOCAL_LOOKS, WorkspaceDashboard, workspaceBridges } from '@/lib/pq/workspace-dashboard';
 import { enableWorkspaceShell, offlineShellEnabled, removeWorkspaceShell } from '@/lib/workspace-offline';
 
 const button = 'btn-accent min-h-11 px-4';
@@ -40,7 +41,7 @@ function NoComputerAnswered({ computers }: { computers: { id: string; label: str
   useEffect(() => { void askWeb(); return onLocalTry(() => again(n => n + 1)); }, []);
   const tries = computers.flatMap(({ id, label }) => { const last = lastLocalTry(id); return last ? [{ id, label, last }] : []; });
   return <>
-    <p role="status">{silent ? 'No internet, and no computer on this network answered.' : 'No computer answered. Check the connection and that ftown is running there.'}</p>
+    <p role="status">{silent ? 'No internet, and no computer on this network answers. ftown keeps trying.' : 'No computer answered. Check the connection and that ftown is running there.'}</p>
     {tries.length > 0 && <details><summary>Connection details</summary>{tries.map(({ id, label, last }) => <p key={id} className="text-sm">{label}. {localTryText(last)}</p>)}</details>}
   </>;
 }
@@ -52,6 +53,8 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
   const [pending, setPending] = useState<PendingPair>();
   const [label, setLabel] = useState(appContext() === 'standalone' ? 'This installed app' : 'This browser');
   const [roster, setRoster] = useState<WorkspaceSnapshot | null>(null);
+  const known = useRef<string[]>([]);
+  known.current = roster ? workspaceBridges(roster).flatMap(({ bridgeId }) => bridgeId ?? []) : [];
   const [selection, setSelection] = useState<WorkspaceMember | null>(null);
   const [dashboard, setDashboard] = useState<WorkspaceDashboard | null>(null);
   const [busy, setBusy] = useState(false);
@@ -138,17 +141,32 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
     const controller = new AbortController();
     let refreshing = false, lastRefresh = -Infinity, lastSessionRefresh = -Infinity, failures = 0;
     let retryTimer: number | undefined;
+    /** The tries are over and no computer answered. `wanted`: a reason to begin anew came during a try. */
+    let gaveUp = false, wanted = false, frontAt = Date.now(), localLooks = 0, localTimer: number | undefined;
+    /** Without internet it goes on in the own network. */
+    const lookNearby = () => {
+      clearTimeout(localTimer);
+      if (!gaveUp || !webSilent() || controller.signal.aborted) return;
+      localTimer = window.setTimeout(() => { localLooks++; void refresh(true, 'local'); }, localLooks < LOCAL_LOOKS ? LOCAL_LOOK_MS : LOCAL_LOOK_LATER_MS);
+    };
+    /** `full`: the whole series, else two tries. */
+    const beginAnew = (full: boolean) => {
+      if (active.current) return;
+      failures = full ? 0 : REFRESH_RETRY_DELAYS_MS.length - 1;
+      if (refreshing) wanted = true; else void refresh(true);
+    };
     /** Without a dashboard: a newer roster was named, and nothing is opened before it is here. */
     const listing = () => !active.current && rosterAwaited(device.workspaceId);
-    const refresh = async (retry = listing()) => {
+    const refresh = async (retry = listing(), way: 'any' | 'local' = 'any') => {
       // Phones fire visibilitychange and pageshow on every app switch; a broker refresh is a hosted request per bridge.
       if (navigator.onLine === false && !document.hidden && !active.current && !refreshing) setReach('offline');
       if (refreshing || document.hidden || navigator.onLine === false) return;
       setReach(previous => previous === 'offline' ? '' : previous);
       const open = active.current?.hasOpenSession() ? active.current : null;
       if (!retry && (open ? Date.now() - lastSessionRefresh < ROSTER_SESSION_REFRESH_MS : Date.now() - lastRefresh < ROSTER_BROKER_REFRESH_MS)) return;
-      clearTimeout(retryTimer); retryTimer = undefined;
+      clearTimeout(retryTimer); retryTimer = undefined; clearTimeout(localTimer);
       refreshing = true;
+      if (way === 'any') gaveUp = false;
       // A refresh suspended with the page must not hold `refreshing` forever.
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(REFRESH_TIMEOUT_MS)]);
       try {
@@ -158,8 +176,8 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
           if (next && !signal.aborted) { acceptRoster(next); failures = 0; setWarning(''); return; }
           if (!retry && Date.now() - lastRefresh < ROSTER_BROKER_REFRESH_MS) return;
         }
-        lastRefresh = Date.now();
-        if (!active.current) setReach(listing() ? 'listing' : 'trying');
+        if (way === 'any') lastRefresh = Date.now();
+        if (!active.current && way === 'any') setReach(listing() ? 'listing' : 'trying');
         let latest: WorkspaceSnapshot | undefined;
         const enters = () => !signal.aborted && !active.current && entryAttempt.current !== device.key;
         const answered = await refreshDeviceRoster(device, signal, next => {
@@ -174,9 +192,9 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
           handedOver.current = session;
           setSelection(member);
           return true;
-        } : undefined, () => { if (!signal.aborted && !active.current) setReach('listing'); });
+        } : undefined, () => { if (!signal.aborted && !active.current) setReach('listing'); }, way);
         if (answered === false && !active.current) throw new Error('No computer answered');
-        failures = 0;
+        failures = 0; gaveUp = false;
         setWarning(''); setReach('');
       } catch (cause) {
         if (controller.signal.aborted) return;
@@ -189,26 +207,38 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
           setError(message);
           return;
         }
+        if (way === 'local') { setReach(active.current ? '' : 'silent'); return; }
         // Transient (typically right after resume): keep the roster and any open dashboard.
         setWarning('Could not refresh the workspace roster; retrying.');
         if (failures < REFRESH_RETRY_DELAYS_MS.length || listing()) {
           retryTimer = window.setTimeout(() => void refresh(true), REFRESH_RETRY_DELAYS_MS[failures++] ?? AWAITED_ROSTER_RETRY_MS);
-        } else setReach(active.current ? '' : 'silent');
-      } finally { refreshing = false; }
+        } else { setReach(active.current ? '' : 'silent'); gaveUp = !active.current; }
+      } finally {
+        refreshing = false;
+        if (wanted && !controller.signal.aborted && !active.current) { wanted = false; void refresh(true); } else lookNearby();
+      }
     };
     const onEvent = () => void refresh();
+    const onFront = () => {
+      if (!gaveUp || document.hidden || Date.now() - frontAt < FRONT_AGAIN_MS) { localLooks = 0; onEvent(); if (!refreshing) lookNearby(); return; }
+      frontAt = Date.now(); localLooks = 0;
+      beginAnew(webTrouble() || (known.current.some(seenLately)));
+    };
+    const stops = [onWebBack(() => beginAnew(true)), onWebReach(() => { if (!refreshing) lookNearby(); })];
     void refresh();
     const timer = window.setInterval(onEvent, ROSTER_SESSION_REFRESH_MS);
     window.addEventListener('online', onEvent);
-    window.addEventListener('pageshow', onEvent);
-    document.addEventListener('visibilitychange', onEvent);
+    window.addEventListener('pageshow', onFront);
+    document.addEventListener('visibilitychange', onFront);
     return () => {
+      for (const stop of stops) stop();
+      clearTimeout(localTimer);
       controller.abort();
       clearInterval(timer);
       clearTimeout(retryTimer);
       window.removeEventListener('online', onEvent);
-      window.removeEventListener('pageshow', onEvent);
-      document.removeEventListener('visibilitychange', onEvent);
+      window.removeEventListener('pageshow', onFront);
+      document.removeEventListener('visibilitychange', onFront);
     };
   }, [device, invite, acceptRoster, reset]);
 
