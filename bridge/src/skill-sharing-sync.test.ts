@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, unlink, utimes, writeFile } from 'node:fs/promises';
+import files, { chmod, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, unlink, utimes, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -28,7 +29,7 @@ async function computer(t: TestContext, id: string, more: Partial<SharingOptions
     const plan = await sharing.request(request) as SkillChangeAnswer;
     return sharing.request({ ...request, expect: plan.digest }) as Promise<SkillChangeAnswer>;
   };
-  const version = async (edits: 'settled' | 'now' | 'look' = 'look') => (await sharing.sync.current(edits)).skills.find(item => item.name === 'pdf')!;
+  const version = async (edits: 'settled' | 'now' | 'look' | 'held' = 'look') => (await sharing.sync.current(edits)).skills.find(item => item.name === 'pdf')!;
   /** What an exchange does with the version of another computer. */
   const take = async (other: { id: string; sharing: typeof sharing; version(): Promise<SkillVersion> }): Promise<Taken | 'fetched'> => {
     const theirs = await other.version();
@@ -226,4 +227,81 @@ test('requests about computers are checked', () => {
   for (const good of [{ computers: ['Studio'] }, { pick: 'here' }, { pick: 'Studio' }, { pick: 'here', from: '~/x' }]) assert.deepEqual(skillChangeRequest({ action: 'share', name: 'pdf', ...good }), { action: 'share', name: 'pdf', ...good });
   for (const bad of [{ action: 'share', computers: [] }, { action: 'share', computers: 'some' }, { action: 'share', everywhere: true }, { action: 'remove', everywhere: false }, { action: 'remove', computers: 'all' },
     { action: 'share', pick: 'Studio', from: '~/x' }, { action: 'share', pick: 'Studio', computers: 'all' }, { action: 'share', pick: 'Studio', harnesses: 'all' }, { action: 'share', pick: 'here', move: true }, { action: 'share', from: '~/x', backup: 'x/shared' }, { action: 'share', pick: 'here', backup: 'x/shared' }, { action: 'unshare', pick: 'here' }, { action: 'diff', everywhere: true }, { action: 'share', against: 'B' }]) assert.throws(() => skillChangeRequest({ name: 'pdf', ...bad }), /Invalid/, JSON.stringify(bad));
+});
+
+/** B is held where its old folder of pdf is aside and the new one is not there yet. `rests`: an edit of another skill there has rested and is not counted yet. */
+async function switching(t: TestContext, rests = false, at = 'aside') {
+  let reached!: () => void, go!: () => void, armed = false;
+  const aside = new Promise<void>(resolve => { reached = resolve; }), gate = new Promise<void>(resolve => { go = resolve; });
+  const { a, b } = await pair(t, { checkpoint: async step => { if (armed && step === at) { reached(); await gate; } } });
+  t.after(() => go());
+  const other = '.ftown/shared-skills/aaa/SKILL.md', text = (body: string) => `---\nname: aaa\ndescription: About aaa\n---\n${body}\n`;
+  if (rests) {
+    await b.write('.claude/skills/aaa/SKILL.md', text('one'));
+    await b.change({ action: 'share', name: 'aaa', computers: 'all' });
+    await b.write(other, text('two'));
+    await b.sharing.sync.current();
+    b.clock.now += 60_000;
+  }
+  await a.edit('two');
+  await a.version('now');
+  armed = true;
+  const taken = b.take(a);
+  await aside;
+  return { b, go: async () => { go(); assert.equal(await taken, 'fetched'); } };
+}
+const kinds = ({ problems }: { problems: Array<{ name: string; kind: string }> }) => problems.map(({ name, kind }) => `${name} ${kind}`);
+test('a page or a change by the user that looks while ftown switches a skill waits for the end of that; a clean-up, which holds the lock, does not', async t => {
+  const { b, go } = await switching(t);
+  assert.deepEqual(kinds(await b.sharing.sync.current('held')), ['pdf refused']);
+  const looked = b.sharing.sync.current('look');
+  await go();
+  assert.deepEqual(kinds(await looked), []);
+});
+for (const how of ['settled', 'look'] as const) test(`the new files are there and the record is not written yet: that is no edit (${how})`, async t => {
+  const { b, go } = await switching(t, false, 'switched');
+  assert.deepEqual(kinds(await b.sharing.sync.current('held')), ['pdf editing']);
+  const looked = b.sharing.sync.current(how);
+  await go();
+  assert.deepEqual(kinds(await looked), []);
+});
+test('a folder that goes while a page reads it is no error', async t => {
+  const { b } = await pair(t), folder = join(b.home, own), real = files.readdir;
+  let armed = true;
+  const mock = t.mock.method(files, 'readdir', async (...args: Parameters<typeof real>) => {
+    if (!armed || String(args[0]) !== folder) return real(...args);
+    armed = false;
+    await rename(folder, `${folder}-aside`);
+    try { return await real(...args); } finally { await rename(`${folder}-aside`, folder); }
+  });
+  syncBuiltinESMExports();
+  t.after(() => { mock.mock.restore(); syncBuiltinESMExports(); });
+  assert.deepEqual(kinds(await b.sharing.sync.current('look')), []);
+  assert.equal(armed, false);
+});
+test('an edit that has rested counts at once, also when another skill is switched in that moment', async t => {
+  const { b, go } = await switching(t, true);
+  const looked = b.sharing.sync.current();
+  await go();
+  assert.deepEqual(kinds(await looked), []);
+  assert.deepEqual(counts((await looked).skills.find(({ name }) => name === 'aaa')!.version), { B: 2 });
+});
+test('a change that was undone right after the look: the folder is there again, so it is not gone', async t => {
+  const { b } = await pair(t), folder = join(b.home, own), real = files.lstat;
+  let armed = true;
+  const mock = t.mock.method(files, 'lstat', async (...args: Parameters<typeof real>) => {
+    if (!armed || String(args[0]) !== folder) return real(...args);
+    armed = false;
+    await rename(folder, `${folder}-aside`);
+    try { return await real(...args); } finally { await rename(`${folder}-aside`, folder); }
+  });
+  syncBuiltinESMExports();
+  t.after(() => { mock.mock.restore(); syncBuiltinESMExports(); });
+  assert.deepEqual(kinds(await b.sharing.sync.current()), []);
+  assert.equal(armed, false);
+});
+test('a copy that is really gone is told, whoever asks', async t => {
+  const { b } = await pair(t);
+  await rename(join(b.home, own), join(b.home, 'elsewhere'));
+  for (const how of ['settled', 'now', 'look', 'held'] as const) assert.match((await b.sharing.sync.current(how)).problems[0].text!, /^Its shared copy is gone/);
 });
