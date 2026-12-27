@@ -180,6 +180,14 @@ it('an answer that is faster than all before tells the way, not the speed', () =
   }
 });
 
+it('a way that has become longer is known half a minute later, and its answers are not late any more', () => {
+  let now = 0; const pace = new LinePace(() => now);
+  const little = (way: number, seconds: number) => { for (const end = now + seconds * 1000; now < end;) { pace.wrote(500); pace.ask(); now += way; pace.answered(); now += 200; } };
+  const lateAfter = (ms: number) => { pace.wrote(500); pace.ask(); now += ms; const late = pace.lateIn === 0; pace.answered(); return late; };
+  little(50, 5); assert.equal(lateAfter(800), true);
+  little(800, 32); assert.equal(lateAfter(900), false); assert.equal(lateAfter(1400), true);
+});
+
 it('answers that come together after the line stood still do not make a good line slow', () => {
   let now = 0; const pace = new LinePace(() => now), answers: number[] = [];
   const portion = () => { if (pace.wrote(20_000)) { pace.ask(); answers.push(now + 50); } };
