@@ -1120,3 +1120,19 @@ test('a lost choice and only another list: refused for a hidden computer; an ear
   assert.deepEqual(await unshown(A, { action: 'share', backup, shows: ['A', 'B'] }), [{ names: ['C'], more: 0, what: 'version' }]);
   assert.ok(await C.has());
 });
+
+test('an edit and one choice for all computers, made apart, are joined as well', async t => {
+  for (const first of ['A', 'B'] as const) {
+    const net = await networkWith(t, ACCOUNTS, 'A', 'B'), { A, B, away, rounds } = net;
+    await A.share('all');
+    await rounds();
+    away.add('B');
+    await net[first].edit('two');
+    await net[first === 'A' ? 'B' : 'A'].share(undefined, { harnesses: ['claude'], accounts: ['default'] });
+    await net[first].now();
+    away.clear();
+    await rounds();
+    await quiet(A, B);
+    assert.deepEqual([await A.where(), await B.where(), await A.shared(), await B.shared()], ['claude', 'claude', 'two', 'two']);
+  }
+});
