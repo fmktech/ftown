@@ -121,6 +121,7 @@ export interface EnsureHubBinaryOptions {
   dataDir: string;
   version?: string;
   fetchImpl?: FetchLike;
+  signal?: AbortSignal;
   /** Between the tries of a download; tests do not wait. */
   pause?: (ms: number) => Promise<void>;
   /**
@@ -220,7 +221,7 @@ export async function ensureHubBinary(opts: EnsureHubBinaryOptions): Promise<str
   }
 
   const archive = await download(assetUrl(version, triple), {
-    what: 'hub binary', failed: message => new ChecksumError(message), fetchImpl: opts.fetchImpl, pause: opts.pause,
+    what: 'hub binary', failed: message => new ChecksumError(message), fetchImpl: opts.fetchImpl, pause: opts.pause, signal: opts.signal,
   });
   const actualSha = sha256Hex(archive);
   if (actualSha !== expectedSha) {

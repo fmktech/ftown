@@ -8,6 +8,8 @@ node scripts/check-centrifugo-config.mjs
 node --test scripts/check-centrifugo-config.test.mjs scripts/deploy/centrifugo-remote.test.mjs
 
 set -euo pipefail
+source "$(dirname -- "${BASH_SOURCE[0]}")/pull-image.sh"
+pull_image "$CENTRIFUGO_UPSTREAM"
 for config in centrifugo/config.json centrifugo/config.fly.json centrifugo/config.prod.json e2e/centrifugo.config.json; do
   if ! output=$(docker run --rm \
     -e CENTRIFUGO_CLIENT_TOKEN_HMAC_SECRET_KEY=ci-only-secret-at-least-32-characters \

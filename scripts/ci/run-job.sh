@@ -60,6 +60,7 @@ case "$job" in
     zsh -c 'autoload -Uz compaudit; compaudit' 2>/dev/null | xargs -r sudo chmod -R g-w,o-w || true
     zsh -c 'autoload -Uz compaudit; compaudit' || true
     node --test scripts/ci/bridge-version.test.mjs
+    node --test scripts/ci/pull-image.test.mjs
     node --test e2e/scripts/setup-browser-trust.test.mjs
     (cd e2e && npm ci)
     (cd ui && npm ci && npm test && node --test ../e2e/scripts/ci-fixtures.test.mjs)
@@ -68,13 +69,8 @@ case "$job" in
     # centrifugo job validates, so they run on every PR.
     centrifugo_dir=$(mktemp -d)
     centrifugo_image=centrifugo/centrifugo:v6.10.2@sha256:34b84f823515927266ce3abfb840fd9e0acabb58805e7e896f5de731217a627d
-    # A registry can refuse for a moment. The digest above says what may come.
-    for pause in 5 10 20 0; do
-      docker pull --quiet "$centrifugo_image" && break
-      [[ $pause != 0 ]] || { echo "The relay image could not be fetched after 4 tries" >&2; exit 1; }
-      echo "The relay image was not fetched, trying again in $pause s" >&2
-      sleep "$pause"
-    done
+    source scripts/ci/pull-image.sh
+    pull_image "$centrifugo_image"
     centrifugo_container=$(docker create "$centrifugo_image")
     docker cp "$centrifugo_container:/usr/local/bin/centrifugo" "$centrifugo_dir/centrifugo"
     docker rm "$centrifugo_container" >/dev/null

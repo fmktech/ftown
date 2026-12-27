@@ -60,8 +60,25 @@ it('ends with a message that says what failed, how often it was tried and why', 
   }
 });
 
-it('an aborted download is not tried again', async () => {
-  const s = server(new DOMException('stopped', 'AbortError'));
-  await assert.rejects(s.run());
-  assert.equal(s.tries, 1);
+it('an aborted download ends with the reason it was given, in a try as well as in a pause', async () => {
+  const reason = new RangeError('the program ends');
+  for (const during of ['try', 'pause'] as const) {
+    const stop = new AbortController();
+    let tries = 0, given: AbortSignal | null | undefined;
+    await assert.rejects(download(URL_, { what: 'the file', failed: message => new Error(message), log() {}, signal: stop.signal,
+      pause: async () => { if (during === 'pause') stop.abort(reason); },
+      fetchImpl: async (_url, init) => { tries++; given = init?.signal; if (during === 'try') { stop.abort(reason); throw new TypeError('fetch failed'); } return new Response(null, { status: 503 }); },
+    }), error => error === reason);
+    assert.equal(tries, 1);
+    assert.equal(given, stop.signal);
+  }
+});
+
+it('starts no new try once two minutes have passed: a server that says nothing takes minutes for each', async () => {
+  let now = 0, tries = 0;
+  const run = (each: number) => { now = tries = 0; return download(URL_, { what: 'the file', failed: message => new RangeError(message), log() {}, now: () => now, pause: async ms => { now += ms; },
+    fetchImpl: async () => { tries++; now += each; throw new TypeError('fetch failed'); } }); };
+  await assert.rejects(run(300_000), /after 1 try:/); assert.equal(tries, 1);
+  await assert.rejects(run(50_000), /after 3 tries:/); assert.equal(tries, 3); // the third begins after 106 s
+  await assert.rejects(run(1_000), /after 5 tries:/); assert.equal(tries, 5);
 });

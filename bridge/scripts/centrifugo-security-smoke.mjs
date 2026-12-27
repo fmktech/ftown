@@ -108,7 +108,7 @@ async function subscribe(client, channel, options = {}, onPublication) {
 }
 try {
   assert.equal(CENTRIFUGO_VERSION, 'v6.10.2');
-  const binary = await bounded(ensureHubBinary({ dataDir, fetchImpl: archive
+  const binary = await bounded(ensureHubBinary({ dataDir, signal: abort.signal, fetchImpl: archive
     ? async () => new Response(archive)
     : (url, init) => fetch(url, { ...init, signal: AbortSignal.any([abort.signal, AbortSignal.timeout(30_000)]) }),
   }), 'verified binary download/extraction timeout', 75_000); // half a minute of it is for pauses between tries
