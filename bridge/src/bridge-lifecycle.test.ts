@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn as realSpawn, type spawn } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { Command } from 'commander';
 import { recordRestart } from './bridge-restart.js';
-import { restartBridge, runBridgeStart, stopBridge } from './bridge-lifecycle.js';
+import { restartBridge, runBridgeStart, hasEnded, stopBridge } from './bridge-lifecycle.js';
 import { resolveFtownHome } from './ftown-home.js';
 import { configureUpdateOptions, updateLaunch } from './update-options.js';
 
@@ -145,6 +145,40 @@ test('restart and stop wait for a bridge that needs longer than a second to answ
   const stopping = await runningBridge(t, { status: 202, body: {} }, {}, () => stopping.become(next), slowly);
   assert.equal(await stopBridge(['--data-dir', stopping.dir]), 0);
   assert.deepEqual(stopping.requests, ['POST']);
+});
+
+test('stop is done only when the process has ended, not when the bridge has removed its entry', posix, async t => {
+  const mark = join(dataDir(t), 'ended');
+  const child = realSpawn(process.execPath, ['-e', `process.on('exit', () => require('node:fs').writeFileSync(${JSON.stringify(mark)}, '')); process.stdin.once('data', () => setTimeout(() => process.exit(), 500)); console.log('ready')`], { stdio: ['pipe', 'pipe', 'ignore'] });
+  t.after(() => { child.kill('SIGKILL'); });
+  await once(child.stdout, 'data');
+  const bridge = await runningBridge(t, { status: 202, body: {} }, {}, () => { rmSync(join(resolveFtownHome(bridge.dir), 'bridge.json')); child.stdin.write('end'); });
+  bridge.pointer(TOKEN, child.pid!);
+  assert.equal(await stopBridge(['--data-dir', bridge.dir]), 0);
+  assert.ok(existsSync(mark));
+  assert.equal(bridge.printed(), 'Bridge stopped.');
+});
+
+test('stop says it plainly when the process does not end, and is not misled by another program that got its number', posix, async t => {
+  const bridge = await runningBridge(t, { status: 202, body: {} }, {}, () => rmSync(join(resolveFtownHome(bridge.dir), 'bridge.json'))), pid = nextBridge(t);
+  bridge.pointer(TOKEN, pid);
+  await assert.rejects(stopBridge(['--data-dir', bridge.dir], 300), new RegExp(`has stopped its work, but its process \\(PID ${pid}\\) has not ended yet`));
+  assert.equal(bridge.printed(), '');
+  assert.equal(hasEnded('12', '12'), false); assert.equal(hasEnded('12', '13'), true); assert.equal(hasEnded('12', null), true);
+  // No way to tell when it was started: only its end counts.
+  assert.equal(hasEnded(undefined, '13'), false); assert.equal(hasEnded('12', undefined), false);
+});
+
+test('stop does not wait for a process that has ended but that nobody has collected, as in some containers', { skip: process.platform !== 'linux' }, async t => {
+  // The shell becomes a program that never asks what became of its child.
+  const parent = realSpawn('/bin/sh', ['-c', 'true & echo $!; exec sleep 300'], { stdio: ['ignore', 'pipe', 'ignore'] });
+  t.after(() => { parent.kill('SIGKILL'); });
+  const pid = Number(String((await once(parent.stdout, 'data'))[0]));
+  while (!/\) Z /.test(readFileSync(`/proc/${pid}/stat`, 'utf8'))) await new Promise(tick => { setTimeout(tick, 5); });
+  const bridge = await runningBridge(t, { status: 202, body: {} }, {}, () => rmSync(join(resolveFtownHome(bridge.dir), 'bridge.json')));
+  bridge.pointer(TOKEN, pid);
+  assert.equal(await stopBridge(['--data-dir', bridge.dir]), 0);
+  assert.equal(alive(pid), true, 'it is still in the list of processes');
 });
 
 test('start recognises a bridge that is slow to answer or still starting', posix, async t => {
