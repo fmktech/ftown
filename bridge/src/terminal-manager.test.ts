@@ -1,5 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { cutLongLines } from './stored-screen.js';
 import { TerminalManager } from './terminal-manager.js';
 import xtermHeadless from '@xterm/headless';
 
@@ -217,3 +218,9 @@ for (const [name, end] of [['the cursor on the next row', '\r\n'], ['empty rows 
     } finally { manager.destroy('s'); viewer.dispose(); }
   });
 }
+
+it('an xterm that is built differently inside does not make a resize fail', () => {
+  for (const other of [{}, { _core: {} }, { _core: { buffers: {} } }, { _core: { buffers: { alt: {} } } }]) {
+    cutLongLines({ cols: 48, rows: 23, ...other } as unknown as Parameters<typeof cutLongLines>[0]);
+  }
+});

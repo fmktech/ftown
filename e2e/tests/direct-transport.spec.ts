@@ -163,14 +163,14 @@ test("input typed while the computer stands still waits for the person, and does
       await terminalInput(page, "secret-input");
       await expect(header.getByText("Not responding", { exact: true })).toBeVisible();
       // The connection ends once the relay has heard nothing from the computer for about 30 s.
-      // Nobody can know yet whether the computer has it.
-      await expect(heldInput(page).getByRole("status")).toHaveText("13 characters not confirmed yet", { timeout: 90_000 });
+      // Nobody can know yet whether the computer has it. The end of the command before can be unconfirmed too, though its output is there.
+      await expect(heldInput(page).getByRole("status")).toHaveText(/^\d+ characters not confirmed yet$/, { timeout: 90_000 });
       await expect(heldInput(page)).not.toContainText("secret-input");
     } finally {
       process.kill(bridge, "SIGCONT");
     }
     await expectTerminalPath(page, "Encrypted relay");
-    // The computer has said that it does not have it. It is too old to be sent by itself.
+    // The computer has said how far it came: exactly this input is missing. It is too old to be sent by itself.
     await expect(heldInput(page).getByRole("status")).toHaveText("13 characters not sent", { timeout: 30_000 });
     await expect(heldInput(page).getByRole("button", { name: "Send", exact: true })).toBeEnabled({ timeout: 30_000 });
     // The shell runs this first command after the reconnect as it was typed: nothing of the input before stands in front of it.

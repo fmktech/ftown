@@ -68,7 +68,9 @@ function cursorColumn(terminal: Terminal): string {
  */
 export function cutLongLines(terminal: Terminal): void {
   type Line = { length: number; getWidth(x: number): number; resize(cols: number, fill: unknown): void; setCell(x: number, cell: unknown): void };
-  const { alt } = (terminal as unknown as { _core: { buffers: { alt: { lines: { length: number; get(y: number): Line | undefined }; getNullCell(): unknown } } } })._core.buffers;
+  type Core = { buffers?: { alt?: { lines?: { length: number; get(y: number): Line | undefined }; getNullCell(): unknown } } };
+  const alt = (terminal as unknown as { _core?: Core })._core?.buffers?.alt;
+  if (!alt?.lines) return; // another xterm: a picture with dashes is better than a failed resize
   for (let y = 0; y < alt.lines.length; y++) {
     const line = alt.lines.get(y), last = terminal.cols - 1;
     if (!line || line.length <= terminal.cols) continue;
