@@ -1,7 +1,7 @@
 import xtermHeadless, { type Terminal as TerminalType } from '@xterm/headless';
 import serializeAddon from '@xterm/addon-serialize';
 
-import { storedScreen } from './stored-screen.js';
+import { cutLongLines, storedScreen } from './stored-screen.js';
 import { FTOWN_XTERM_THEME } from './xterm-theme.js';
 
 const { Terminal } = xtermHeadless;
@@ -180,6 +180,7 @@ export class TerminalManager {
     const managed = this.terminals.get(sessionId);
     if (managed) {
       managed.terminal.resize(cols, rows);
+      cutLongLines(managed.terminal);
     } else {
       this.pendingSizes.delete(sessionId);
       this.pendingSizes.set(sessionId, { cols, rows });

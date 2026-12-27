@@ -68,6 +68,8 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
   private readonly runtimes: Map<string, SessionRuntime> = new Map();
   /** stop/detach intent must not transfer to a later launch with the same ID. */
   private readonly generations = new Map<string, ProcessGeneration>();
+  /** How often a terminal was started under a session's id; attaching again to the same one does not count. */
+  private readonly starts = new Map<string, number>();
   /** A tmux generation can attach multiple clients; track each PTY's exit. */
   private readonly exitedProcesses = new WeakSet<IPty>();
   /** Last client-requested size, so tmux reattach does not snap back to creation-time size. */
@@ -97,6 +99,7 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
     const env = this.buildEnv(sessionId, options);
     const generation: ProcessGeneration = { stopping: false, detachOnly: false };
     this.generations.set(sessionId, generation);
+    this.starts.set(sessionId, this.startOf(sessionId) + 1);
     this.activeProcesses.delete(sessionId);
     this.lastSizes.delete(sessionId);
 
@@ -144,6 +147,8 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
   hasTmuxSession(sessionId: string): boolean {
     return isTmuxAvailable() && hasTmuxSession(sessionId);
   }
+
+  startOf(sessionId: string): number { return this.starts.get(sessionId) ?? 0; }
 
   write(sessionId: string, data: string): boolean {
     const proc = this.activeProcesses.get(sessionId);

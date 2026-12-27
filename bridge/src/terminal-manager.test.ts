@@ -1,5 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { cutLongLines } from './stored-screen.js';
 import { TerminalManager } from './terminal-manager.js';
 import xtermHeadless from '@xterm/headless';
 
@@ -152,6 +153,7 @@ for (const [name, output, next] of [
   ['a full row, its last letter red, the program bold by now', `${FULL}\r\nlow\x1b[H${'x'.repeat(119)}\x1b[31;7mE\x1b[0;1m`, 'Y'],
   ['a full row that ends with a wide letter', `${FULL}\r\nlow\x1b[H${'x'.repeat(118)}\u4e2d`, 'Y'],
   ['the last letter of a full row changed later, cursor elsewhere', `${FULL}\r\nlow${LAST}E\x1b[5;5H`, 'Y'],
+  ['a full row as the last text, cursor below it', `${FULL}\x1b[H${'x'.repeat(120)}\x1b[5;5H`, 'Y'],
 ] as const) {
   it(`the stored screen is complete: ${name}`, async () => {
     const manager = new TerminalManager();
@@ -166,3 +168,31 @@ for (const [name, output, next] of [
     manager.destroy('s'); program!.dispose(); viewer!.dispose();
   });
 }
+
+/** Opened on a desktop, then on a phone: xterm keeps the longer lines of a full-screen program, but only `cols` of them are the screen. */
+for (const [name, before, after] of [
+  ['rows that go on in the next one', 'wide', `\x1b[H\x1b[2J${'k0001;'.repeat(20)}\x1b[5;1H${'x'.repeat(100)}\x1b[K\x1b[3;7H`],
+  ['text beyond the new edge, not drawn again', `${'a'.repeat(120)}\x1b[2;1H${'b'.repeat(100)}\x1b[3;4H`, ''],
+  ['a wide letter on the new edge', `${'a'.repeat(47)}\u4e2dend\x1b[2;1Hnext\x1b[3;4H`, ''],
+] as const) {
+  it(`the stored screen of a full-screen program that got narrower: ${name}`, async () => {
+    const manager = new TerminalManager(), parsed = () => new Promise<void>(resolve => manager.whenParsed('s', resolve));
+    const viewer = new xtermHeadless.Terminal({ cols: 48, rows: 23, allowProposedApi: true });
+    try {
+      manager.resize('s', 120, 23); manager.write('s', `sh\r\n${FULL}\x1b[H${before}`); await parsed();
+      manager.resize('s', 48, 23); manager.write('s', after); await parsed();
+      const stored = manager.getScreen('s').lines.map(line => line.trimEnd());
+      await new Promise<void>(resolve => viewer.write('\x1bc' + manager.serialize('s', 1000), resolve));
+      const shown = viewer.buffer.active;
+      assert.deepEqual(Array.from({ length: 23 }, (_, y) => shown.getLine(y)!.translateToString(true).trimEnd()), stored);
+      assert.ok(stored.every(line => line.length <= 48) && stored.some(line => line));
+      assert.deepEqual([shown.cursorX, shown.cursorY], after ? [6, 2] : [3, 2]);
+    } finally { manager.destroy('s'); viewer.dispose(); }
+  });
+}
+
+it('an xterm that is built differently inside does not make a resize fail', () => {
+  for (const other of [{}, { _core: {} }, { _core: { buffers: {} } }, { _core: { buffers: { alt: {} } } }]) {
+    cutLongLines({ cols: 48, rows: 23, ...other } as unknown as Parameters<typeof cutLongLines>[0]);
+  }
+});
