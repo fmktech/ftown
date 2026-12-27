@@ -77,6 +77,7 @@ import {
 } from './create-ftown-session.js';
 import { removeFtownSession } from './remove-ftown-session.js';
 import { collectSessionUsage } from './usage-collector.js';
+import { misfitSessions, peerSessionTree } from './peer-session-cache.js';
 import { toWireSession } from './session-wire.js';
 import { normalizeShellType, type ShellType } from './harness-registry.js';
 import { CardValidationError, type CardPatch } from './coordination/contract.js';
@@ -296,6 +297,7 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
   private securityInfo: BridgeSecurityInfo | null = null;
   private secureCommand: ((message: VerifiedApplication) => Promise<ApplicationJson>) | null = null;
   private secureObserver?: SecureExecutionObserver;
+  private saidMisfits = '';
   private localEventSequence = 0;
   private localEvents: LocalEventPage['events'] = [];
   private readonly recentSessionEvents = new RecentSessionEvents();
@@ -1779,7 +1781,16 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
           try { boardBlocked = await sessionBlocksTicket(session, this.attention); } catch { /* Leave last known blocker intact. */ }
           rows.push({ ...toWireSession(session), boardBlocked });
         }
-        jsonResponse(res, 200, { sessions: rows });
+        let tree: ReturnType<typeof peerSessionTree> | undefined;
+        // A session that does not fit the short form is no reason to give none.
+        if (url.searchParams.get('tree') === '1') {
+          try { tree = peerSessionTree(rows, url.searchParams.get('mark')); } catch { /* whole sessions */ }
+          const misfits = tree ? '' : misfitSessions(rows);
+          // Asked for every few seconds: said once, until it changes.
+          if (misfits && misfits !== this.saidMisfits) console.error(`Not in the short list for other computers, which get whole sessions: ${misfits}`);
+          this.saidMisfits = misfits;
+        }
+        jsonResponse(res, 200, tree ?? { sessions: rows });
       } else jsonResponse(res, 200, { sessions: sessions.map(toWireSession), ...(pendingParents.length ? { pendingParents } : {}) });
       return;
     }
