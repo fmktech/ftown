@@ -77,6 +77,7 @@ import {
 } from './create-ftown-session.js';
 import { removeFtownSession } from './remove-ftown-session.js';
 import { collectSessionUsage } from './usage-collector.js';
+import { peerSessionTree } from './peer-session-cache.js';
 import { toWireSession } from './session-wire.js';
 import { normalizeShellType, type ShellType } from './harness-registry.js';
 import { CardValidationError, type CardPatch } from './coordination/contract.js';
@@ -1779,7 +1780,10 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
           try { boardBlocked = await sessionBlocksTicket(session, this.attention); } catch { /* Leave last known blocker intact. */ }
           rows.push({ ...toWireSession(session), boardBlocked });
         }
-        jsonResponse(res, 200, { sessions: rows });
+        let tree: ReturnType<typeof peerSessionTree> | undefined;
+        // A session that does not fit the short form is no reason to give none.
+        if (url.searchParams.get('tree') === '1') try { tree = peerSessionTree(rows, url.searchParams.get('mark')); } catch { /* whole sessions */ }
+        jsonResponse(res, 200, tree ?? { sessions: rows });
       } else jsonResponse(res, 200, { sessions: sessions.map(toWireSession), ...(pendingParents.length ? { pendingParents } : {}) });
       return;
     }

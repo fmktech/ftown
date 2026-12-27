@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { it } from 'node:test';
-import { startPeerProjectDirectory, startPeerSessionCache } from './peer-session-cache.js';
+import { peerSessionTree, startPeerProjectDirectory, startPeerSessionCache } from './peer-session-cache.js';
 
 it('remembers the last peer status across restart and clears it on an empty owner snapshot', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'ftown-projects-'));
@@ -98,4 +98,46 @@ it('refreshes only when it has its turn on the link, which only a complete answe
   await Promise.all([sessions.refresh(), projects.refresh()]);
   assert.deepEqual([tasks.sort(), read], [['projects', 'sessions'], []]);
   assert.deepEqual(await sessions.list(), [session]);
+});
+
+it('reads the sessions of another computer again only when they have changed', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'ftown-peer-same-'));
+  const session = { id: 'child', bridgeId: 'b', name: 'child', status: 'running', createdAt: '1', updatedAt: '2', prompt: 'long '.repeat(1000) };
+  let sessions = [session], status = 200, old = false, wrong = false, turns = 0, changes = 0;
+  const asked: (string | null)[] = [], bytes: number[] = [];
+  const peers = {
+    list: async () => [{ bridgeId: 'b', endpointId: 'key-b', label: 'B', approvedAt: 'today' }], periodicTurn: () => () => { turns++; },
+    http: async (_id: string, _method: string, path: string) => {
+      const query = new URL(path, 'http://x').searchParams;
+      assert.equal(query.get('boardAttention'), '1'); assert.equal(query.get('tree'), '1');
+      asked.push(query.get('mark'));
+      const body = status !== 200 ? {} : old ? { sessions } : wrong ? { same: 'another' } : peerSessionTree(sessions, query.get('mark'));
+      bytes.push(JSON.stringify(body).length);
+      return { status, body };
+    },
+  };
+  const open = () => startPeerSessionCache(peers as never, join(dir, 'sessions.json'), () => { changes++; });
+  let cache = await open();
+  t.after(async () => { await cache.stop(); await rm(dir, { recursive: true, force: true }); });
+  const { prompt: _prompt, ...kept } = session;
+  await cache.refresh(); assert.deepEqual(await cache.list(), [kept]);
+  await cache.refresh(); assert.deepEqual(await cache.list(), [kept]);
+  assert.equal(asked[0], null); assert.match(asked[1]!, /^[\w-]{22}$/);
+  assert.ok(bytes[0] < 300 && bytes[1] < 40); assert.equal(turns, 2); assert.equal(changes, 1);
+
+  sessions = [{ ...session, prompt: 'another' }]; await cache.refresh(); assert.equal(bytes[2], bytes[1]); // not one of the fields that are kept
+  sessions = [{ ...session, status: 'completed' }]; await cache.refresh();
+  assert.equal((await cache.list())[0].status, 'completed'); assert.equal(changes, 2);
+
+  // An answer that names another list counts for nothing: the rows stay, and the whole list is asked for.
+  wrong = true; turns = 0; await cache.refresh(); assert.equal(turns, 0); assert.equal((await cache.list()).length, 1);
+  wrong = false; await cache.refresh(); assert.equal(asked.at(-1), null);
+
+  // A computer of an older version gives whole sessions and no mark.
+  old = true; await cache.refresh(); await cache.refresh(); assert.equal(asked.at(-1), null); assert.deepEqual(await cache.list(), [{ ...kept, status: 'completed' }]);
+  old = false; await cache.refresh();
+  status = 403; await cache.refresh(); assert.deepEqual(await cache.list(), []);
+  status = 200; await cache.refresh(); assert.equal(asked.at(-1), null); assert.equal((await cache.list()).length, 1);
+
+  await cache.stop(); cache = await open(); await cache.refresh(); assert.equal(asked.at(-1), null);
 });

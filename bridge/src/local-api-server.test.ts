@@ -665,6 +665,19 @@ describe('LocalApiServer explicit session attention and PR metadata', () => {
     assert.equal(await blocked(), false);
   });
 
+  it('gives another computer the short rows with a mark, and only the mark while nothing in them has changed', async t => {
+    const f = await sessionToolsFixture(t), read = async (query: string) => (await api(f.port, f.token, 'GET', '/api/sessions?boardAttention=1' + query)).data;
+    await f.store.saveSession({ ...f.sample, prompt: 'a long prompt' });
+    const first = await read('&tree=1');
+    assert.equal(typeof first.mark, 'string'); assert.equal('prompt' in first.sessions[0], false); assert.equal(first.sessions[0].boardBlocked, false);
+    assert.deepEqual(await read('&tree=1&mark=' + first.mark), { same: first.mark });
+    await f.attention.record(f.sample.id, 'Notification', { notification_type: 'agent_needs_input', message: 'Which branch?' });
+    const next = await read('&tree=1&mark=' + first.mark);
+    assert.equal(next.sessions[0].boardBlocked, true); assert.notEqual(next.mark, first.mark);
+    // An older computer asks without it and gets whole sessions, as before.
+    const whole = await read(''); assert.equal(whole.sessions[0].prompt, 'a long prompt'); assert.equal('mark' in whole, false);
+  });
+
   it('routes encrypted preview chat requests through the shared controller', async t => {
     const f = await sessionToolsFixture(t); await f.store.saveSession({ ...f.sample, shellType: 'codex' });
     let count = 0;
