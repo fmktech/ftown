@@ -173,11 +173,13 @@ function connect(f: Fixture, options: {
   who?: ReturnType<typeof device>; account?: string; tls?: TlsEngine; carrier?: ByteCarrier; peer?: ByteCarrier; spki?: Uint8Array;
   certSha256?: Uint8Array | null; bridgeId?: string; workspaceId?: string; signer?: (m: Uint8Array) => Promise<Uint8Array>;
   expect?: { memberId?: string }; timeoutMs?: number; kind?: 'relay' | 'direct';
+  /** Comes over the fixed port: the device that knocked, and its address. */
+  local?: { memberId: string; address: string };
 } = {}) {
   const who = options.who ?? f.a;
   const [client, server, control] = carrierPair({ kind: options.kind });
   live.carriers.push(client, server);
-  f.server.accept(options.peer ?? server, options.expect);
+  if (options.local) f.server.acceptLocal(options.peer ?? server, options.local); else f.server.accept(options.peer ?? server, options.expect);
   const signs = { count: 0 };
   const session = connectBrowserSession({
     tls: options.tls ?? lib, carrier: options.carrier ?? client, hooks,
@@ -917,4 +919,92 @@ test('a stop before the welcome does not disturb the handshake', async () => {
   const session = await connecting.session;
   await session.unlock(unlockWith(f.pk));
   assert.equal((await session.rpc('envelope', 1)).status, 200);
+});
+
+/** A connection over the fixed port on which nothing is said. */
+function silentLocal(f: Fixture, address: string, memberId = f.a.id) {
+  const [client, server] = carrierPair({ kind: 'direct' });
+  live.carriers.push(client, server);
+  const state = { ended: false };
+  client.onClose(() => { state.ended = true; });
+  f.server.acceptLocal(server, { memberId, address });
+  return state;
+}
+const knock = (f: Fixture, who = f.a, address = '192.168.1.20') => ({ who, kind: 'direct' as const, local: { memberId: who.id, address } });
+
+test('local: a session over the fixed port is the same session, with the same unlock', async () => {
+  const f = fixture();
+  const { session } = await unlocked(f, knock(f));
+  assert.deepEqual(await session.rpc('envelope', { n: 1 }), { status: 200, body: { echo: { n: 1 } } });
+  assert.equal(f.calls.rpc[0].ctx.carrier, 'direct');
+  assert.equal(f.calls.rpc[0].ctx.memberId, f.a.id);
+});
+
+test('local: unknown, removed and other devices, a wrong key and an invitation are refused; a locked one does nothing', async () => {
+  const f = fixture(), stranger = device();
+  await assert.rejects(connect(f, knock(f, stranger)).session, /refused/);
+  // The one that proves itself must be the one that knocked.
+  await assert.rejects(connect(f, { ...knock(f, f.b), local: { memberId: f.a.id, address: '192.168.1.20' } }).session, /refused/);
+  await assert.rejects(connect(f, { ...knock(f), signer: async m => new Uint8Array(sign(null, m, f.b.privateKey)) }).session, /refused/);
+  const [client, server] = carrierPair({ kind: 'direct' });
+  live.carriers.push(client, server);
+  f.server.acceptLocal(server, { memberId: f.a.id, address: '192.168.1.20' });
+  await assert.rejects(connectPairingSession({ tls: lib, carrier: client, workspaceId: f.workspaceId, inviteId: newId(),
+    writer: { memberId: f.bridgeId, spkiSha256: new Uint8Array(createHash('sha256').update(bridgeIdentity.spki).digest()) } }));
+  assert.equal(f.pairCalls.length, 0);
+  const locked = await connect(f, knock(f)).session;
+  await assert.rejects(locked.rpc('envelope', {}));
+  assert.equal(f.calls.rpc.length, 0);
+  f.snap = { ...f.snap, revoked: [f.a.id] } as WorkspaceSnapshot;
+  await assert.rejects(connect(f, knock(f)).session, /refused/);
+});
+
+test('local: what has not proved itself has places of its own; the relay and standing sessions notice nothing', async () => {
+  const f = fixture({ limits: { sessionsTotal: 3 } });
+  const standing = await unlocked(f, { who: f.b });
+  const silent = Array.from({ length: 8 }, (_, n) => silentLocal(f, `192.168.1.${20 + n}`));
+  const ninth = silentLocal(f, '192.168.1.90');
+  await waitUntil(() => ninth.ended);
+  await connect(f).session;
+  await standing.session.ping();
+  assert.deepEqual(silent.map(s => s.ended), Array<boolean>(8).fill(false));
+});
+
+test('local: the ninth, and the fourth of one address, are closed at once', async () => {
+  const f = fixture();
+  const same = Array.from({ length: 4 }, () => silentLocal(f, '192.168.1.20'));
+  await waitUntil(() => same[3].ended);
+  assert.deepEqual(same.map(s => s.ended), [false, false, false, true]);
+  const others = Array.from({ length: 6 }, (_, n) => silentLocal(f, `192.168.1.${30 + n}`));
+  await waitUntil(() => others[5].ended);
+  assert.deepEqual(others.map(s => s.ended), [false, false, false, false, false, true]);
+});
+
+test('local: one time limit up to the proof, after it the place is free again', async () => {
+  const f = fixture({ limits: { localProofMs: 200 } });
+  const silent = [1, 2, 3].map(() => silentLocal(f, '192.168.1.20'));
+  await waitUntil(() => silent.every(s => s.ended));
+  await connect(f, knock(f)).session;
+  // Slow in the proof itself: the limit counts from the beginning, not anew for each step.
+  await assert.rejects(connect(f, { ...knock(f), signer: async m => { await sleep(300); return new Uint8Array(sign(null, m, f.a.privateKey)); } }).session);
+});
+
+test('local: a proven session leaves its place to the next one and counts among the four of its device', async () => {
+  const f = fixture(), pages = [];
+  // Three pages of one device, without internet: each has only this way.
+  for (let n = 0; n < 3; n++) pages.push(await page(f, knock(f)));
+  pages.push(await page(f));
+  assert.equal(f.server.sessions(f.a.id), 4);
+  await assert.rejects(connect(f, knock(f)).session, /refused: unknown/);
+  assert.equal(pages.some(p => p.ended), false);
+});
+
+test('local: a removal ends the standing session, and so does the end of the lease', async () => {
+  const f = fixture(), { session } = await unlocked(f, knock(f)), other = await unlocked(f, knock(f, f.b));
+  const ended = closed(session);
+  f.snap = { ...f.snap, revoked: [f.a.id] } as WorkspaceSnapshot; f.fire();
+  await ended;
+  await other.session.ping();
+  f.snap = { ...f.snap, leaseUntil: 1 } as WorkspaceSnapshot;
+  await assert.rejects(connect(f, knock(f, f.b)).session, /refused/);
 });
