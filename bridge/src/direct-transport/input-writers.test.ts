@@ -114,3 +114,20 @@ test('writers that were answered as unknown make room: they never fill the place
   for (let i = 0; i <= MAX_WRITERS; i++) assert.equal(attach(line, 1, 1, `writer-number-${i}-x`)?.unknown, true);
   assert.deepEqual(attach(line, 1, 0), answer(1, 0));
 });
+
+test('output carries what the writer that attached last on this connection has written', () => {
+  const one = {}, two = {}, second = 'writer-abcdefghij'; const on = (line: object) => writers.writtenOn(line, S);
+  assert.deepEqual(on(one), {}); attach(one, 1); assert.deepEqual(on(one), {}); input(one, 1); input(one, 2); assert.deepEqual(on(one), { n: 2 });
+  assert.deepEqual(writers.writtenOn(one, 'other'), {}); assert.deepEqual(on(two), {});
+  accepts = false; input(one, 3); assert.deepEqual(on(one), { n: 2 }); accepts = true;
+  // A new writer without a detach: the old one still has the same connection.
+  attach(one, 1, 0, second); assert.deepEqual(on(one), {}); writers.input(one, DEVICE, { sessionId: S, writer: second, n: 1, data: 'x' }); assert.deepEqual(on(one), { n: 1 });
+  attach(two, 1, 0, 'writer-of-another'); assert.deepEqual(on(two), {}); assert.deepEqual(on(one), { n: 1 });
+  writers.detach(one, S); assert.deepEqual(on(one), {});
+});
+
+test('output carries nothing for a page that numbers nothing, for an unknown writer, and after the end', () => {
+  const one = {}, two = {}; attach(one, 1); input(one, 1); writers.attach(one, DEVICE, { sessionId: S }); assert.deepEqual(writers.writtenOn(one, S), {});
+  attach(one, 5, 4, 'writer-not-known-x'); assert.deepEqual(writers.writtenOn(one, S), {});
+  attach(two, 1, 0, 'writer-two-012345'); writers.input(two, DEVICE, { sessionId: S, writer: 'writer-two-012345', n: 1, data: 'x' }); writers.end(two); assert.deepEqual(writers.writtenOn(two, S), {});
+});

@@ -354,7 +354,7 @@ describe('LoopbackPeerServer numbered input', () => {
     const h = await startHarness({ writers, ...(onAttach && { onAttach }) }); h.attachScreens.set('sess-1', 'SCREEN');
     const open = async () => {
       const socket = await handshake(h.port);
-      assert.deepStrictEqual(await waitForMessage(socket), { kind: 'capabilities', commands: false, numberedInput: true });
+      assert.deepStrictEqual(await waitForMessage(socket), { kind: 'capabilities', commands: false, numberedInput: true, outputConfirms: true });
       const send = (frame: DirectMessage) => { socket.send(JSON.stringify(frame)); };
       return { socket, send, next: () => waitForMessage(socket),
         attach: (a: number, sent: number) => send({ kind: 'attach', sessionId: 'sess-1', writer: WRITER, a, sent }),
@@ -390,6 +390,19 @@ describe('LoopbackPeerServer numbered input', () => {
       socket.send(JSON.stringify({ kind: 'detach', sessionId: 'sess-1' } satisfies DirectMessage)); await waitUntil(() => calls.length === 1);
       socket.close(); await waitUntil(() => calls.length === 2); assert.deepStrictEqual(calls, ['sess-1', 'end']);
     } finally { await stopHarness(h); }
+  });
+
+  it('says in its output what is written, to each page its own number', async () => {
+    const t = await numbered();
+    try {
+      const one = await t.open(), two = await t.open(); one.attach(1, 0); await one.next(); await one.next();
+      two.send({ kind: 'attach', sessionId: 'sess-1' }); assert.strictEqual((await two.next()).kind, 'screen');
+      t.h.loopback.sendOutput('sess-1', 'before'); assert.deepStrictEqual(await one.next(), { kind: 'output', sessionId: 'sess-1', data: 'before', seq: 1 }); await two.next();
+      one.input(1, 'a'); one.input(2, 'b'); one.send({ kind: 'ping' }); await one.next();
+      t.h.loopback.sendOutput('sess-1', 'ab');
+      assert.deepStrictEqual(await one.next(), { kind: 'output', sessionId: 'sess-1', data: 'ab', seq: 2, n: 2 });
+      assert.deepStrictEqual(await two.next(), { kind: 'output', sessionId: 'sess-1', data: 'ab', seq: 2 });
+    } finally { await stopHarness(t.h); }
   });
 
   it('answers also when no screen comes', async () => {

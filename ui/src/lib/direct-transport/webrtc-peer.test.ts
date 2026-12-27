@@ -87,6 +87,21 @@ describe('encrypted WebRTC peer', () => {
     await vi.waitFor(() => expect(notWritten).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ parts: ['b'], refused: true })));
     f.peer.close(); expect(events).not.toHaveBeenCalledWith('lost'); writer.dispose(); f.runtime.dispose();
   });
+  it('takes output that says what is written as the confirmation, and tells when the terminal is left', async () => {
+    const f = await fixture(); f.connection.channel.open(); await f.connecting;
+    const events = vi.fn(), writer = new InputWriter({ screen: () => 'screen', place: () => 1, notWritten: vi.fn(), lost: vi.fn(), changed: vi.fn() });
+    const inner = f.peer as unknown as { heartbeat: { alive(): void }; inputs: { detach(id: string): void } }, alive = vi.spyOn(inner.heartbeat, 'alive'), left = vi.spyOn(inner.inputs, 'detach');
+    const say = (data: { kind: string; [key: string]: unknown }) => f.respond({ type: 'application', route: { kind: 'terminal', sessionId: data.sessionId ?? '', frameType: data.kind, pairId: f.pairId }, data, mcp: null }, 'application');
+    const kinds = () => f.received.map(app => (app.data as { kind: string }).kind);
+    await say({ kind: 'capabilities', commands: true, numberedInput: true, outputConfirms: true });
+    f.peer.attach('session-one', { onOutput: vi.fn(), onScreen: vi.fn(), onInputEvent: events, writer }); await vi.waitFor(() => expect(kinds()).toEqual(['attach']));
+    await say({ kind: 'written', sessionId: 'session-one', writer: (f.received[0].data as { writer: string }).writer, a: 1, n: 0 });
+    f.peer.sendInput('session-one', 'a'); await say({ kind: 'output', sessionId: 'session-one', data: 'a', seq: 1, n: 1 });
+    await vi.waitFor(() => expect(events.mock.calls).toEqual([['confirmed']])); expect(alive).toHaveBeenCalledOnce();
+    await say({ kind: 'pong' }); f.peer.sendInput('session-one', 'b'); f.peer.detach('session-one');
+    await vi.waitFor(() => expect(kinds()).toContain('detach')); expect(left).toHaveBeenCalledExactlyOnceWith('session-one');
+    f.peer.close(); writer.dispose(); f.runtime.dispose();
+  });
   it('rejects a plaintext acknowledgement without enabling terminal controls', async () => {
     const f = await fixture(); f.connection.channel.wire = null; const rejected = expect(f.connecting).rejects.toThrow();
     f.connection.channel.open(); f.connection.channel.receive({ kind: 'hello_ack', protocolVersion: 1 });

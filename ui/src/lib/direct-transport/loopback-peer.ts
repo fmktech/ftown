@@ -111,7 +111,7 @@ export class LoopbackPeer implements LoopbackPeerApi {
 
   private connectTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly heartbeat = new PeerHeartbeat(() => this.send({ kind: 'ping' }), () => this.close());
-  private readonly inputs = new PeerInputs(onReply => this.heartbeat.ping(onReply), message => this.send(message));
+  private readonly inputs = new PeerInputs(onReply => this.heartbeat.ping(onReply), message => this.send(message), () => this.heartbeat.alive());
 
   private closed = false;
 
@@ -226,7 +226,7 @@ export class LoopbackPeer implements LoopbackPeerApi {
 
   detach(sessionId: string): void {
     this.handlers.delete(sessionId);
-    this.send({ kind: 'detach', sessionId });
+    this.inputs.detach(sessionId);
   }
 
   sendInput(sessionId: string, data: string, typed?: boolean): void {

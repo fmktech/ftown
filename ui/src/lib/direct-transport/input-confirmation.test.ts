@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PING_INTERVAL_MS } from './contract';
-import { INPUT_PING_GAP_MS, INPUT_STALL_MS, InputConfirmation, isTypedInput } from './input-confirmation';
+import { INPUT_PING_GAP_MS, INPUT_STALL_MS, InputConfirmation, OUTPUT_MOST_MS, isTypedInput } from './input-confirmation';
 import { PeerHeartbeat } from './peer-heartbeat';
 
 beforeEach(() => { vi.useFakeTimers(); });
@@ -126,6 +126,95 @@ describe('InputConfirmation', () => {
     c.inputs.end(); c.inputs.end();
     vi.advanceTimersByTime(INPUT_STALL_MS);
     expect(c.events).toEqual(['b confirmed', 'stalled', 'responding', 'a lost']);
+  });
+});
+
+/** A line with an answer time, and a computer that writes at once. `echo`: its output says so. */
+function line(way: { ms: number; dead?: boolean }, options: { echo: boolean; outputConfirms: boolean }) {
+  const events: Array<[number, string]> = []; let pings = 0, sent = 0; const started = performance.now();
+  const later = (run: () => void) => { setTimeout(() => { if (!way.dead) { inputs.received(); run(); } }, way.ms); };
+  const inputs: InputConfirmation = new InputConfirmation(onReply => { pings++; later(onReply); }, event => { events.push([performance.now() - started, event]); });
+  return { inputs, events, pings: () => pings, said: (event: string) => events.filter(([, name]) => name === event).map(([at]) => at),
+    type() { const mark = ++sent; inputs.sent('a', true, options.outputConfirms); if (options.echo) later(() => { if (options.outputConfirms) inputs.confirm(mark); }); } };
+}
+
+describe('output that says what is written', () => {
+  it('makes the ping needless, for one letter and for quick typing', () => {
+    const c = line({ ms: 60 }, { echo: true, outputConfirms: true });
+    c.type(); vi.advanceTimersByTime(1000); expect(c.pings()).toBe(1); // how fast this connection is, nobody knows yet
+    for (let i = 0; i < 20; i++) { c.type(); vi.advanceTimersByTime(1000); }
+    for (let i = 0; i < 50; i++) { c.type(); vi.advanceTimersByTime(30); }
+    vi.advanceTimersByTime(1000); expect(c.pings()).toBe(1); expect(c.inputs.last('a')).toBe(0);
+  });
+
+  it('without an echo one ping asks after a pause, counted from the oldest letter', () => {
+    const c = line({ ms: 60 }, { echo: false, outputConfirms: true });
+    c.type(); vi.advanceTimersByTime(1000);
+    c.type(); vi.advanceTimersByTime(199); expect(c.pings()).toBe(1); vi.advanceTimersByTime(1); expect(c.pings()).toBe(2); vi.advanceTimersByTime(1000);
+    for (let i = 0; i < 100; i++) { c.type(); vi.advanceTimersByTime(100); } // never quiet
+    expect(c.said('stalled')).toEqual([]); expect(c.inputs.has(95)).toBe(true); expect(c.pings()).toBeGreaterThan(10); expect(c.pings()).toBeLessThan(30);
+    vi.advanceTimersByTime(OUTPUT_MOST_MS + 60); expect(c.inputs.last('a')).toBe(0);
+  });
+
+  it('asks at once when no output will tell any more, and when somebody waits for all input', async () => {
+    for (const end of ['hurry', 'settled'] as const) {
+      const c = line({ ms: 60 }, { echo: false, outputConfirms: true });
+      c.type(); vi.advanceTimersByTime(1000); c.type(); expect(c.pings()).toBe(1);
+      if (end === 'hurry') { c.inputs.hurry('b'); expect(c.pings()).toBe(1); c.inputs.hurry('a'); } else void c.inputs.settled();
+      expect(c.pings()).toBe(2); vi.advanceTimersByTime(60); expect(c.inputs.last('a')).toBe(0);
+    }
+  });
+
+  it('a ping that was on its way does not take a confirmation back', () => {
+    const replies: Array<() => void> = [], events: string[] = [], c = new InputConfirmation(reply => { replies.push(reply); }, event => { events.push(event); });
+    c.sent('a'); c.sent('a'); c.confirm(2); expect(events).toEqual(['confirmed']); replies[0](); expect(c.has(2)).toBe(true); expect(c.has(3)).toBe(false); expect(events).toEqual(['confirmed']);
+  });
+
+  it('a dead line is noticed as soon as with a ping behind each letter', () => {
+    for (const ms of [5, 60, 400, 1500, 3000]) for (const echo of [true, false]) for (const wait of [0, 100, 250, 700]) {
+      const [now, before] = [true, false].map(outputConfirms => {
+        const way = { ms, dead: false }, c = line(way, { echo, outputConfirms });
+        for (let i = 0; i < 3; i++) { c.type(); vi.advanceTimersByTime(8000); }
+        c.type(); vi.advanceTimersByTime(wait); way.dead = true; c.type(); vi.advanceTimersByTime(10_000);
+        return c.said('stalled');
+      });
+      const what = `${ms} ms, echo ${echo}, dead after ${wait}`; expect([now.length, before.length], what).toEqual([1, 1]);
+      // Without an echo the letter before can still be unanswered: then it is noticed by that one, a little sooner.
+      if (echo) expect(now, what).toEqual(before); else { expect(now[0], what).toBeLessThanOrEqual(before[0]); expect(now[0], what).toBeGreaterThanOrEqual(3 * 8000 + INPUT_STALL_MS); }
+    }
+  });
+
+  it('a slow line is not called dead where it was not before, also when it gets slow at once', () => {
+    for (const first of [5, 60, 400, 1500, 2100, 4400]) for (const then of [5, 400, 2000, 4000, 4490]) for (const echo of [true, false]) {
+      const way = { ms: first }, c = line(way, { echo, outputConfirms: true });
+      for (let i = 0; i < 3; i++) { c.type(); vi.advanceTimersByTime(8000); }
+      way.ms = then; for (let i = 0; i < 3; i++) { c.type(); vi.advanceTimersByTime(8000); }
+      expect(c.said('stalled'), `${first} to ${then} ms, echo ${echo}`).toEqual([]); expect(c.inputs.last('a')).toBe(0);
+    }
+  });
+
+  it('on a line that always needs almost the whole limit, the ping goes at once', () => {
+    const c = line({ ms: 4700 }, { echo: false, outputConfirms: true });
+    for (let i = 0; i < 4; i++) { c.type(); vi.advanceTimersByTime(8000); expect(c.pings()).toBe(i + 1); }
+    expect(c.said('stalled')).toEqual([]);
+  });
+
+  it('while somebody waits for all input, letters typed meanwhile do not wait for output', () => {
+    const c = line({ ms: 300 }, { echo: false, outputConfirms: true }), settled = vi.fn();
+    c.type(); vi.advanceTimersByTime(1000); c.type(); void c.inputs.settled().then(settled); vi.advanceTimersByTime(290); c.type();
+    vi.advanceTimersByTime(10); expect(c.pings()).toBe(3); vi.advanceTimersByTime(300); expect(c.inputs.last('a')).toBe(0);
+  });
+
+  it('counts as a sign of life for the heartbeat', () => {
+    const c = connection(); for (let i = 0; i < 6; i++) { vi.advanceTimersByTime(PING_INTERVAL_MS); c.heartbeat.alive(); }
+    expect(c.dead).not.toHaveBeenCalled(); vi.advanceTimersByTime(3 * PING_INTERVAL_MS); expect(c.dead).toHaveBeenCalled(); c.heartbeat.stop();
+  });
+
+  it('known: without any output, a jump to an answer time just under the limit is shown for a moment', () => {
+    const way = { ms: 400 }, c = line(way, { echo: false, outputConfirms: true });
+    for (let i = 0; i < 2; i++) { c.type(); vi.advanceTimersByTime(8000); }
+    way.ms = 4800; c.type(); vi.advanceTimersByTime(8000);
+    const [stalled] = c.said('stalled'), [responding] = c.said('responding'); expect(responding - stalled).toBeLessThanOrEqual(OUTPUT_MOST_MS); expect(c.inputs.last('a')).toBe(0);
   });
 });
 

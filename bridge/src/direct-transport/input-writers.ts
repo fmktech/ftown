@@ -38,6 +38,8 @@ export class InputWriters {
   private readonly devices = new Map<string, Map<string, Writer>>();
   /** Sessions a connection numbers input for. Without a number it can only be input from before a fence. */
   private readonly numbered = new WeakMap<object, Set<string>>();
+  /** The writer that attached last, by connection and session: only its number means something to the page there. */
+  private readonly latest = new WeakMap<object, Map<string, Writer>>();
 
   constructor(private readonly deps: {
     /** False: nothing was written. */
@@ -51,6 +53,7 @@ export class InputWriters {
 
   /** Returns what the connection answers at once, before the screen. */
   attach(line: object, device: string, { sessionId, writer: id, a, sent }: Attach): Written | undefined {
+    this.latest.get(line)?.delete(sessionId);
     if (id === undefined) { this.numbered.get(line)?.delete(sessionId); return undefined; }
     if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{16,64}$/.test(id) || sessionId.length > 200 || !whole(a, 1) || !whole(sent, 0)) return undefined;
     let sessions = this.numbered.get(line);
@@ -65,12 +68,15 @@ export class InputWriters {
     if (known && a <= known.a) return undefined;
     if (known && known.start === start && !known.unknown) {
       known.a = a; known.line = line; known.closed = false;
+      this.follow(line, known);
       return { kind: 'written', sessionId, writer: id, a, n: known.n };
     }
     writers.delete(key);
     const room = this.room(writers), unknown = sent > 0;
-    if (room) writers.set(key, { sessionId, id, start, a, line: unknown ? undefined : line, n: 0, closed: unknown, unknown, left: unknown ? this.now() : 0 });
+    const writer: Writer = { sessionId, id, start, a, line: unknown ? undefined : line, n: 0, closed: unknown, unknown, left: unknown ? this.now() : 0 };
+    if (room) writers.set(key, writer);
     if (unknown || !room) return { kind: 'written', sessionId, writer: id, a, n: 0, unknown: true };
+    this.follow(line, writer);
     return { kind: 'written', sessionId, writer: id, a, n: 0 };
   }
 
@@ -85,6 +91,18 @@ export class InputWriters {
     if (n === writer.n + 1 && writer.start === this.deps.startOf(sessionId) && this.deps.write(sessionId, data)) { writer.n = n; return undefined; }
     writer.closed = true;
     return { kind: 'written', sessionId, writer: id, a: writer.a, n: writer.n };
+  }
+
+  private follow(line: object, writer: Writer): void {
+    let sessions = this.latest.get(line);
+    if (!sessions) this.latest.set(line, sessions = new Map());
+    sessions.set(writer.sessionId, writer);
+  }
+
+  /** What output on this connection carries, read when the message is made: everything up to `n` is written. */
+  writtenOn(line: object, sessionId: string): { n?: number } {
+    const writer = this.latest.get(line)?.get(sessionId);
+    return writer?.line === line && writer.n ? { n: writer.n } : {};
   }
 
   /** The page left the terminal. */
