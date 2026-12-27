@@ -38,6 +38,8 @@ export interface BridgeRpcSubscriptionLike {
   state: string;
   subscribe(): void;
   publish(data: unknown, options?: MessagePublishOptions): Promise<unknown>;
+  /** The computers that are connected now, when the transport names them. */
+  readyBridgeIds?(): readonly string[];
   on(event: "publication", listener: (ctx: { data: unknown; info?: { user?: string } }) => void): unknown;
   on(event: "subscribed", listener: (ctx: MessageEvents["subscribed"]) => void): unknown;
   off(event: "publication", listener: (ctx: { data: unknown; info?: { user?: string } }) => void): unknown;
@@ -351,7 +353,7 @@ export function useBridgeRpc(client: CentrifugoClientLike | null, userId: string
     subscribedListenersRef.current.add(listener);
     // The shared subscription may already be live when a consumer registers
     // (its 'subscribed' event won't re-fire), so invoke immediately.
-    if (commandsSubRef.current?.state === SUBSCRIBED_STATE) listener();
+    if (commandsSubRef.current?.state === SUBSCRIBED_STATE) listener(commandsSubRef.current.readyBridgeIds?.());
     return () => {
       subscribedListenersRef.current.delete(listener);
     };

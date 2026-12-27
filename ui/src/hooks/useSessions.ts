@@ -441,7 +441,8 @@ export function useSessions(
     requestListRef.current = requestList;
     connectedListRef.current = bridgeId => {
       pruneRequests();
-      if (![...requests.values()].some(r => r.connected && r.bridgeId === bridgeId && !r.failed && unanswered(r))) requestList(false, bridgeId);
+      // A transport that names the computers has asked this one for its list as soon as it was connected, and does so after each gap.
+      if (![...requests.values()].some(r => r.connected && r.bridgeId === bridgeId && !r.failed)) requestList(false, bridgeId);
     };
     /** `ready`: the computers that have connected, when the transport names them. Without names all are asked. */
     const requestReady = (ready: Iterable<string> | undefined, coalesce: boolean) => {
