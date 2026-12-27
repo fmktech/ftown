@@ -38,6 +38,7 @@ import WebSocket from 'ws';
 import { LoopbackPeerServer } from './loopback-server.js';
 import { InputWriters } from './input-writers.js';
 import { DIRECT_PROTOCOL_VERSION } from './contract.js';
+import { JoinedOutput } from './joined-output.js';
 import type { DirectMessage } from './contract.js';
 import { waitUntil } from '../wait-until.test.js';
 
@@ -795,6 +796,25 @@ describe('LoopbackPeerServer joins small pieces of output', () => {
   it('and none of it comes after the page has left the terminal', async () => {
     const got = await printed((_h, socket) => socket.send(JSON.stringify({ kind: 'detach', sessionId: 's' })));
     const text = got.map(m => m.data).join(''); assert.ok(pieces.join('').startsWith(text) && got.length < 100);
+  });
+  it('a letter goes before what waits in other terminals, and nothing goes after the page has left or the connection has ended', async t => {
+    const h = await startHarness({ onAttach: () => 'screen' });
+    try {
+      const socket = await handshake(h.port);
+      for (const sessionId of ['s', 'other']) { socket.send(JSON.stringify({ kind: 'attach', sessionId })); await waitForMessage(socket); }
+      socket.send(JSON.stringify({ kind: 'input', sessionId: 's', data: 'x' })); await waitUntil(() => h.onInputCalls.length === 1);
+      // Nothing goes by itself: only what is pushed, or the ping of the page, sends something.
+      const wait = t.mock.method(JoinedOutput.prototype as never as { later(): () => void }, 'later', () => () => {});
+      const print = () => { for (const piece of pieces) h.loopback.sendOutput('other', piece); };
+      print(); h.loopback.sendOutput('s', 'x'); const got = await soFar(socket) as { sessionId: string; data: string }[];
+      assert.ok(got.findIndex(m => m.data === 'x') < got.findLastIndex(m => m.sessionId === 'other'));
+      print(); socket.send(JSON.stringify({ kind: 'detach', sessionId: 'other' }));
+      const text = (await soFar(socket) as { data: string }[]).map(m => m.data).join('');
+      assert.ok(text.length < pieces.join('').length && pieces.join('').startsWith(text));
+      assert.ok(wait.mock.callCount() > 0);
+      const stop = t.mock.method(JoinedOutput.prototype, 'stop'); h.loopback.closeAll();
+      assert.equal(stop.mock.callCount(), 1);
+    } finally { await stopHarness(h); }
   });
 });
 

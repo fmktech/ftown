@@ -19,6 +19,7 @@ import { seal, open } from '../security/crypto.js';
 import assert from 'node:assert/strict';
 
 import { DirectPeerManager } from './peer-manager.js';
+import { JoinedOutput } from './joined-output.js';
 import { InputWriters } from './input-writers.js';
 import type { DirectDataChannel, DirectPeerConnection, PeerConnectionFactory } from './peer-manager.js';
 import { DIRECT_PROTOCOL_VERSION } from './contract.js';
@@ -627,6 +628,19 @@ describe('DirectPeerManager joins small pieces of output', async () => {
     print(); manager.sendScreen('sess-1', 'new'); await dc.receive({ kind: 'ping' });
     assert.deepStrictEqual(dc.sent.slice(-2).map(f => f.kind), ['screen', 'pong']);
     manager.closeAll();
+  });
+
+  it('a letter goes before what waits in other terminals, and nothing goes after the page has left or the connection has ended', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] }); // nothing goes by itself
+    const { manager, peers } = makeManager(() => 'SCREEN'), { dc } = await attachPeer(manager, peers, 'other');
+    await dc.receive({ kind: 'attach', sessionId: 'sess-1' }); await dc.receive({ kind: 'input', sessionId: 'sess-1', data: 'x' });
+    const print = () => { for (let i = 0; i < 200; i++) manager.sendOutput('other', `${i};`); };
+    dc.sent.length = 0; print(); manager.sendOutput('sess-1', 'x'); await dc.receive({ kind: 'ping' });
+    assert.ok(dc.sent.findIndex(f => f.data === 'x') < dc.sent.findLastIndex(f => f.sessionId === 'other'));
+    print(); await dc.receive({ kind: 'detach', sessionId: 'other' }); const before = dc.sent.length; await dc.receive({ kind: 'ping' });
+    assert.deepStrictEqual(dc.sent.slice(before).map(f => f.kind), ['pong']);
+    const stop = t.mock.method(JoinedOutput.prototype, 'stop'); manager.closeAll();
+    assert.strictEqual(stop.mock.callCount(), 1);
   });
 });
 

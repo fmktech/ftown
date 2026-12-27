@@ -48,7 +48,10 @@ export class JoinedOutput {
 
   typed(sessionId: string): void { this.typedUntil.set(sessionId, this.now() + TYPED_MS); }
 
-  /** Everything that waits goes now, because what follows says that it has gone. */
+  /**
+   * Everything that waits goes now, because what follows says that it has gone. This is one message for each terminal, and only a few of
+   * them are made up for: a page that asks often while very many terminals print gets more messages than otherwise.
+   */
   flush(): void { while (this.waiting.size) this.send(this.waiting.keys().next().value!); }
 
   /** A new screen has all that waits, or the page has left this terminal. */
