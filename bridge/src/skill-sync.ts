@@ -34,6 +34,7 @@ const FAILED_MS = 60_000;
 const PACK_MS = 60_000;
 /** One exchange with everything it fetches, and one skill of it. A computer that needs longer is asked again in a later round. */
 const EXCHANGE_MS = 15 * 60_000, TRANSFER_MS = 10 * 60_000;
+/** Between two looks at a computer that is still taking something. */ const BUSY_MS = 200;
 const heardSchema = z.object({ version: z.literal(1), computers: z.record(z.string(), z.object({ contact: z.enum(['ok', 'waiting', 'outdated', 'same-folder', 'failed']), text: z.string().optional(),
   skills: z.array(versionSchema), problems: z.array(problemSchema), /** Another bridge on this home folder, as of the last contact. */ mate: z.boolean().optional() })) });
 type Heard = z.infer<typeof heardSchema>['computers'][string];
@@ -41,8 +42,8 @@ const SAME_FOLDER = { contact: 'same-folder' as const, text: 'It uses the same h
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 /** Exchanges lists of versions with every paired computer. Whichever is behind fetches; nothing is ever pushed. */
-export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), now = Date.now, exchangeMs = EXCHANGE_MS, transferMs = TRANSFER_MS, onChange = () => {}, log = () => {} }: {
-  bridgeId: string; sharing: SkillSharing; peers: SyncPeers; home?: string; now?: () => number; exchangeMs?: number; transferMs?: number; onChange?: () => void; log?: (text: string) => void;
+export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), now = Date.now, exchangeMs = EXCHANGE_MS, transferMs = TRANSFER_MS, busyMs = BUSY_MS, onChange = () => {}, log = () => {} }: {
+  bridgeId: string; sharing: SkillSharing; peers: SyncPeers; home?: string; now?: () => number; exchangeMs?: number; transferMs?: number; busyMs?: number; onChange?: () => void; log?: (text: string) => void;
 }) {
   const folder = join(home, '.ftown', 'skill-sync');
   // Two bridges can use one home; each hears for itself.
@@ -536,7 +537,7 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
           for (let theirs = await listOf(peer); ; theirs = await listOf(peer)) {
             await believe(peer, theirs);
             if (!theirs.busy || performance.now() > until) break;
-            await new Promise(resolve => setTimeout(resolve, 200));
+            await new Promise(resolve => setTimeout(resolve, busyMs));
           }
         } catch (error) { complain(peer, error); }
         return { id: peer.bridgeId, name: nameOf(peer.bridgeId), state: contact, ...(text && { text }), took };
