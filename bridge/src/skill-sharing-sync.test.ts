@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { randomUUID } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import { journalPath } from './shared-skills-record.js';
 import type { HarnessAccount } from './accounts.js';
 import { unpackSkill } from './skill-package.js';
 import { createSkillSharing, skillChangeRequest, type SharingOptions, type Taken } from './skill-sharing.js';
@@ -304,4 +306,26 @@ test('a copy that is really gone is told, whoever asks', async t => {
   const { b } = await pair(t);
   await rename(join(b.home, own), join(b.home, 'elsewhere'));
   for (const how of ['settled', 'now', 'look', 'held'] as const) assert.match((await b.sharing.sync.current(how)).problems[0].text!, /^Its shared copy is gone/);
+});
+test('a page does not fail when somebody else holds the lock for long: it tells what is there', async t => {
+  const { b } = await pair(t, { lockMs: 50 });
+  await b.edit('mine');
+  await b.write(journalPath(''), '{}');
+  const db = new DatabaseSync(join(b.home, '.ftown/shared-skills.lock'));
+  db.exec('BEGIN EXCLUSIVE');
+  t.after(() => db.close());
+  assert.deepEqual(kinds(await b.sharing.sync.current('look')), ['pdf editing']);
+  await assert.rejects(b.sharing.sync.current(), /Another change of shared skills is running/);
+});
+test('a skill that is refused while ftown switches it is looked at again after that, too', async t => {
+  const { b } = await pair(t), outside = join(b.home, own, 'outside');
+  await files.symlink('/etc', outside);
+  await b.write(journalPath(''), '{}');
+  // The first look is over when it asks whether a change is under way. The link goes then, as with the end of a switch.
+  const real = files.lstat;
+  let asked = false;
+  const mock = t.mock.method(files, 'lstat', async (...args: Parameters<typeof real>) => { if (String(args[0]) === journalPath(b.home) && !asked) { asked = true; await rm(outside); } return real(...args); });
+  syncBuiltinESMExports();
+  t.after(() => { mock.mock.restore(); syncBuiltinESMExports(); });
+  assert.deepEqual(kinds(await b.sharing.sync.current('look')), []);
 });

@@ -1047,9 +1047,10 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
       const hash = tree && syncHash(tree);
       if (hash === synced.hash) { resting.delete(name); continue; }
       // The new files are there a moment before the record says so: that is no edit.
-      if (mayWait && (gone || hash) && ((gone && refused === undefined) || await exists(journalPath(home)) || (gone && await exists(sharedFolder(home, name))) || (await readRecord(home)).operation !== record.operation)) {
-        await exclusively(async () => {});
-        return current(edited, tries - 1);
+      if (mayWait && ((gone && refused === undefined) || await exists(journalPath(home)) || (gone && await exists(sharedFolder(home, name))) || (await readRecord(home)).operation !== record.operation)) {
+        // A page has to show something, also when the lock is held for long.
+        const free = await exclusively(async () => true).catch(error => { if (edited === 'look') return false; throw error; });
+        return current(edited, free ? tries - 1 : 0);
       }
       if (hash === undefined) { problems.push({ name, kind: 'refused', text: refused! }); continue; }
       const seen = resting.get(name);
