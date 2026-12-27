@@ -1,3 +1,4 @@
+import { JoinedOutput } from './joined-output.js';
 import type { InputWriters } from './input-writers.js';
 import { PacedOutput } from './paced-output.js';
 import { timingSafeEqual } from 'node:crypto';
@@ -133,6 +134,8 @@ class LoopbackPeer {
   private pingTimer?: ReturnType<typeof setInterval>;
   private missedPings = 0;
   private readonly secure?: EncryptedPeerChannel;
+  /** Small pieces that wait a moment for more. It passes them on to `output`. */
+  private readonly joined: JoinedOutput;
   /** Output that waits because enough is on the way. */
   private readonly output: PacedOutput;
   /** The page is too far behind: no output until it has read what is on its way. */
@@ -148,6 +151,7 @@ class LoopbackPeer {
     this.server = server;
     this.socket = socket;
     this.pairId = pairId;
+    this.joined = new JoinedOutput((sessionId, data) => this.pass(sessionId, data), { now: server.now, later: server.later });
     this.output = new PacedOutput({ now: server.now, later: server.later, ping: () => this.ping(), skip: sessionIds => this.skip(sessionIds), asking: () => server.askingPeers(),
       write: (sessionId, data) => this.sendChunks(sessionId, data) });
     if (server.security) {
@@ -188,7 +192,10 @@ class LoopbackPeer {
   }
 
   sendOutput(sessionId: string, data: string): void {
-    if (!this.attached.has(sessionId)) return;
+    if (this.attached.has(sessionId)) this.joined.push(sessionId, data);
+  }
+
+  private pass(sessionId: string, data: string): void {
     if (this.missed.has(sessionId)) return;
     if (this.skipping) { this.missed.set(sessionId, {}); return; }
     if (this.server.onCatchUp) this.output.push(sessionId, data); else this.sendChunks(sessionId, data);
@@ -204,12 +211,12 @@ class LoopbackPeer {
   /** Nothing is owed to the page for this session any more. */
   private forget(sessionId: string): void {
     this.missed.delete(sessionId); this.ended.delete(sessionId);
-    this.output.forget(sessionId);
+    this.joined.forget(sessionId); this.output.forget(sessionId);
   }
 
   /** The computer lets go of a program's screen. True: this page may still need it. */
   sessionEnding(sessionId: string): boolean {
-    if (!this.missed.has(sessionId) && !this.output.has(sessionId)) return false;
+    if (!this.missed.has(sessionId) && !this.output.has(sessionId) && !this.joined.has(sessionId)) return false;
     if (this.missed.has(sessionId)) this.missed.set(sessionId, {}); // a catch-up that is being made would be empty
     this.ended.set(sessionId, undefined);
     return true;
@@ -262,6 +269,7 @@ class LoopbackPeer {
     this.server.writers?.end(this);
     if (this.pingTimer) clearInterval(this.pingTimer);
     this.missed.clear(); this.ended.clear();
+    this.joined.stop();
     this.output.stop();
     this.attached.clear();
     this.seq.clear();
@@ -324,14 +332,14 @@ class LoopbackPeer {
       case 'detach': {
         this.attaching.delete(msg.sessionId);
         this.attached.delete(msg.sessionId);
-        this.forget(msg.sessionId); this.output.detach(msg.sessionId);
+        this.forget(msg.sessionId); this.joined.detach(msg.sessionId); this.output.detach(msg.sessionId);
         this.seq.delete(msg.sessionId);
         this.server.writers?.detach(this, msg.sessionId);
         return;
       }
       case 'input': {
         if (!this.helloOk) return;
-        if (this.attached.has(msg.sessionId)) this.output.typed(msg.sessionId);
+        if (this.attached.has(msg.sessionId)) { this.joined.typed(msg.sessionId); this.output.typed(msg.sessionId); }
         const refused = this.server.deliverInput(this, device, msg);
         if (refused) this.send(refused);
         return;
@@ -342,6 +350,7 @@ class LoopbackPeer {
         return;
       }
       case 'ping': {
+        this.joined.flush(); // the page takes the answer for a sign that it has everything
         this.send({ kind: 'pong' });
         return;
       }
@@ -363,6 +372,7 @@ class LoopbackPeer {
     if (this.closed || !this.socket.open) return;
     try {
       this.secure?.send(msg);
+      this.joined.sent();
     } catch {
       // Drop the frame rather than kill the socket; a genuinely dead socket is
       // caught by close/error or missed pings. One socket's failure must never

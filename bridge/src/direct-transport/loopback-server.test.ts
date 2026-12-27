@@ -43,6 +43,7 @@ import { InputWriters } from './input-writers.js';
 import { WAITING_BYTES } from './line-pace.js';
 import { ASK_EVERY_MS } from './paced-output.js';
 import { DIRECT_PROTOCOL_VERSION } from './contract.js';
+import { JoinedOutput } from './joined-output.js';
 import type { DirectMessage } from './contract.js';
 import { HUNG_MS, waitUntil } from '../wait-until.test.js';
 
@@ -776,6 +777,56 @@ describe('LoopbackPeerServer missing Origin header (L1)', () => {
     const result = await connect(h.port, { nonce: NONCE });
     assert.ok(result.rejected, 'expected the upgrade without an Origin header to be rejected');
     assert.strictEqual(result.rejected!.statusCode, 403);
+  });
+});
+
+describe('LoopbackPeerServer joins small pieces of output', () => {
+  const pieces = Array.from({ length: 200 }, (_, i) => `${i};`);
+  /** Everything that has gone to the page: the answer to its own ping comes behind it. */
+  async function soFar(socket: WebSocket) {
+    const got: DirectMessage[] = []; socket.send(JSON.stringify({ kind: 'ping' }));
+    for (;;) { const msg = await waitForMessage(socket); if (msg.kind === 'pong') return got; got.push(msg); }
+  }
+  async function printed(after: (h: Harness, socket: WebSocket) => void = () => {}) {
+    const h = await startHarness({ onAttach: () => 'screen' });
+    try {
+      const socket = await handshake(h.port); socket.send(JSON.stringify({ kind: 'attach', sessionId: 's' })); await waitForMessage(socket);
+      for (const piece of pieces) h.loopback.sendOutput('s', piece);
+      after(h, socket);
+      return await soFar(socket) as { kind: string; data: string; seq: number }[];
+    } finally { await stopHarness(h); }
+  }
+  it('in order and complete before the answer to a ping of the page', async () => {
+    const got = await printed();
+    assert.equal(got.map(m => m.data).join(''), pieces.join('')); assert.ok(got.length < 100, String(got.length));
+    assert.deepEqual(got.map(m => m.seq), got.map((_, i) => i + 1));
+  });
+  it('and none of what waited comes behind a new screen', async () => {
+    const got = await printed(h => h.loopback.sendScreen('s', 'new'));
+    assert.deepEqual([got.at(-1)!.kind, got.at(-1)!.data], ['screen', 'new']);
+  });
+  it('and none of it comes after the page has left the terminal', async () => {
+    const got = await printed((_h, socket) => socket.send(JSON.stringify({ kind: 'detach', sessionId: 's' })));
+    const text = got.map(m => m.data).join(''); assert.ok(pieces.join('').startsWith(text) && got.length < 100);
+  });
+  it('a letter goes before what waits in other terminals, and nothing goes after the page has left or the connection has ended', async t => {
+    const h = await startHarness({ onAttach: () => 'screen' });
+    try {
+      const socket = await handshake(h.port);
+      for (const sessionId of ['s', 'other']) { socket.send(JSON.stringify({ kind: 'attach', sessionId })); await waitForMessage(socket); }
+      socket.send(JSON.stringify({ kind: 'input', sessionId: 's', data: 'x' })); await waitUntil(() => h.onInputCalls.length === 1);
+      // Nothing goes by itself: only what is pushed, or the ping of the page, sends something.
+      const wait = t.mock.method(JoinedOutput.prototype as never as { later(): () => void }, 'later', () => () => {});
+      const print = () => { for (const piece of pieces) h.loopback.sendOutput('other', piece); };
+      print(); h.loopback.sendOutput('s', 'x'); const got = await soFar(socket) as { sessionId: string; data: string }[];
+      assert.ok(got.findIndex(m => m.data === 'x') < got.findLastIndex(m => m.sessionId === 'other'));
+      print(); socket.send(JSON.stringify({ kind: 'detach', sessionId: 'other' }));
+      const text = (await soFar(socket) as { data: string }[]).map(m => m.data).join('');
+      assert.ok(text.length < pieces.join('').length && pieces.join('').startsWith(text));
+      assert.ok(wait.mock.callCount() > 0);
+      const stop = t.mock.method(JoinedOutput.prototype, 'stop'); h.loopback.closeAll();
+      assert.equal(stop.mock.callCount(), 1);
+    } finally { await stopHarness(h); }
   });
 });
 
