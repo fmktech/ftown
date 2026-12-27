@@ -628,7 +628,7 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
       // Neither on the page nor chosen by name. Without a page, a person has said it for everybody whom they did not name.
       const seen = saw ? whole([bridgeId, ...saw.shows.flat(), ...chosen?.on.flatMap(entry => entry.for) ?? []]) : [];
       const near = saw ? placesOf(concern.named).filter(home => !home.some(id => seen.includes(id))) : [], far = saw ? placesOf(concern.heard).filter(home => !home.some(id => concern.named.includes(id) || seen.includes(id))) : [];
-      const unseen = (homes: string[][], why: string) => new SkillRefused(`${why}. This page does not show ${homes.map(home => home.map(nameOf).join(' and ')).join(', ')}. Open a page that does, or choose with ftown skills share on the command line. A computer that is gone for good: take it off the list, or end its pairing`);
+      const unseen = (homes: string[][], why: string, ways = 'A computer that is gone for good: take it off the list, or end its pairing') => new SkillRefused(`${why}. This page does not show ${homes.map(home => home.map(nameOf).join(' and ')).join(', ')}. Open a page that does, or choose with ftown skills share on the command line. ${ways}`);
       const lost = shared && choiceOfVersion(own).kind === 'lost', plain = request.action === 'share' && (request.harnesses !== undefined || request.accounts !== undefined);
       if (chosen && lost) {
         // Others may still know it: whoever chooses without knowing it says it for all of them.
@@ -641,9 +641,10 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
       if (plain && lost && hiddenOn.length) throw unseen(hiddenOn, `It is not known who gets ${request.name} there`);
       // It may have come there from another computer meanwhile, with a choice that this one has not heard of.
       const added = shared && before !== 'all' && now === 'all' ? near.filter(home => !isOn(before, home)) : [];
-      if (chosen && added.length) throw unseen(added, `It is not known whether ${request.name} is on a computer that is not on the list yet`);
+      const reach = shared ? knownReach(own) : undefined;
+      if ((chosen || (reach && !plain)) && request.action === 'share' && request.pick === undefined && added.length) throw unseen(added, `It is not known whether ${request.name} is on a computer that is not on the list yet`, 'Or choose single computers instead of all. A computer that is gone for good: end its pairing');
       // Said for everybody, but a person who saw that computer made a choice for it.
-      const reach = shared ? knownReach(own) : undefined, keeps = plain && saw && reach ? reach.on.filter(entry => entry.choice && !entry.kept && isOn(before, entry.for) && isOn(now, entry.for) && !entry.for.some(id => seen.includes(id))) : [];
+      const keeps = plain && saw && reach ? reach.on.filter(entry => entry.choice && !entry.kept && isOn(before, entry.for) && isOn(now, entry.for) && !entry.for.some(id => seen.includes(id))) : [];
       const choice = keeps.length ? allowedOf({ harnesses: request.harnesses ?? 'all', accounts: request.accounts ?? 'all' }) : undefined;
       if (choice) chosen = { rest: choice, on: reach!.on.filter(entry => entry.choice && !entry.kept && !keeps.includes(entry)).map(entry => ({ for: entry.for, choice: null })) };
       if (request.action === 'share' && request.pick === undefined && !request.back) await refuseOlder(request, own, computers);

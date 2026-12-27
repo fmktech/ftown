@@ -912,3 +912,17 @@ test('two bridges on one home that this computer is paired with neither of: a pa
   await quiet(A, B);
   for (const one of [C, D]) assert.ok(!Object.values(await one.states()).includes('conflict'));
 });
+
+test('only the list goes to all computers: refused, too, when there is a choice for each one and the page does not show a paired one', async t => {
+  const { A, B, C, rounds } = await net(t, 'A', 'B', 'C');
+  await A.share(['B'], on({ A: claude('work'), B: claude('client') }, none));
+  await rounds();
+  await assert.rejects(A.plan({ action: 'share', computers: 'all', shows: ['A', 'B'] }), /This page does not show C\. Open a page that does.* Or choose single computers instead of all\. A computer that is gone for good: end its pairing$/);
+  // Said for everybody, or by a page that shows it, or with the same list: nothing is unknown.
+  assert.deepEqual(await unshown(A, { action: 'share', computers: 'all', harnesses: 'all', accounts: 'all', shows: ['A', 'B'] }), [{ names: ['C'], more: 0, what: 'gets' }]);
+  assert.equal(await unshown(A, { action: 'share', computers: ['A', 'B'], shows: ['A', 'B'] }), undefined);
+  await A.share('all', { shows: ['A', 'B', 'C'] });
+  await rounds();
+  assert.equal(await C.where(), '');
+  await quiet(A, B, C);
+});
