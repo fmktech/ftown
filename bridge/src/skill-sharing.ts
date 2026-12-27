@@ -21,7 +21,7 @@ import { cleaningFolder, deleteMoved, foldName, insideAnyCase, moveOut, planClea
 import { compareTrees, diffSkills } from './skill-diff.js';
 import { contentFiles, keepIgnored, newScripts, packSkill, scriptsOf, syncHash } from './skill-package.js';
 import { versionSchema, type Counters, type SkillListing, type SkillVersion, type SyncProblem } from './skill-sync-protocol.js';
-import { chosenOf, compareCounters, contains, countedMarks, decide, forked, isFor, isHidden, joinCounters, joinMarks, joinVersions, keptSettings, namedAs, namedIn, type HeldVersion, nextCounters, sameChoice, sameSettings, union, type OwnVersion } from './skill-versions.js';
+import { chosenOf, compareCounters, contains, countedMarks, decide, forked, isFor, isHidden, isUnnamed, joinCounters, joinMarks, joinVersions, keptSettings, namedAs, namedIn, type HeldVersion, nextCounters, sameChoice, sameSettings, union, type OwnVersion } from './skill-versions.js';
 
 export interface SharingOptions extends Omit<ScanOptions, 'project' | 'changing'> {
   /** Tests stop or fail a change here. */ checkpoint?: (step: string) => void | Promise<void>;
@@ -571,7 +571,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     const computersOf = (value: SyncedEntry | undefined) => value?.state === 'shared' ? value.computers : null;
     if (computersOf(sync) || computersOf(synced)) answer.sync = { computers: computersOf(sync), before: computersOf(synced), everywhere: false,
       // An earlier ftown left links to some who were not chosen: with a choice that is said anew they go, on every computer.
-      ...(mode === 'user' && takes && synced?.state === 'shared' && sync !== synced && !isEverybody(synced) && choiceOfVersion(synced).kind === 'plain' && !namedIn(synced) && sync && namedIn(sync) && { kept: true as const }) };
+      ...(mode === 'user' && takes && synced && sync !== synced && isUnnamed(synced) && sync && namedIn(sync) && { kept: true as const }) };
     // Counted now: with the number, the lists name the choice for each computer.
     const last = sync?.state === 'shared' ? settingsIn(sync) : settings(UNCOUNTED);
     if (allowed) { const reach = knownReach(last); answer.goesTo = skillPerComputerSchema.parse(reach ? perComputer(reach) : { rest: allowed, on: [] }); }
@@ -591,7 +591,6 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
 
   /** Whether this request says who gets the skill, and not only what else is to change. */
   const isSaid = ({ harnesses, accounts, chosen }: SkillChangeRequest, { settled }: How, entry: SharedEntry | undefined) => settled ? settled.answers : !entry || [harnesses, accounts, chosen].some(value => value !== undefined);
-  const isEverybody = ({ harnesses, accounts }: Pick<SkillVersion, 'harnesses' | 'accounts'>) => harnesses === 'all' && accounts === 'all';
   /** Whether the links here still have to follow the choice in `next`. */
   const isDue = (synced: SyncedEntry | undefined, next: Pick<SkillVersion, 'harnesses' | 'accounts' | 'reach' | 'named'>) => { const named = namedIn(next); return !!named && !(synced?.righted && contains(synced.righted, named)); };
   const rightedBy = (synced: SyncedEntry | undefined, next: Pick<SkillVersion, 'harnesses' | 'accounts' | 'reach' | 'named'>) => { const named = namedIn(next); return named ? joinCounters(synced?.righted ?? {}, named) : synced?.righted; };
@@ -776,7 +775,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     const { harnesses: before, accounts: were } = settings(UNCOUNTED);
     const said = isSaid(request, { mode: 'user', settled }, recordedAs(view, request.name));
     // The same again, but nobody has said it with a plan that names what goes: links of others can still be there, here and on other computers.
-    const renews = !older() && active && said && !isEverybody({ harnesses: before, accounts: were }) && !namedIn(versionOf(request.name, synced));
+    const renews = !older() && active && said && isUnnamed(synced);
     if (active && !over.length && !restored && synced.hash === hash && sameChoice(synced.computers, computers) && sameChoice(synced.harnesses, before) && sameChoice(synced.accounts, were) && !renews) return synced;
     const scripts = scriptsOf(tree);
     // It must not claim the files of the version that ended the syncing here; numbers of its old key may be in use without its knowing.

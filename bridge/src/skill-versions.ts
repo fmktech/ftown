@@ -102,6 +102,9 @@ export function namedIn(version: Pick<SkillVersion, 'harnesses' | 'accounts' | '
   if (choiceOfVersion(version).kind !== 'plain') return undefined;
   return version.named && version.named.of === namedAs({}, version).of ? version.named.set : undefined;
 }
+/** Whether links of somebody who was not chosen can still be there, because nobody said this choice with a plan that names what goes. */
+export const isUnnamed = (version: Pick<SkillVersion, 'state' | 'harnesses' | 'accounts' | 'reach' | 'named'>): boolean =>
+  version.state === 'shared' && !(version.harnesses === 'all' && version.accounts === 'all') && choiceOfVersion(version).kind === 'plain' && !namedIn(version);
 /** For whom it is: the computers, who gets it there, and since when. */
 export type Settings = Pick<SkillVersion, 'computers' | 'harnesses' | 'accounts' | 'reach' | 'chosen' | 'named'>;
 /** When it was chosen for whom it is. When an older ftown has dropped that, the whole version: then a person is asked too often, and never too seldom. */

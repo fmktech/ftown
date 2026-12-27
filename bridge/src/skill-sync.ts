@@ -8,7 +8,7 @@ import { PACKAGE_BYTES, unpackSkill } from './skill-package.js';
 import type { Picked, SkillSharing, Taken } from './skill-sharing.js';
 import { allowedHere, allowedOf, choiceOfVersion, contentMark, knownReach, marker, markerIn, NotOnList, perComputer, reachesAccount, sameAllowed, withReach, type Reach } from './skill-reach.js';
 import { SkillRefused, type SkillTree } from './skill-tree.js';
-import { compareCounters, decide, endedApart, isFor, isHidden, joinSettings, keptSettings, recordIsOld, sameSettings, seenBy, type OwnVersion } from './skill-versions.js';
+import { compareCounters, decide, endedApart, isFor, isHidden, isUnnamed, joinSettings, keptSettings, recordIsOld, sameSettings, seenBy, type OwnVersion } from './skill-versions.js';
 import { accountChanges } from './skills-matrix.js';
 import { listingSchema, pieceSchema, placeSchema, problemSchema, SKILLS_SYNC_SINCE, SYNC_PAGE_BYTES, SYNC_PIECE_BYTES, syncRequestSchema, versionSchema,
   type SkillListing, type SkillVersion, type SyncProblem, type SyncRequest, type SyncResult } from './skill-sync-protocol.js';
@@ -697,6 +697,8 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
         if (forAll && (plain || !had)) return 'gets';
         if (plain) return 'later';
         // One that is only heard of is told of when something is chosen, not with every look.
+        // With this change an earlier choice is said anew: links that were kept until now go there, too.
+        if (chosen && had && own && isUnnamed(own)) return 'follows';
         if (chosen) return had && !lost ? isFar && !chosen.later ? undefined : 'keeps' : 'later';
         return had ? isFar ? undefined : 'keeps' : 'later';
       };

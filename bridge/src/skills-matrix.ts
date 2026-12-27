@@ -252,7 +252,8 @@ export function skillSides({ here, there }: { here: SkillReach; there: SkillReac
     ...lists.includes('all') ? [line([], 'Computers added later', ({ computers }, choice) => computers !== 'all' ? 'not on the list' : laterGetNothing(choice) ? SKILL_LATER_NOBODY : skillAllowedText(choice.rest, undefined, harnessOf), () => null)] : []];
 }
 const UNSHOWN_TEXT: Record<typeof SKILL_UNSHOWN[number], [one: string, more: string]> = {
-  keeps: ['keeps what it has', 'keep what they have'], later: ['gets what you choose for computers added later', 'get what you choose for computers added later'],
+  keeps: ['keeps what it has', 'keep what they have'], follows: ['keeps its choice, and whoever is not chosen there loses it', 'keep their choice, and whoever is not chosen there loses it'],
+  later: ['gets what you choose for computers added later', 'get what you choose for computers added later'],
   gets: ['gets it too, in all its harnesses and accounts', 'get it too, in all their harnesses and accounts'], stops: ['stops syncing it and keeps its copy', 'stop syncing it and keep their copies'],
   deleted: ['deletes it too', 'delete it too'], version: ['gets this version too', 'get this version too'],
 };

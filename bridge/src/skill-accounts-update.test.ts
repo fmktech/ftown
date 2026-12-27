@@ -88,6 +88,32 @@ test('said again while the other one still has 0.30.140: that one keeps its link
   assert.deepEqual([await A.where(), await B.where()], ['claude:work', 'claude:work']);
 });
 
+for (const [what, chosen] of [
+  ['for the two on the page', { on: ['A', 'B'].map(id => ({ for: [id], choice: { harnesses: ['claude'], accounts: { claude: ['work'] } } })) }],
+  ['for one of them', { on: [{ for: ['A'], choice: { harnesses: ['claude'], accounts: { claude: ['work'] } } }] }],
+  ['for nobody who is added later', { later: { harnesses: [], accounts: {} }, on: [] }],
+] as const) for (const hearsay of [false, true]) test(`a computer that the page does not show loses kept links by a choice ${what}, and the plan says so${hearsay ? ', also when it is only heard of' : ''}`, async t => {
+  const net = await networkWith(t, WORK, 'A', 'B', 'C'), { A, C, plainChoice, gone, rounds } = net;
+  for (const id of ['A', 'B', 'C']) plainChoice.add(id);
+  await A.share('all');
+  await rounds();
+  await A.share(undefined, { harnesses: 'all', accounts: ['work'] });
+  await rounds();
+  plainChoice.clear();
+  await rounds();
+  if (hearsay) { await C.edit('of C'); await rounds(); gone.add('A C'); gone.add('C A'); }
+  assert.equal(await C.where(), ALL);
+  const request = { action: 'share' as const, chosen: chosen as never, shows: ['A', 'B'] }, text = skillSyncPlanText(await A.plan(request), id => id).join('\n');
+  assert.doesNotMatch(text, /what (it has|they have)/);
+  assert.match(text, hearsay ? /Not on this page: .*loses? it/ : /Not on this page: C\. It keeps its choice, and whoever is not chosen there loses it\./);
+  await A.share(undefined, { chosen: chosen as never, shows: ['A', 'B'] });
+  await rounds();
+  assert.equal(await C.where(), 'claude:work');
+  // Said once, the next choice takes nothing there.
+  const next = await A.plan({ ...request, chosen: { on: [{ for: ['A'], choice: { harnesses: [], accounts: {} } }] } });
+  if (!hearsay) assert.match(skillSyncPlanText(next, id => id).join('\n'), /Not on this page: C\. It keeps what it has\./);
+});
+
 test('a choice made on 0.30.140 takes no link on an updated computer', async t => {
   const net = await networkWith(t, WORK, 'A', 'B'), { A, B, plainChoice, rounds } = net;
   plainChoice.add('B');

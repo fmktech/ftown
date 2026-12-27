@@ -33,7 +33,7 @@ export const SKILL_STATES = ['ok', 'broken-link', 'link-loop', 'no-skill-file', 
 export type SkillState = typeof SKILL_STATES[number];
 
 /** What a change means for computers that the page does not show. `keeps`: what it has; `later`: what is chosen for computers added later; `gets`: every harness and account. */
-export const SKILL_UNSHOWN = ['keeps', 'later', 'gets', 'stops', 'deleted', 'version'] as const;
+export const SKILL_UNSHOWN = ['keeps', 'follows', 'later', 'gets', 'stops', 'deleted', 'version'] as const;
 export const SKILL_CHANGES = ['share', 'unshare', 'remove'] as const;
 export type SkillChange = typeof SKILL_CHANGES[number];
 
