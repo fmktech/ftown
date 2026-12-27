@@ -288,7 +288,7 @@ it("asks which copy to keep when the computer that is kept has two", async () =>
   await waitFor(() => expect(last(requests)).toMatchObject({ bridgeId: "a", action: "share", pick: "here", from: "~/.codex/skills/pdf" }));
   await waitFor(() => expect((dialog.getByRole("button", { name: "Keep this version" }) as HTMLButtonElement).disabled).toBe(false));
   // Nothing else goes along: the bridge refuses a choice of computers or harnesses here.
-  expect(Object.keys(last(requests)).sort()).toEqual(["action", "bridgeId", "from", "name", "pick"]);
+  expect(Object.keys(last(requests)).sort()).toEqual(["action", "bridgeId", "from", "name", "pick", "saw"]);
   fireEvent.click(dialog.getByRole("button", { name: "Keep this version" }));
   await waitFor(() => expect(last(requests)).toMatchObject({ pick: "here", from: "~/.codex/skills/pdf", expect: "d".repeat(64) }));
 });

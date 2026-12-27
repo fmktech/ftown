@@ -373,3 +373,24 @@ it("everybody in place of a choice for some: says who had what until now, and co
   expect(studio).toMatch(/Until now: Claude: Client North(?!,)/);
   expect(dialog.getByText("Until now: Claude: Client North").closest("[data-change]")).toBeNull();
 });
+
+it("a choice between two versions tells what the page had read of both, and loads anew when that is not so any more", async () => {
+  const told: SkillPerComputer = { rest: nobody, on: [{ for: ["a"], choice: claude("work") }, { for: ["b"], choice: claude("client") }] };
+  for (const [button, pick, other] of [["Keep the one of Laptop", "here", "b1"], ["Keep the one of Studio", "b", "b1"]] as const) {
+    const skills = { a: [sharedFor(told, { mark: "a1", states: [{ id: "b", state: "conflict", mark: "b1" }] })] };
+    const { requests, saw } = open([computer("a", "Laptop"), computer("b", "Studio")], skills, {}, () => told, { compare: true });
+    fireEvent.click(await screen.findByRole("button", { name: /^pdf/ }));
+    fireEvent.click((await screen.findAllByRole("button", { name: button }))[0]);
+    const dialog = within(await screen.findByRole("dialog", { name: /^Keep the “pdf”/ }));
+    await dialog.findByRole("heading", { name: "Who gets it" });
+    expect(last(requests)).toEqual({ action: "share", name: "pdf", pick });
+    expect(saw.at(-1)).toEqual({ mark: "a1", other, shows: [["a"], ["b"]] });
+    skills.a = [sharedFor(told, { mark: "a2", states: [{ id: "b", state: "conflict", mark: "b2" }] })];
+    const yes = dialog.getByRole("button", { name: /^Keep this version$|^Share$/ });
+    await waitFor(() => expect(yes.getAttribute("aria-disabled")).toBe("false"));
+    fireEvent.click(yes);
+    await dialog.findByText(/^This has changed since you looked/);
+    await waitFor(() => expect(saw.at(-1)).toEqual({ mark: "a2", other: "b2", shows: [["a"], ["b"]] }));
+    cleanup();
+  }
+});

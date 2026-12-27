@@ -926,3 +926,33 @@ test('only the list goes to all computers: refused, too, when there is a choice 
   assert.equal(await C.where(), '');
   await quiet(A, B, C);
 });
+
+test('a pick: what a computer gets that the page does not show follows the list of the picked version', async t => {
+  const { A, B, C, away, rounds } = await net(t, 'A', 'B', 'C');
+  await A.share('all');
+  await rounds();
+  away.add('B');
+  await A.edit('a');
+  await B.edit('b');
+  await B.share(['A', 'B']);
+  away.clear();
+  await rounds();
+  assert.equal((await A.states()).B, 'conflict');
+  const shows = ['A', 'B'];
+  assert.deepEqual(await unshown(A, { action: 'share', pick: 'B', shows }), [{ names: ['C'], more: 0, what: 'stops' }]);
+  assert.deepEqual(await unshown(A, { action: 'share', pick: 'here', shows }), [{ names: ['C'], more: 0, what: 'version' }]);
+  await C.serve('A', { action: 'list' });
+});
+
+test('everybody, with a hidden computer that keeps its own choice, is a choice for each computer: an older one that comes onto the list is refused', async t => {
+  const { A, B, C, D, plainChoice, rounds } = await net(t, 'A', 'B', 'C', 'D');
+  await A.share(['B', 'C'], on({ C: claude('home') }, everybody));
+  await rounds();
+  plainChoice.add('D');
+  for (const id of ['A', 'B', 'C'] as const) await ({ A, B, C })[id].now();
+  const all = { action: 'share', computers: ['B', 'C', 'D'], harnesses: 'all', accounts: 'all' } as const;
+  await assert.rejects(A.plan({ ...all, computers: [...all.computers], shows: ['A', 'B', 'D'] }), /^SkillRefused: D has an ftown before|^D has an ftown before|D has an ftown before/);
+  // With C on the page it is one choice for all, which D knows.
+  assert.ok((await A.plan({ ...all, computers: [...all.computers], shows: ['A', 'B', 'C', 'D'] })).sync);
+  assert.equal(await D.where(), '');
+});

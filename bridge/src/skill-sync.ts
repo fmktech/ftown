@@ -647,17 +647,22 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
       const keeps = plain && saw && reach ? reach.on.filter(entry => entry.choice && !entry.kept && isOn(before, entry.for) && isOn(now, entry.for) && !entry.for.some(id => seen.includes(id))) : [];
       const choice = keeps.length ? allowedOf({ harnesses: request.harnesses ?? 'all', accounts: request.accounts ?? 'all' }) : undefined;
       if (choice) chosen = { rest: choice, on: reach!.on.filter(entry => entry.choice && !entry.kept && !keeps.includes(entry)).map(entry => ({ for: entry.for, choice: null })) };
-      if (request.action === 'share' && request.pick === undefined && !request.back) await refuseOlder(request, own, computers);
+      if (request.action === 'share' && request.pick === undefined && !request.back) await refuseOlder(chosen ? { ...request, chosen } : request, own, computers);
       const later = await known(), here = whole([bridgeId]);
       // One that is paired only with another computer cannot be asked from here, and one that was never on has not said it yet.
-      const unsure = request.chosen && request.pick === undefined ? concern.named.filter(id => !here.includes(id) && isOn(now, [id]) && later.get(id)?.perComputer === undefined) : [];
+      const unsure = chosen && request.pick === undefined ? concern.named.filter(id => !here.includes(id) && isOn(now, [id]) && later.get(id)?.perComputer === undefined) : [];
       // Everybody: said now, or nobody ever chose anything else.
       const said = plain ? allowedOf({ harnesses: request.harnesses ?? 'all', accounts: request.accounts ?? 'all' }) : chosen || lost ? undefined : reach ? reach.rest.choice : allowedOf(shared ? own : { harnesses: 'all', accounts: 'all' });
       const forAll = said !== undefined && sameAllowed(said, allowedOf({ harnesses: 'all', accounts: 'all' }));
+      const others = request.pick === undefined ? [] : [...everyone.values()].flatMap(({ skills }) => skills.filter(skill => skill.name === request.name && skill.state === 'shared'));
+      const picked = request.pick === undefined ? undefined : request.pick === 'here' ? own : everyone.get(find(request.pick).bridgeId)?.skills.find(skill => skill.name === request.name);
       const what = (home: string[], isFar: boolean): typeof SKILL_UNSHOWN[number] | undefined => {
         const had = isOn(before, home);
         if (request.back) return undefined;
-        if (request.pick !== undefined) return had || others.some(version => isOn(version.computers, home)) ? 'version' : undefined;
+        if (request.pick !== undefined) {
+          if (picked?.state === 'shared' && isOn(picked.computers, home)) return 'version';
+          return had || others.some(version => isOn(version.computers, home)) ? picked?.state === 'removed' ? 'deleted' : 'stops' : undefined;
+        }
         if (request.action !== 'share') return request.everywhere && had ? request.action === 'remove' ? 'deleted' : 'stops' : undefined;
         if (!isOn(now, home)) return had ? 'stops' : undefined;
         if (keeps.some(entry => entry.for.some(id => home.includes(id)))) return 'keeps';
@@ -667,7 +672,6 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
         if (chosen) return had && !lost ? isFar && !chosen.later ? undefined : 'keeps' : 'later';
         return had ? isFar ? undefined : 'keeps' : 'later';
       };
-      const others = request.pick === undefined ? [] : [...everyone.values()].flatMap(({ skills }) => skills.filter(skill => skill.name === request.name && skill.state === 'shared'));
       const unshown = SKILL_UNSHOWN.flatMap(kind => { const names = near.filter(home => what(home, false) === kind).map(home => home.map(nameOf).join(' and ')).sort(), more = far.filter(home => what(home, true) === kind).length; return names.length || more ? [{ names, more, what: kind }] : []; });
       const { harnesses: _harnesses, accounts: _accounts, saw: _saw, ...rest } = request, wanted: SkillChangeRequest = { ...choice ? rest : request, ...(computers !== undefined && { computers }), ...((unshown.length > 0 || unsure.length > 0) && { bound: [unshown, unsure] }),
         // One that is only known from the versions had the skill if it went to all computers; else it was taken off, and has nothing to keep.

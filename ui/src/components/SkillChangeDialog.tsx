@@ -212,7 +212,7 @@ export function SkillChangeDialog({ action, harnesses: info = [], others = [], c
     finally { if (current() && !next) setBusy(null); }
   }, [renew]);
   const change = useCallback(async (more: Record<string, unknown>) => {
-    const answer = skillChangeSchema.safeParse(await ask(picking ? { action: "share", pick: keep === "here" ? "here" : other!.id, ...more } : { action: kind, ...(backup && { backup: backup.id, ...(backup.back && { back: true }) }), ...more, ...(perComputer && { saw: { mark: action.mark ?? null, ...(picking && action.otherMark ? { other: action.otherMark } : {}), shows } }) }));
+    const answer = skillChangeSchema.safeParse(await ask({ ...(picking ? { action: "share", pick: keep === "here" ? "here" : other!.id } : { action: kind, ...(backup && { backup: backup.id, ...(backup.back && { back: true }) }) }), ...more, ...(perComputer && { saw: { mark: action.mark ?? null, ...(picking && action.otherMark ? { other: action.otherMark } : {}), shows } }) }));
     if (!answer.success || answer.data.bridgeId !== computer.id || (!picking && answer.data.action !== kind)) throw new Error("The computer gave an answer this page cannot read.");
     // What is on the button is what happens: keeping one never removes it.
     if (picking && answer.data.action !== kind) throw new Error(`${computer.name} would ${kind === "remove" ? "keep" : "delete"} it instead. Nothing was changed. Refresh the list and look again`);
