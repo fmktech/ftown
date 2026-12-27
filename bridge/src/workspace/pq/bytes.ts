@@ -25,11 +25,13 @@ export function toBase64Url(bytes: Uint8Array): string {
 export function fromBase64Url(value: unknown, min: number, max = min): Bytes {
   if (typeof value !== 'string' || value.length < Math.ceil(min * 4 / 3) || value.length > Math.ceil(max * 4 / 3) ||
       !/^[A-Za-z0-9_-]*$/.test(value) || value.length % 4 === 1) throw new Error('Invalid base64url');
+  // Alphabet and length are right, so only the unused bits of the last character can differ from what an encoder writes. They must be zero.
+  const rest = value.length % 4;
+  if (rest && !(rest === 2 ? 'AQgw' : 'AEIMQUYcgkosw048').includes(value[value.length - 1])) throw new Error('Non-canonical base64url');
   const binary = atob(value.replaceAll('-', '+').replaceAll('_', '/'));
   if (binary.length < min || binary.length > max) throw new Error('Invalid base64url length');
   const bytes = new Uint8Array(binary.length);
   for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
-  if (toBase64Url(bytes) !== value) throw new Error('Non-canonical base64url');
   return bytes;
 }
 
