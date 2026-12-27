@@ -20,7 +20,8 @@ export async function network(t: TestContext, ...names: string[]) { return netwo
 export async function networkWith(t: TestContext, accounts: Record<string, string[]>, ...names: string[]) {
   const ids = names.map(name => name.split('=')[0]), homeOf = new Map(names.flatMap(name => name.includes('=') ? [name.split('=') as [string, string]] : [])), homes = new Map<string, string>();
   /** Computers whose ftown is from before the marks: nobody gets any from them, and they read none. */ const old = new Set<string>();
-  const plain = <T>(from: string, to: string, value: T): T => old.has(from) || old.has(to) ? JSON.parse(JSON.stringify(value, (key, item) => key === 'marks' || key === 'reach' || key === 'passed' || key === 'perComputer' ? undefined : item)) : value;
+  /** Computers with 0.30.138: they know the marks, but no choice for each computer. */ const plainChoice = new Set<string>();
+  const plain = <T>(from: string, to: string, value: T): T => [from, to].some(id => old.has(id) || plainChoice.has(id)) ? JSON.parse(JSON.stringify(value, (key, item) => (key === 'marks' && (old.has(from) || old.has(to))) || key === 'reach' || key === 'passed' || key === 'perComputer' ? undefined : item)) : value;
   const limits: { exchangeMs?: number; transferMs?: number } = {};
   const syncs = new Map<string, SkillSync>();
   const away = new Set<string>();
@@ -79,5 +80,5 @@ export async function networkWith(t: TestContext, accounts: Record<string, strin
   for (const id of homeOf.keys()) all[id] = await make(id);
   const rounds = async (times = 3) => { for (let round = 0; round < times; round++) for (const id of ids) if (!away.has(id)) await all[id].now(); };
   await all.A.write('.claude/skills/pdf/SKILL.md', skill('one'));
-  return { ...all, away, gone, old, hooks, limits, rounds } as unknown as { A: Awaited<ReturnType<typeof make>>; B: Awaited<ReturnType<typeof make>>; C: Awaited<ReturnType<typeof make>>; /** Only when there is one of that name. */ D: Awaited<ReturnType<typeof make>>; away: Set<string>; gone: Set<string>; old: Set<string>; limits: typeof limits; hooks: typeof hooks; rounds: typeof rounds };
+  return { ...all, away, gone, old, plainChoice, hooks, limits, rounds } as unknown as { A: Awaited<ReturnType<typeof make>>; B: Awaited<ReturnType<typeof make>>; C: Awaited<ReturnType<typeof make>>; /** Only when there is one of that name. */ D: Awaited<ReturnType<typeof make>>; away: Set<string>; gone: Set<string>; old: Set<string>; plainChoice: Set<string>; limits: typeof limits; hooks: typeof hooks; rounds: typeof rounds };
 }

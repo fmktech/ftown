@@ -5,7 +5,7 @@ import { test, type TestContext } from 'node:test';
 import { networkWith, skill } from './skill-sync-network.test.js';
 import type { SkillAllowed, SkillChangeRequest } from './skills-protocol.js';
 import { skillHomeText, skillSyncPlanText } from './skills-matrix.js';
-import { SKILLS_PER_COMPUTER_SINCE } from './skills-protocol.js';
+import { SKILL_CHANGED, SKILLS_PER_COMPUTER_SINCE } from './skills-protocol.js';
 
 const ACCOUNTS = { A: ['claude:work', 'claude:private', 'codex:cx'], B: ['claude:work', 'claude:client'], C: ['claude:home'] };
 const net = (t: TestContext, ...names: string[]) => networkWith(t, ACCOUNTS, ...names);
@@ -687,4 +687,190 @@ test('what only stayed as it was does not win against a person who said it for a
     assert.equal(await C.where(), pick === 'here' ? '' : 'agents claude claude:home');
     await quiet(A, B, C);
   }
+});
+
+const unshown = async (computer: { plan(value: any): Promise<{ sync?: { unshown?: unknown } }> }, value: object) => (await computer.plan(value)).sync?.unshown;
+
+test('a page that is behind changes nothing and gets no plan, whatever it asks for', async t => {
+  const { A, B, rounds } = await net(t, 'A', 'B');
+  const mark = async () => (await A.sync())?.mark;
+  await A.share('all', on({ B: claude('client') }, everybody));
+  await rounds();
+  const old = await mark(), saw = { mark: old!, shows: [['A'], ['B']] };
+  assert.ok(old);
+  await A.edit('two');
+  assert.equal(await mark(), old, 'an edit of a file is no other choice');
+  await rounds();
+  await B.share(undefined, on({ B: claude('work') }));
+  await rounds();
+  assert.notEqual(await mark(), old);
+  for (const change of [{ action: 'share', ...on({ A: none }) }, { action: 'share', harnesses: 'all', accounts: 'all' }, { action: 'share', computers: ['B'] }, { action: 'unshare' }, { action: 'unshare', everywhere: true }, { action: 'remove', everywhere: true }] as Array<Omit<SkillChangeRequest, 'name'>>) {
+    await assert.rejects(A.ask({ name: 'pdf', ...change, saw }), { message: SKILL_CHANGED });
+    await assert.rejects(A.ask({ name: 'pdf', ...change, saw: { ...saw, mark: null } }), { message: SKILL_CHANGED });
+  }
+  assert.deepEqual([await A.where(), await B.where()], ['agents claude claude:work claude:private', 'claude:work']);
+  // The same choice again is the same mark: nothing is behind.
+  await B.share(undefined, on({ B: claude('client') }));
+  await rounds();
+  assert.equal(await mark(), old);
+  await A.ask({ name: 'pdf', action: 'share', ...on({ A: none }), saw });
+});
+
+test('a pick: the other version has changed since the page read it', async t => {
+  const { A, B, away, rounds } = await net(t, 'A', 'B');
+  await A.share('all');
+  await rounds();
+  away.add('B');
+  await A.share(undefined, on({ B: claude('work') }));
+  await B.share(undefined, on({ B: claude('client') }));
+  away.clear();
+  await rounds();
+  const sync = (await A.sync())!, other = sync.states.find(state => state.id === 'B')!.mark!, saw = { mark: sync.mark!, other, shows: [['A'], ['B']] };
+  assert.ok(other);
+  await A.ask({ name: 'pdf', action: 'share', pick: 'B', saw });
+  await B.share(undefined, on({ B: none }));
+  await rounds();
+  await assert.rejects(A.ask({ name: 'pdf', action: 'share', pick: 'B', saw }), { message: SKILL_CHANGED });
+  assert.equal((await A.states()).B, 'conflict');
+});
+
+test('a choice made between the plan and the yes: the yes changes nothing, also when the other bridge of the home made it', async t => {
+  for (const by of ['A', 'D'] as const) {
+    const all = await net(t, 'A', 'B', 'D=A'), { A, B, rounds } = all;
+    await A.share('all');
+    await rounds();
+    const change = { name: 'pdf', action: 'share', ...on({ B: none }), saw: { mark: (await A.sync())!.mark!, shows: [['A', 'D'], ['B']] } } as SkillChangeRequest;
+    const plan = await A.ask(change) as { digest: string };
+    await all[by].share(undefined, on({ B: claude('client') }));
+    const answer = await A.ask({ ...change, expect: plan.digest }).then(done => (done as { done?: boolean }).done, (error: Error) => error.message);
+    assert.equal(answer, SKILL_CHANGED);
+    // Without what a page saw, as on the command line, the plan itself is compared.
+    const { saw: _, ...line } = change;
+    assert.notEqual(await A.ask({ ...line, expect: plan.digest }).then(done => (done as { done?: boolean }).done, () => false), true);
+    await rounds();
+    assert.equal(await B.where(), 'claude:client');
+  }
+});
+
+test('a computer that is hidden from the page and paired between the plan and the yes: the yes changes nothing', async t => {
+  const { A, C, gone, rounds } = await net(t, 'A', 'B', 'C');
+  gone.add('A C').add('C A').add('B C').add('C B');
+  const change = { name: 'pdf', action: 'share', computers: 'all', saw: { mark: null, shows: [['A'], ['B']] } } as SkillChangeRequest;
+  const plan = await A.ask(change) as { digest: string };
+  gone.clear();
+  assert.notEqual(await A.ask({ ...change, expect: plan.digest }).then(done => (done as { done?: boolean }).done, () => false), true);
+  await rounds();
+  assert.deepEqual([await A.list(), await C.where()], [[], '']);
+  assert.deepEqual((await A.ask(change) as { sync?: { unshown?: unknown } }).sync?.unshown, [{ names: ['C'], more: 0, what: 'gets' }]);
+});
+
+test('everybody, from a page that does not show one: its own choice stays, without one it is named and gets it', async t => {
+  const { A, B, C, rounds } = await net(t, 'A', 'B', 'C');
+  const all = { action: 'share', harnesses: 'all', accounts: 'all' } as const, shows = ['A', 'B'];
+  await A.share('all', on({ A: claude('work'), C: none }, claude('work')));
+  await rounds();
+  assert.deepEqual(await unshown(A, { ...all, shows }), [{ names: ['C'], more: 0, what: 'keeps' }]);
+  await A.share(undefined, { harnesses: 'all', accounts: 'all', shows });
+  await rounds();
+  assert.deepEqual([await A.where(), await B.where(), await C.where()], ['agents claude claude:work claude:private', 'agents claude claude:work claude:client', '']);
+  // Shown: it is reset, and nobody is reported as not shown.
+  assert.equal(await unshown(A, { ...all, shows: ['A', 'B', 'C'] }), undefined);
+  await A.share(undefined, { harnesses: 'all', accounts: 'all', shows: ['A', 'B', 'C'] });
+  await rounds();
+  assert.equal(await C.where(), 'agents claude claude:home');
+  await A.share('all', on({ A: claude('work'), C: null }, none));
+  await rounds();
+  assert.equal(await C.where(), '');
+  assert.deepEqual(await unshown(A, { ...all, shows }), [{ names: ['C'], more: 0, what: 'gets' }]);
+  await quiet(A, B, C);
+});
+
+test('first share, off the list, end and delete everywhere, pick: the plan names one that the page does not show', async t => {
+  const { A, B, C, away, rounds } = await net(t, 'A', 'B', 'C');
+  const shows = ['A', 'B'], named = (what: string) => [{ names: ['C'], more: 0, what }];
+  assert.deepEqual(await unshown(A, { action: 'share', computers: 'all', shows }), named('gets'));
+  assert.deepEqual(await unshown(A, { action: 'share', computers: 'all', harnesses: ['claude'], accounts: 'all', shows }), named('later'), 'not all of its harnesses');
+  await A.share(['B']);
+  await rounds();
+  assert.deepEqual(await unshown(A, { action: 'share', computers: 'all', shows }), named('gets'));
+  await A.share('all');
+  await rounds();
+  assert.deepEqual(await unshown(A, { action: 'share', computers: ['A', 'B'], shows }), named('stops'));
+  assert.deepEqual(await unshown(A, { action: 'unshare', everywhere: true, shows }), named('stops'));
+  assert.deepEqual(await unshown(A, { action: 'remove', everywhere: true, shows }), named('deleted'));
+  // Only here: nothing happens elsewhere, so there is nobody to name.
+  assert.equal(await unshown(A, { action: 'unshare', shows }), undefined);
+  away.add('B');
+  await A.edit('a');
+  await B.edit('b');
+  away.clear();
+  await rounds();
+  assert.equal((await A.states()).B, 'conflict');
+  assert.deepEqual(await unshown(A, { action: 'share', pick: 'here', shows }), named('version'));
+  for (const more of [{ action: 'share', computers: 'all' }, { action: 'remove', everywhere: true }]) assert.equal(await unshown(A, { ...more, shows: ['A', 'B', 'C'] }), undefined);
+  await quiet();
+  assert.ok(await C.has());
+});
+
+test('a computer that the page shows was given another choice there, and nobody has heard of it: a question, nobody loses it unasked', async t => {
+  const { A, B, C, away, rounds } = await net(t, 'A', 'B', 'C');
+  const shows = ['A', 'B', 'C'];
+  await A.share('all', on({ C: none }, everybody));
+  await rounds();
+  assert.equal(await C.where(), '');
+  away.add('C');
+  await C.share(undefined, { ...on({ C: claude('home') }), shows });
+  const had = await C.where();
+  assert.equal(had, 'claude:home');
+  await A.share(undefined, { ...on({ C: claude() }), shows });
+  await A.share(undefined, { ...on({ C: claude('default') }), shows });
+  await rounds();
+  away.clear();
+  await rounds();
+  assert.equal(await C.where(), had);
+  assert.equal((await C.states()).A, 'conflict');
+  await C.pick('here');
+  await rounds();
+  assert.equal(await C.where(), had);
+  await quiet(A, B, C);
+});
+
+test('what only stayed as it was, passed on by a computer with 0.30.138: nobody loses it, and the sign is not lost', async t => {
+  const { A, B, C, away, gone, plainChoice, rounds } = await net(t, 'A', 'B', 'C');
+  await A.share('all');
+  await rounds();
+  const had = await C.where();
+  gone.add('A C').add('C A');
+  plainChoice.add('B');
+  // Nobody can choose for each computer while B is on the list, so it was chosen before B got the older version.
+  plainChoice.clear(); away.add('B').add('C');
+  await A.share(undefined, { chosen: { later: none, on: [] }, shows: ['A', 'B', 'C'] });
+  plainChoice.add('B'); away.clear();
+  await rounds();
+  await B.edit('two');
+  await rounds();
+  assert.equal(await C.where(), had, 'C cannot know the choice yet, and changes no link');
+  assert.equal(await C.shared(), 'two');
+  gone.clear();
+  await rounds();
+  assert.equal(await C.where(), had);
+  plainChoice.clear();
+  await rounds();
+  for (const one of [A, B, C]) assert.deepEqual((await reachIn(one)).reach.on.map((entry: { for: string[]; kept?: true }) => [entry.for, entry.kept]), [[['A'], true], [['B'], true], [['C'], true]]);
+  await quiet(A, B, C);
+});
+
+test('two bridges on one home that this computer is paired with neither of: a page that knows the home chooses for it as a whole', async t => {
+  const { A, B, C, D, gone, rounds } = await net(t, 'A', 'B', 'C', 'D=C');
+  for (const id of ['C', 'D']) gone.add(`A ${id}`).add(`${id} A`);
+  await A.share('all');
+  await rounds();
+  assert.equal(await C.where(), 'agents claude claude:home');
+  await A.share(undefined, { chosen: { later: none, on: [{ for: ['D'], choice: claude('home') }] }, shows: ['A', 'B', ['C', 'D']] });
+  assert.deepEqual((await reachIn(A)).reach.on.find((entry: { for: string[] }) => entry.for.includes('D')).for, ['C', 'D']);
+  await rounds();
+  assert.deepEqual([await C.where(), await D.where()], ['claude:home', 'claude:home']);
+  for (const one of [C, D]) assert.equal((await one.sync())?.unknown, undefined);
+  await quiet(A, B);
+  for (const one of [C, D]) assert.ok(!Object.values(await one.states()).includes('conflict'));
 });

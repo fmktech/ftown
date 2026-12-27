@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { writeJson } from './shared-skills-record.js';
 import { PACKAGE_BYTES, unpackSkill } from './skill-package.js';
 import type { Picked, SkillSharing, Taken } from './skill-sharing.js';
-import { allowedHere, allowedOf, askedChoices, choiceOfVersion, contentMark, knownReach, marker, markerIn, NotOnList, perComputer, reachesAccount, withReach, type Reach } from './skill-reach.js';
+import { allowedHere, allowedOf, askedChoices, choiceOfVersion, contentMark, knownReach, marker, markerIn, NotOnList, perComputer, reachesAccount, sameAllowed, withReach, type Reach } from './skill-reach.js';
 import { SkillRefused, type SkillTree } from './skill-tree.js';
 import { compareCounters, decide, endedApart, isFor, isHidden, joinSettings, recordIsOld, sameSettings, seenBy, type OwnVersion } from './skill-versions.js';
 import { listingSchema, pieceSchema, placeSchema, problemSchema, SKILLS_SYNC_SINCE, SYNC_PAGE_BYTES, SYNC_PIECE_BYTES, syncRequestSchema, versionSchema,
@@ -640,13 +640,18 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
       const later = await known(), here = whole([bridgeId]);
       // One that is paired only with another computer cannot be asked from here, and one that was never on has not said it yet.
       const unsure = request.chosen && request.pick === undefined ? concern.named.filter(id => !here.includes(id) && isOn(now, [id]) && later.get(id)?.perComputer === undefined) : [];
+      // Everybody: said now, or nobody ever chose anything else.
+      const said = plain ? allowedOf({ harnesses: request.harnesses ?? 'all', accounts: request.accounts ?? 'all' }) : chosen || lost ? undefined : reach ? reach.rest.choice : allowedOf(shared ? own : { harnesses: 'all', accounts: 'all' });
+      const forAll = said !== undefined && sameAllowed(said, allowedOf({ harnesses: 'all', accounts: 'all' }));
       const what = (home: string[], isFar: boolean): typeof SKILL_UNSHOWN[number] | undefined => {
         const had = isOn(before, home);
         if (request.back) return undefined;
         if (request.pick !== undefined) return had || others.some(version => isOn(version.computers, home)) ? 'version' : undefined;
         if (request.action !== 'share') return request.everywhere && had ? request.action === 'remove' ? 'deleted' : 'stops' : undefined;
         if (!isOn(now, home)) return had ? 'stops' : undefined;
-        if (plain) return keeps.some(entry => entry.for.some(id => home.includes(id))) ? 'keeps' : 'gets';
+        if (keeps.some(entry => entry.for.some(id => home.includes(id)))) return 'keeps';
+        if (forAll && (plain || !had)) return 'gets';
+        if (plain) return 'later';
         // One that is only heard of is told of when something is chosen, not with every look.
         if (chosen) return had && !lost ? isFar && !chosen.later ? undefined : 'keeps' : 'later';
         return had ? isFar ? undefined : 'keeps' : 'later';

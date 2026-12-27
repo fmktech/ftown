@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Command, CommandResponse } from "@/types";
 import type { Skill, SkillAllowed, SkillChangeAnswer, SkillInventory, SkillPerComputer } from "../../../bridge/src/skills-protocol";
+import { SKILL_CHANGED } from "../../../bridge/src/skills-protocol";
 import type { SkillsComputer } from "@/hooks/useSkills";
 import { SkillsPage } from "./SkillsPage";
 
@@ -33,7 +34,7 @@ function goesTo(request: Record<string, unknown>, recorded: SkillPerComputer | u
   return { rest: chosen.later ?? chosen.rest ?? from.rest, on: [...kept, ...chosen.on, ...pins] };
 }
 interface Saw { mark: string | null; other?: string; shows: string[][] }
-function open(computers: SkillsComputer[], skills: Record<string, Skill[]>, more: Partial<SkillInventory> = {}, /** What the engine has on record now, when that is not what the page was told. */ now?: () => SkillPerComputer | undefined, { unsure, refusal }: { unsure?: string[]; refusal?: string } = {}) {
+function open(computers: SkillsComputer[], skills: Record<string, Skill[]>, more: Partial<SkillInventory> = {}, /** What the engine has on record now, when that is not what the page was told. */ now?: () => SkillPerComputer | undefined, { unsure, refusal, unshown, compare }: { unsure?: string[]; refusal?: string; unshown?: NonNullable<SkillChangeAnswer["sync"]>["unshown"]; /** Refuses a page that is behind, as the engine does. */ compare?: boolean } = {}) {
   const requests: Array<Record<string, unknown>> = [], saw: Saw[] = [];
   const send = async (command: Command): Promise<CommandResponse> => {
     const { bridgeId, ...request } = command.payload as unknown as Record<string, unknown>;
@@ -43,9 +44,10 @@ function open(computers: SkillsComputer[], skills: Record<string, Skill[]>, more
     // What the page showed goes with every change, and is looked at in one place.
     if (request.saw) { saw.push(request.saw as Saw); delete request.saw; }
     requests.push(request);
+    if (compare && saw.at(-1)?.mark !== (skills[bridgeId as string]?.[0]?.sync?.mark ?? null)) return { requestId: "r", success: false, error: SKILL_CHANGED } as CommandResponse;
     const shown = skills[bridgeId as string]?.[0], plain = shown?.shared && !shown.sync?.unknown ? { rest: shown.shared.allowed ?? { harnesses: shown.shared.harnesses, accounts: shown.shared.accounts === "all" ? {} : { claude: shown.shared.accounts, codex: shown.shared.accounts } }, on: [] } : undefined;
     const answer = goesTo(request, now ? now() : shown?.sync?.perComputer ?? plain, computers.map(({ id }) => id));
-    return ok(plan({ bridgeId: bridgeId as string, done: !!request.expect, ...(!(shown?.sync?.unknown && !request.chosen) && answer && { goesTo: answer }), ...((!!request.pick || unsure) && { sync: { computers: "all" as const, before: "all" as const, everywhere: false, ...(unsure && { unsure }) } }) }));
+    return ok(plan({ bridgeId: bridgeId as string, done: !!request.expect, ...(!(shown?.sync?.unknown && !request.chosen) && answer && { goesTo: answer }), ...((!!request.pick || unsure || unshown) && { sync: { computers: "all" as const, before: "all" as const, everywhere: false, ...(unsure && { unsure }), ...(unshown && { unshown }) } }) }));
   };
   const view = render(<SkillsPage computers={computers} send={send} close={vi.fn()} />);
   return { requests, saw, again: (next: SkillsComputer[]) => view.rerender(<SkillsPage computers={next} send={send} close={vi.fn()} />) };
@@ -306,4 +308,61 @@ it("says of which computer nobody knows whether it can take the choice, and name
   expect(await dialog.findByText(/^Not known whether/)).toHaveProperty("textContent", "Not known whether Office can take this choice. An ftown before 0.30.140 gives the skill to fewer accounts, never to more.");
   fireEvent.click(dialog.getByRole("radio", { name: "Chosen computers" }));
   expect((await dialog.findByText(/is not paired/)).textContent).toBe("Office is not paired with this computer, so it cannot be added from here.");
+});
+
+it("somebody changed it since the window opened: shows how it is now, keeps the user's choice marked, and needs another yes", async () => {
+  const at = (perComputer: SkillPerComputer, mark: string) => [sharedFor(perComputer, { mark })];
+  const skills = { a: at({ rest: nobody, on: [{ for: ["a"], choice: claude("work") }, { for: ["b"], choice: claude("client") }] }, "m1") };
+  const { requests, saw } = open([computer("a", "Laptop"), computer("b", "Studio")], skills, {}, () => skills.a[0].sync!.perComputer, { compare: true });
+  const dialog = await change();
+  fireEvent.click(box(dialog, "Claude on Laptop", "Private"));
+  const yes = await dialog.findByRole("button", { name: "Save" }).catch(() => dialog.getByRole("button", { name: "Share" }));
+  await waitFor(() => expect(yes.getAttribute("aria-disabled")).toBe("false"));
+  expect(dialog.queryByText("Your choice")).toBeNull();
+  // Somebody else takes the default account of Studio in, and this window has not heard of it.
+  skills.a = at({ rest: nobody, on: [{ for: ["a"], choice: claude("work") }, { for: ["b"], choice: claude("client", "default") }] }, "m2");
+  fireEvent.click(yes);
+  await dialog.findByText(/^This has changed since you looked\. What you chose is kept and marked\./);
+  await waitFor(() => expect(saw.at(-1)).toEqual({ mark: "m2", shows: [["a"], ["b"]] }));
+  // Nothing was done: there was one yes, to the old record, and only plans since.
+  expect(requests.filter(request => request.expect)).toHaveLength(1);
+  expect((last(requests) as { expect?: string }).expect).toBeUndefined();
+  expect(dialog.getAllByText("Your choice")).toHaveLength(1);
+  expect(dialog.getByText("Your choice").closest("li, section, div")!.textContent).toContain("Laptop");
+  expect(box(dialog, "Claude on Laptop", "Private").checked).toBe(true);
+  await waitFor(() => expect(box(dialog, "Claude on Studio", "Default").checked).toBe(true));
+  await waitFor(() => expect(dialog.getByRole("button", { name: /^(Save|Share|Move)$/ }).getAttribute("aria-disabled")).toBe("false"));
+  fireEvent.click(dialog.getByRole("button", { name: /^(Save|Share|Move)$/ }));
+  await waitFor(() => expect(requests.filter(request => request.expect)).toHaveLength(2));
+  expect(last(requests)).toMatchObject({ chosen: { on: [{ for: ["a"] }] } });
+});
+
+it("a record that changes again and again ends in an error with a way to try again, not in a loop", async () => {
+  const skills = { a: [sharedFor({ rest: all, on: [] })] };
+  const { requests } = open([computer("a", "Laptop")], new Proxy(skills, { get: (all, id) => (all as Record<string | symbol, Skill[]>)[id]?.map(one => ({ ...one, sync: { ...one.sync!, mark: crypto.randomUUID() } })) }), {}, undefined, { compare: true });
+  const dialog = await change();
+  await dialog.findByRole("button", { name: "Try again" });
+  expect(requests.length).toBeLessThanOrEqual(5);
+});
+
+it("names a computer that this page does not show, and what happens there", async () => {
+  const { requests } = open([computer("a", "Laptop"), computer("b", "Studio")], { a: [skill()] }, {}, undefined, { unshown: [{ names: ["Attic"], more: 0, what: "gets" }, { names: [], more: 1, what: "keeps" }] });
+  const dialog = await dialogFor("Share pdf on Laptop");
+  fireEvent.click(dialog.getByRole("radio", { name: "All computers, also those added later" }));
+  await waitFor(() => expect(last(requests)).toMatchObject({ computers: "all" }));
+  const gets = await dialog.findByText("Not on this page: Attic. It gets it too, in all its harnesses and accounts.");
+  expect(gets.closest("[data-change]")!.getAttribute("data-change")).toBe("gets");
+  expect(dialog.getByText("Not on this page: one more computer that may have it. It keeps what it has.").closest("[data-change]")).toBeNull();
+});
+
+it("everybody in place of a choice for some: says who had what until now, and counts who gets it", async () => {
+  const skills = { a: [sharedFor({ rest: all, on: [{ for: ["b"], choice: claude("client") }] })] };
+  const { requests } = open([computer("a", "Laptop"), computer("b", "Studio")], skills);
+  const dialog = await change();
+  fireEvent.click(dialog.getByRole("radio", { name: /^All harnesses and accounts/ }));
+  await waitFor(() => expect(last(requests)).toMatchObject({ harnesses: "all", accounts: "all" }));
+  const list = await waitFor(() => { const found = dialog.getByRole("heading", { name: "Who gets it" }).nextElementSibling!; expect(found.textContent).toContain("Until now"); return found; });
+  const [laptop, studio] = [...list.children].map(item => item.textContent);
+  expect(laptop).not.toContain("Until now");
+  expect(studio).toContain("Until now: Claude: Client North");
 });

@@ -51,10 +51,11 @@ What a change replaces is kept in ~/.ftown/skill-backups; ftown deletes it only 
   --account <ids>    Only these Claude and Codex accounts (default: all; see ftown accounts list), on every computer.
                      <computer>:<account> chooses for one computer: here:private,studio:client. For one harness alone:
                      studio:codex/default. studio:all is every account, studio:none is nobody there; others:none is for
-                     all computers that are not named, also ones added later. One that is not named keeps what it has
+                     all computers that are not named, also ones added later. One that is not named keeps what it has.
+                     When ftown no longer knows who gets a skill, name every computer: the refusal lists them
   --move             With share: copies of its own in accounts that were not chosen go to the backup
   --dry-run          Show what would change, and change nothing
-  --yes              Do not ask
+  --yes              Do not ask: the plan is shown and carried out as it comes, for all computers it names
   --json             Machine-readable output with every place, account, size, date and content hash`;
 
 export type SkillsAsk = (method: 'GET' | 'POST', path: string, body?: unknown) => Promise<{ status: number; body: unknown }>;
