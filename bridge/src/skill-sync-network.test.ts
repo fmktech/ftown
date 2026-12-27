@@ -22,7 +22,7 @@ export async function networkWith(t: TestContext, accounts: Record<string, strin
   /** Computers whose ftown is from before the marks: nobody gets any from them, and they read none. */ const old = new Set<string>();
   /** Computers before 0.30.141: they know the marks, but no choice for each computer. */ const plainChoice = new Set<string>();
   const plain = <T>(from: string, to: string, value: T): T => [from, to].some(id => old.has(id) || plainChoice.has(id)) ? JSON.parse(JSON.stringify(value, (key, item) => (key === 'marks' && (old.has(from) || old.has(to))) || key === 'reach' || key === 'chosen' || key === 'passed' || key === 'perComputer' ? undefined : item)) : value;
-  const limits: { exchangeMs?: number; transferMs?: number } = {};
+  /** The other side works in this process, so a look costs next to nothing; the 200 ms are for a real line. */ const limits: { exchangeMs?: number; transferMs?: number; busyMs?: number } = { busyMs: 5 };
   const syncs = new Map<string, SkillSync>();
   const away = new Set<string>();
   /** Lets a test change something between two pages of a list. */

@@ -15,7 +15,9 @@ case "$job" in
   gitleaks)
     tmp=$(mktemp -d)
     trap 'rm -rf "$tmp"' EXIT
-    curl --fail --location --retry 3 --connect-timeout 15 --max-time 180 https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz -o "$tmp/gitleaks.tar.gz"
+    curl --fail --location --retry 5 --retry-all-errors --connect-timeout 15 --max-time 180 https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz -o "$tmp/gitleaks.tar.gz"
+    # From gitleaks_8.30.1_checksums.txt of the same release; change it together with the version.
+    echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $tmp/gitleaks.tar.gz" | sha256sum --check --quiet -
     tar -xzf "$tmp/gitleaks.tar.gz" -C "$tmp" gitleaks
     "$tmp/gitleaks" git --redact -v
     ;;
@@ -58,6 +60,7 @@ case "$job" in
     zsh -c 'autoload -Uz compaudit; compaudit' 2>/dev/null | xargs -r sudo chmod -R g-w,o-w || true
     zsh -c 'autoload -Uz compaudit; compaudit' || true
     node --test scripts/ci/bridge-version.test.mjs
+    node --test scripts/ci/pull-image.test.mjs
     node --test e2e/scripts/setup-browser-trust.test.mjs
     (cd e2e && npm ci)
     (cd ui && npm ci && npm test && node --test ../e2e/scripts/ci-fixtures.test.mjs)
@@ -65,7 +68,10 @@ case "$job" in
     # real Centrifugo. Extract the binary from the same digest-pinned image the
     # centrifugo job validates, so they run on every PR.
     centrifugo_dir=$(mktemp -d)
-    centrifugo_container=$(docker create centrifugo/centrifugo:v6.10.2@sha256:34b84f823515927266ce3abfb840fd9e0acabb58805e7e896f5de731217a627d)
+    centrifugo_image=centrifugo/centrifugo:v6.10.2@sha256:34b84f823515927266ce3abfb840fd9e0acabb58805e7e896f5de731217a627d
+    source scripts/ci/pull-image.sh
+    pull_image "$centrifugo_image"
+    centrifugo_container=$(docker create "$centrifugo_image")
     docker cp "$centrifugo_container:/usr/local/bin/centrifugo" "$centrifugo_dir/centrifugo"
     docker rm "$centrifugo_container" >/dev/null
     "$centrifugo_dir/centrifugo" version
