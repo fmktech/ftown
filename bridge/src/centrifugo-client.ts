@@ -17,6 +17,7 @@ import { hostname } from 'node:os';
 
 import type { Command, CommandResponse, Session, BridgePresenceInfo } from './types.js';
 import type { BoardSnapshot } from './coordination/contract-c.js';
+import { fitSessions, SESSION_LIST_BYTES, SESSION_LIST_MOST_BYTES } from './session-fit.js';
 import { toDashboardWireSession } from './session-wire.js';
 import {
   isSignalMessage,
@@ -319,11 +320,11 @@ export class CentrifugoClient {
     // State has already committed. Observe delivery without delaying CRUD or
     // turning a relay failure into a failed mutation. A failed delta instead
     // requests one authoritative read for the account, with capped backoff.
-    void this.publish(channel, {
+    void (async () => this.publish(channel, {
         type: 'session_update',
-        session: toDashboardWireSession(session),
+        session: fitSessions([toDashboardWireSession(session)], SESSION_LIST_BYTES, SESSION_LIST_MOST_BYTES).sessions[0],
         timestamp: new Date().toISOString(),
-      }, true).catch(error => this.requireSessionReconciliation(userId, session.bridgeId, error));
+      }, true))().catch(error => this.requireSessionReconciliation(userId, session.bridgeId, error));
   }
 
   async publishSessionSnapshotRequired(userId: string, bridgeId: string): Promise<void> {

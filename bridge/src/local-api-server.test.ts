@@ -684,6 +684,36 @@ describe('LocalApiServer explicit session attention and PR metadata', () => {
     const whole = await read(''); assert.equal(whole.sessions[0].prompt, 'a long prompt'); assert.equal('mark' in whole, false);
   });
 
+  it('gives the command line and other computers every session, in shorter words when they are too many', async t => {
+    const f = await sessionToolsFixture(t), read = async (query = '') => api(f.port, f.token, 'GET', '/api/sessions' + query);
+    const prompt = 'some words '.repeat(500);
+    await f.store.saveSession({ ...f.sample, prompt });
+    const few = await read(); assert.equal((few.data.sessions as Session[])[0]!.prompt, prompt); assert.equal('shortened' in few.data, false);
+    const ids = [f.sample.id, ...Array.from({ length: 70 }, (_, i) => `many-${i}`)];
+    for (const id of ids) await f.store.saveSession({ ...f.sample, id, prompt });
+    const said = t.mock.method(console, 'error', () => {});
+    for (const query of ['', '?boardAttention=1', '?boardAttention=1&tree=1']) {
+      if (query.includes('tree')) await f.store.saveSession({ ...f.sample, prompt, createdAt: 5 as never }); // does not fit the short form: whole sessions
+      const { status, data } = await read(query); assert.equal(status, 200, query);
+      assert.deepEqual((data.sessions as Session[]).map(row => row.id).sort(), [...ids].sort(), query); assert.equal(data.shortened, true, query);
+      if (query) assert.ok((data.sessions as { boardBlocked?: boolean }[]).every(row => row.boardBlocked === false), query);
+    }
+    // What stands beside the sessions takes room too.
+    const pendingParents = Array.from({ length: 300 }, (_, i) => ({ bridgeId: 'another-computer', id: `parent-${i}` }));
+    (f.server as unknown as { sessionDeps: object }).sessionDeps = { hierarchyWrites: { pendingParents: () => pendingParents } };
+    const beside = await read(); assert.equal(beside.status, 200); assert.deepEqual(beside.data.pendingParents, pendingParents); assert.equal((beside.data.sessions as Session[]).length, 71);
+    said.mock.restore();
+    assert.equal((await f.store.loadSession(ids[5]!))!.prompt, prompt);
+  });
+
+  it('says clearly that a list is too large, and gives none that looks complete', async t => {
+    const f = await sessionToolsFixture(t), said = t.mock.method(console, 'error', () => {});
+    for (let i = 0; i < 3; i++) await f.store.saveSession({ ...f.sample, id: `long-${i}`, workingDir: '/' + 'x'.repeat(120_000) });
+    const { status, data } = await api(f.port, f.token, 'GET', '/api/sessions');
+    assert.equal(status, 413); assert.match(String(data.error), /4 sessions is too large/); assert.equal('sessions' in data, false);
+    assert.equal(said.mock.calls.length, 1);
+  });
+
   it('routes encrypted preview chat requests through the shared controller', async t => {
     const f = await sessionToolsFixture(t); await f.store.saveSession({ ...f.sample, shellType: 'codex' });
     let count = 0;

@@ -20,6 +20,7 @@ import { loadAccounts } from './accounts.js';
 import { claudeConfigDir } from './config-dirs.js';
 import type { NativeSessionHarness, NativeSessionSummary } from './native-session-list.js';
 
+import { fitSessions, SESSION_LIST_BYTES, SESSION_LIST_MOST_BYTES } from './session-fit.js';
 import { prReviewGeneration, toDashboardWireSession } from './session-wire.js';
 import { normalizePullRequestUrl } from './pull-request-url.js';
 import type { PullRequestStatusService } from './pull-request-status.js';
@@ -711,9 +712,11 @@ export function createCommandHandler(deps: CommandRpcDeps): (command: Command, v
           // Only this bridge's own sessions: a data dir can still hold records of another bridge identity (a shared dir, or one left
           // from before an identity reset), and browsers reject a whole list that names any other bridge.
           const sessions = (await sessionController.list()).filter(session => session.bridgeId === bridgeId);
+          const { sessions: rows, shortened } = fitSessions(sessions.map(toDashboardWireSession), SESSION_LIST_BYTES, SESSION_LIST_MOST_BYTES);
+          const fitted = { sessions: rows, ...(shortened && { shortened }) };
           const host = deps.hostClipboard?.();
           const clipboard: BridgeClipboardInfo | undefined = deps.sessionImages && deps.hostClipboard ? { images: true, unitBytes: SESSION_IMAGE_UNIT_BYTES, ...(host !== undefined && { host }) } : undefined;
-          response = { requestId: command.requestId, success: true, data: { bridgeId, sessions: sessions.map(toDashboardWireSession), ...(clipboard && { clipboard }), ...(eventPosition && { eventPosition }) } };
+          response = { requestId: command.requestId, success: true, data: { bridgeId, ...fitted, ...(clipboard && { clipboard }), ...(eventPosition && { eventPosition }) } };
           break;
         }
 
