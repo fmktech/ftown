@@ -250,10 +250,12 @@ export class WorkspaceDashboard {
     if (full) this.full.add(id); else this.full.delete(id);
     if (!this.full.size) { this.stopTabs?.(); this.stopTabs = undefined; return; }
     this.stopTabs ??= onTabClosed(this.device.workspaceId, () => {
-      // Not all waiting tabs in the same moment. One try each; the pauses of the usual ones stay.
+      // Not all waiting tabs in the same moment. The pauses begin anew: the place of a tab that has crashed is free only after some seconds.
       clearTimeout(this.tabTimer);
       this.tabTimer = setTimeout(() => {
-        if (!document.hidden) for (const member of this.missing()) if (this.full.has(member.bridgeId)) this.tryComputer(member);
+        if (document.hidden) return;
+        for (const id of this.full) this.autoRetry.begin(id, false);
+        this.lookForMissing();
       }, Math.random() * TABS_SPREAD_MS);
     });
   }

@@ -127,16 +127,37 @@ it('a look in the own network is not shown as connecting, and a person who press
 });
 
 const turnedAway = () => new Error('Session refused: unknown');
-it('a computer that turned this tab away is tried once when another tab is closed, one that is off is not', async () => {
+it('a computer that turned this tab away is tried again soon when another tab is closed, one that is off is not', async () => {
   tabs.connected = 5;
   dial.mockImplementation(async (_device, member) => { tries.push({ name: member.bridgeId!, at: Date.now(), reach: 'any' }); throw member.bridgeId === 'laptop' ? turnedAway() : new Error('no answer'); });
   await open(['laptop', 'server']); await wait(300);
   expect(dialled('laptop')).toEqual([0, 15, 75, 195]); // other tabs that stay open change nothing
   tries = []; started = Date.now(); tabs.connected = 4; await wait(100);
-  expect(dialled('laptop')).toEqual([1]); expect(dialled('server')).toEqual([]);
+  expect(dialled('laptop')).toEqual([1, 16, 76]); expect(dialled('server')).toEqual([]);
   vi.mocked(Math.random).mockReturnValue(0.9); // several tabs do not ask in the same moment
   tries = []; started = Date.now(); tabs.connected = 3; await wait(1.5); expect(tries).toEqual([]);
   await wait(1); expect(dialled('laptop')).toEqual([2]);
+});
+
+it('a tab that has crashed: its place is free only after some seconds, and the missing computer is there soon after', async () => {
+  tabs.connected = 5; let roomAt = Infinity, inAt: number | undefined;
+  dial.mockImplementation(async (_device, member) => { tries.push({ name: member.bridgeId!, at: Date.now(), reach: 'any' }); if (Date.now() < roomAt) throw turnedAway(); inAt ??= Date.now(); return new Promise(() => {}); });
+  await open(['laptop']); await wait(500);
+  const crash = Date.now(); roomAt = crash + 11_000; tabs.connected = 4; await wait(30);
+  expect(inAt! - crash).toBeLessThan(30_000);
+});
+
+it('a try that is under way when the tab is closed is not repeated, and when it is refused the next one comes soon', async () => {
+  tabs.connected = 5; fails(turnedAway); await open(['laptop']); await wait(430);
+  dial.mockImplementationOnce(async (_device, member) => { tries.push({ name: member.bridgeId!, at: Date.now(), reach: 'any' }); await new Promise(resolve => setTimeout(resolve, 10_000)); throw turnedAway(); });
+  await wait(6); tries = []; started = Date.now(); tabs.connected = 4; await wait(60);
+  expect(dialled('laptop')).toEqual([24]);
+});
+
+it('another tab took the place: the usual tries are not put off by the one for the closed tab', async () => {
+  tabs.connected = 5; fails(turnedAway); await open(['laptop']); await wait(500);
+  tries = []; started = Date.now(); tabs.connected = 4; await wait(200);
+  expect(dialled('laptop')).toEqual([1, 16, 76, 196]);
 });
 
 it('two tabs that each got only one of two computers both ask for the other one, and only for that', async () => {
