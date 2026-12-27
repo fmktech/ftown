@@ -173,9 +173,11 @@ it('answers that arrive in bunches do not make a steady line look faster than it
 });
 
 it('an answer that is faster than all before tells the way, not the speed', () => {
-  let now = 0; const pace = new LinePace(() => now);
-  for (let way = 100; way > 50; way -= 5) { pace.wrote(9000); pace.ask(); now += way; pace.answered(); now += 1000; }
-  assert.equal(pace.speed, undefined);
+  for (const bytes of [9000, 40_000]) {
+    let now = 0; const pace = new LinePace(() => now);
+    for (let way = 100; way > 50; way -= 5) { pace.wrote(bytes); pace.ask(); now += way; pace.answered(); now += 1000; }
+    assert.equal(pace.speed, undefined);
+  }
 });
 
 it('answers that come together after the line stood still do not make a good line slow', () => {

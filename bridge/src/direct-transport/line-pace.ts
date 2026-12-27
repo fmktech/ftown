@@ -17,6 +17,7 @@ const LATE_MS = 500;
 const SLOW_BYTES_PER_SECOND = 100_000;
 /** With less ahead of a question its answer tells more about the way than about the speed. */
 const TELLING_BYTES = 20 * 1024;
+const LITTLE_BYTES = 8 * 1024;
 /** One answer makes a line faster by so much at most: a slow line taken for a fast one is the worse mistake. */
 const FASTER = 1.5;
 /** Answers this close came together. */
@@ -43,8 +44,9 @@ export class LinePace {
   private lastAnswer = -Infinity;
   /** The one before it that did not come together with it. */
   private answerBefore = -Infinity;
-  /** Shortest time an answer took: the way there and back. */
+  /** The way there and back: the shortest time an answer took lately. */
   private way = Infinity;
+  private ways: { at: number; ms: number }[] = [];
   /** The answer that had most ahead of it lately. */
   private largest = { at: -Infinity, ahead: 0, took: 0 };
   /** Bytes per second, once known. */
@@ -81,6 +83,12 @@ export class LinePace {
     const now = this.now(), took = now - first.at;
     if (now - this.lastAnswer > TOGETHER_MS) this.answerBefore = this.lastAnswer;
     this.read = first.sent; this.lastAnswer = now;
+    // The way can become longer. Only questions with little ahead of them can say so: on a slow line all others have waited.
+    if (first.ahead < LITTLE_BYTES) {
+      const ms = Math.max(0, took - first.ahead / (this.known ?? Infinity) * 1000);
+      this.ways = this.ways.filter(one => one.at > now - LATELY_MS && one.ms < ms); this.ways.push({ at: now, ms });
+      this.way = this.ways[0]!.ms;
+    }
     if (took < this.way) this.way = took; // tells the way, not the speed
     else if (first.ahead >= TELLING_BYTES) this.measured(first, took, now);
   }
@@ -93,8 +101,10 @@ export class LinePace {
     const longer = lately && largest.ahead >= 2 * ahead && took <= largest.took * 1.1;
     if (!longer && (!lately || ahead >= largest.ahead)) this.largest = { at: now, ahead, took };
     if (known !== undefined) this.known = Math.max(Math.min(least, FASTER * known), longer ? known : Math.min(most, known));
-    // At first only when both say about the same, or when it is good anyway. Little output says nothing about a good line.
-    else if (most <= 2 * least || least >= SLOW_BYTES_PER_SECOND) this.known = least;
+    else if (least >= SLOW_BYTES_PER_SECOND) this.known = least;
+    // The first guess is in the middle, when both say about the same: little output says nothing about a good line. No more than
+    // before goes on the way for a guess.
+    else if (most <= 2 * least) this.known = Math.min(START_BYTES / AHEAD_S, Math.sqrt(least * most));
   }
 
   /** No more should be put on the way now. */

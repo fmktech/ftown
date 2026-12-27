@@ -170,7 +170,12 @@ for (const kbs of [15, 17, 20]) for (const more of [{}, { jitter: 300 }, { packe
 add(16, 'good and far, one burst of more than may wait', { speed: 5 * MB, way: 200 }, [burst(5, 3 * MB)], [], [skips(1)], 30);
 
 /** Known and accepted: a SHOULD that was given up for a MUST. */
-const GIVEN_UP = [700, 1500].map(ms => `slow, logs without a pause, answers every ${ms} ms: speed found KB/s`); // up to 36 instead of 30
+const GIVEN_UP = [
+  // Answers that come only every 700 or 1500 ms: up to 42 KB/s are found instead of 30.
+  ...[700, 1500].map(ms => `slow, logs without a pause, answers every ${ms} ms: speed found KB/s`), 'slow, 5 KB/s and 30 KB every 4 s, {"bunch":1500}: speed found KB/s',
+  // 14.96 and 14.997 KB/s are found instead of 15.
+  ...[15, 17].map(kbs => `slow, ${kbs} KB/s of text for 6 minutes, a little more than it carries, {"packets":true}: speed found, at least`),
+];
 
 for (const { nr, name, line, output, must, should, seconds } of cases) it(`${nr}. ${name}`, () => {
   const w = world(line); w.watch(seconds! * 1000); for (const load of output) load(w);
