@@ -541,7 +541,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     return !!this.shown.get(id)?.held.view || !!this.writers.get(id)?.unconfirmed || !!this.handoverOf(id)?.held.some(input => input.id === id);
   }
 
-  /** `size`: only when the person opened the terminal. A connection that comes by itself must not take the width from another device. */
+  /** `size`: only from a terminal that subscribes. That is also one the page builds anew after its connection was replaced; the router itself says none. */
   private attach(selection: Selection, transport: TerminalTransportApi, size?: TerminalSize): void {
     const { sessionId, bridgeId, handlers } = selection;
     const current = () => this.selections.get(sessionId) === selection && this.owner(sessionId) === transport;

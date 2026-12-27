@@ -426,7 +426,7 @@ it("a terminal that is opened says its size first", () => {
   open(); expect(other.wire).toEqual(["100x40", "attach"]);
 });
 
-it("a connection that comes by itself says no size: a phone waking in a pocket must not take the width from the computer in use", () => {
+it("the router says no size by itself when a connection is replaced: that is up to the terminal, which the page builds anew", () => {
   const one = recorded(), two = recorded();
   router.add("b", one.api); one.wire.length = 0; open(); router.sendResize("s", 90, 30);
   router.remove("b"); router.add("b", two.api);
