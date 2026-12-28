@@ -25,8 +25,9 @@ export class DropPause {
     this.drops = lastedMs >= STABLE_MS ? 1 : this.drops + 1;
     if (this.drops <= 1) return 0;
     const pause = Math.min(most, 1000 * 2 ** (this.drops - 2));
-    // Many ends on a bad line must not add up to minutes for the one time a connection does not last.
-    if (this.used && pause === most) this.drops--;
+    // A line that breaks at random also breaks early at times. Those ends must not add up to minutes, so a used connection takes the count
+    // back to where its own longest pause begins.
+    if (this.used) this.drops = Math.min(this.drops, Math.ceil(Math.log2(most / 1000)) + 1);
     // One break hits all computers and all tabs in the same moment.
     return pause * (0.9 + Math.random() * 0.2);
   }

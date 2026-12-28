@@ -147,6 +147,13 @@ it.each([[true, 1], [false, 0]])('coming back to the page dials the computer tha
   } finally { s.controller.abort(); }
 });
 
+it.each([[false, 16], [true, 32]])('early ends are forgotten once a connection was in use (busy: %s)', (busy, seconds) => {
+  const pause = new DropPause(() => busy);
+  for (let i = 0; i < 8; i++) pause.after(1_000, false);
+  pause.after(20_000, false);
+  expect(pause.after(1_000, false)).toBeLessThanOrEqual(seconds * 1_100);
+});
+
 it('two pages whose connections break together do not dial together', () => {
   const pause = () => { const one = new DropPause(() => false); one.after(20_000, false); one.after(20_000, false); one.after(20_000, false); return one.after(20_000, false); };
   const all = Array.from({ length: 20 }, pause);
