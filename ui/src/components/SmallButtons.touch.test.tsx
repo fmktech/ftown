@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { Session } from "@/types";
@@ -30,4 +31,10 @@ it("in the Overview a long name is shortened and never runs under the buttons be
   expect(screen.getByRole("button", { name: "Hand off " + name }).className).toBe("ov-action");
   const sheet = [...container.querySelectorAll("style"), ...document.querySelectorAll("style")].map(node => node.textContent).join("");
   expect(sheet).toMatch(/@media \(max-width: ?767px\), ?\(pointer: ?coarse\)\{\.ov-line\{flex-wrap:wrap\}\.ov-action\{min-height:44px;min-width:44px\}/);
+});
+
+it("on the board everything that can be tapped is 44 px high on phones and touch screens, also next to a parent ticket", () => {
+  const sheet = readFileSync("src/components/project-tickets.css", "utf8"), touch = sheet.slice(sheet.indexOf("@media (max-width: 767px), (pointer: coarse) {"));
+  expect(touch).toMatch(/\.ticket-select, \.ticket-start, \.ticket-parent, [^{]*\.ticket-sessions \.btn-ghost \{ min-height: 44px; \}/);
+  for (const rule of [".ticket-board-compose .ticket-primary::after {", ".ticket-card-title {", ".ticket-parent + div .ticket-card-title {", ".ticket-sessions summary {"]) expect(touch, rule).toContain(rule);
 });

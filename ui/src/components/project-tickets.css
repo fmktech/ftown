@@ -284,6 +284,18 @@ textarea.ticket-input { resize: vertical; }
 }
 
 @media (max-width: 767px), (pointer: coarse) {
-  .ticket-select, .ticket-start, .ticket-detail .btn-ghost { min-height: 44px; }
+  .ticket-select, .ticket-start, .ticket-parent, .ticket-detail .btn-ghost, .ticket-sessions .btn-ghost { min-height: 44px; }
   .ticket-start { width: 44px; }
+  .ticket-sessions .btn-ghost { min-width: 44px; }
+  /* The field around it is 44 px high already. */
+  .ticket-board-compose .ticket-primary { position: relative; }
+  .ticket-board-compose .ticket-primary::after { content: ""; position: absolute; inset: -7px 0; }
+  /* The title takes the empty room of the card around it, the card stays as it is. */
+  .project-ticket-card h4 { flex: 1; }
+  .ticket-card-title { position: relative; width: 100%; padding-block: 12.5px; margin-block: -12.5px; }
+  .ticket-parent { margin-block: -12px 0; }
+  .ticket-parent + div .ticket-card-title { padding-block: 2px 23px; margin-block: 0 -23px; }
+  .ticket-sessions { margin-top: 0; }
+  .ticket-sessions:not([open]) { margin-bottom: -8px; }
+  .ticket-sessions summary { padding-block: 13.5px; }
 }
