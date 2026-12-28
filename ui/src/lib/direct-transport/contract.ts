@@ -1,5 +1,5 @@
 import type { InputWriter } from './input-writer';
-import type { TerminalDataHandlers as TerminalDataEvents } from '@ftown/protocol/direct-transport';
+import type { DirectMessage, TerminalDataHandlers as TerminalDataEvents } from '@ftown/protocol/direct-transport';
 
 export * from '@ftown/protocol/direct-transport';
 
@@ -22,7 +22,29 @@ export interface TerminalDataHandlers extends TerminalDataEvents {
    * computer has it now, so that it can be compared with the one the person typed for, and a new size is said only after it.
    */
   inputPending?: () => boolean;
+  /** What pages before this one have typed here and nobody confirmed. */
+  earlier?: EarlierWriters;
 }
+
+/** Asks the computer what it has written of input that earlier pages sent. */
+export interface EarlierWriters {
+  /** What to attach for, always right before the terminal's own attach: the computer's output tells about the writer that attached last. */
+  asks(): Array<{ writer: string; a: number; sent: number }>;
+  written(answer: Extract<DirectMessage, { kind: 'written' }>): void;
+  /** No answer will come any more. */
+  unanswered(): void;
+  /** Set by the connection: asks again, with the terminal's own attach behind it. */
+  again?: () => void;
+}
+
+/**
+ * Typed input whose text the page has given up, in characters. `unsent`: it surely did not arrive. `maybe`: nobody knows. `answered`: some of
+ * `unsent` was sent, and the computer has said since that it did not get it. `at`: when the first of it was typed. `more`: something else was not sent, and nobody counted it.
+ */
+export interface LostInput { unsent: number; maybe: number; answered: boolean; at: number; more?: true }
+
+/** Input typed before the page was loaded. `missing`: it did not arrive. `unsure`: some of it may have. `asking`: that is not known yet. */
+export interface MissedInputView { state: 'asking' | 'missing' | 'unsure'; characters: number; at: number }
 
 export interface TerminalSize { cols: number; rows: number }
 
@@ -49,6 +71,7 @@ export interface HeldInputTerminal {
   /** Calls back once everything handed to the terminal so far is on the screen. */
   drawn(done: () => void): void;
   heldInput(view: HeldInputView | null): void;
+  missedInput?(view: MissedInputView | null): void;
   /** Typed input was dropped while the terminal was not attached, so no other handler hears of it. */
   unsent(notice?: TerminalInputNotice): void;
 }
@@ -114,6 +137,12 @@ export interface TerminalTransportApi {
   noteUnsentInput?(sessionId: string, notice?: TerminalInputNotice): void;
   /** The person closed the line about lost input. */
   dismissInputNotice?(sessionId: string): void;
+  /** What the person has not yet read about lost input, null: nothing. The line after a reload counts the same. */
+  lostInput?(sessionId: string): LostInput | null;
+  /** Calls back when that has changed. */
+  onLostInputChange?(cb: (sessionId: string) => void): () => void;
+  /** The same for the line about input from before the page was loaded. */
+  dismissMissedInput?(sessionId: string): void;
   getMode(sessionId: string): TerminalTransportMode;
   onModeChange(cb: (sessionId: string, mode: TerminalTransportMode) => void): () => void;
   /** Bridge ids with a currently attached Local or P2P transport. */

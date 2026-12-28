@@ -12,6 +12,7 @@ import {
   type DeviceSigning,
 } from "./device-signer";
 import { loadPageWasm, type FtownTls } from "./wasm";
+import { forgetTypedNotes } from './typed-notes';
 
 export const DEVICE_DATABASE = "ftown-workspace-pq";
 export const DEVICE_DATABASE_VERSION = 1;
@@ -297,6 +298,7 @@ export async function deleteDevice(workspaceId: string): Promise<void> {
   });
   forgetLocalWays();
   forgetSeen();
+  forgetTypedNotes(workspaceId);
 }
 
 export type ListedDevice = { workspaceId: string; ok: true; device: StoredDevice } | { workspaceId: string; ok: false; error: string };

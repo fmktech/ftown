@@ -2072,9 +2072,10 @@ describe('HybridTerminalTransport — transport upgrade (transport-upgrade-adden
     const webrtcMode: { value: 'resolve' | 'reject' } = { value: 'reject' };
     const { transport } = makeUpgradeTransport({ webrtcMode, loopbackMode: { value: 'reject' }, advert: { value: null }, soloHub });
     const writer = new InputWriter({ screen: () => null, place: () => 1, notWritten: vi.fn(), lost: vi.fn(), changed: vi.fn() });
-    transport.subscribeTerminal('session', 'bridge-1', { ...handlers(), writer });
+    const earlier = { asks: () => [], written: vi.fn(), unanswered: vi.fn() };
+    transport.subscribeTerminal('session', 'bridge-1', { ...handlers(), writer, earlier });
     await flush(); webrtcMode.value = 'resolve'; await vi.advanceTimersByTimeAsync(1000);
-    expect(FakePeer.instances.at(-1)!.attachCalls[0][1].writer).toBe(writer);
+    expect(FakePeer.instances.at(-1)!.attachCalls[0][1].writer).toBe(writer); expect(FakePeer.instances.at(-1)!.attachCalls[0][1].earlier).toBe(earlier);
   });
 
   it('(T1) lands on centrifugo, both rungs failing: backoff re-runs the ladder and walks/repeats the array', async () => {

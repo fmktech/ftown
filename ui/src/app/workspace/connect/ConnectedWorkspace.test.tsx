@@ -9,6 +9,8 @@ import { openDeviceSession, type OpenedSession } from '@/lib/pq/workspace-connec
 vi.mock('@/components/Dashboard', () => ({ Dashboard: ({ notice }: { notice: ReactNode }) => <>{notice}<textarea aria-label="Message" /></> }));
 vi.mock('@/lib/pq/workspace-connection', async actual => ({ ...await actual<typeof import('@/lib/pq/workspace-connection')>(), openDeviceSession: vi.fn(() => new Promise(() => {})) }));
 vi.mock('./InviteDevice', () => ({ InviteDevice: () => null }));
+const tabs = vi.hoisted(() => ({ connected: 0 }));
+vi.mock('@/lib/pq/open-tabs', async actual => ({ ...await actual<typeof import('@/lib/pq/open-tabs')>(), connectedTabs: async () => tabs.connected }));
 const web = vi.hoisted(() => ({ silent: false, tell: new Set<() => void>() }));
 vi.mock('@/lib/pq/web-reach', () => ({ askWeb: vi.fn(async () => {}), webSilent: () => web.silent, onWebReach: (fn: () => void) => { web.tell.add(fn); return () => { web.tell.delete(fn); }; } }));
 afterEach(() => { cleanup(); vi.useRealTimers(); web.silent = false; });
@@ -79,4 +81,19 @@ it('says that there is no internet, and whether computers on this network can be
   expect(screen.getByRole('status').textContent).toBe('No internet, and no computer on this network answers. ftown keeps trying.');
   show([{ online: false, localTry: { at: 1, step: 'no-address' } }, { online: false }]); // nobody was asked
   expect(screen.getByRole('status').textContent).toBe('No internet. ftown does not know yet how to reach your computers over this network. It keeps trying.');
+});
+
+const TOO_MANY = 'ftown is open in too many tabs of this browser. Close one, then try again.', OTHERWISE = 'Could not connect to this computer. Try again.';
+it.each([
+  // From the dashboard this tab is a connected one itself, from the start page it is not.
+  ['the dashboard', 'Session refused: unknown', 3, TOO_MANY], ['the dashboard', 'Session refused: unknown', 2, OTHERWISE],
+  ['the start page', 'Session refused: unknown', 2, TOO_MANY], ['the start page', 'Session refused: unknown', 1, OTHERWISE],
+  ['the dashboard', 'Carrier closed', 9, OTHERWISE],
+])('the dialog of a computer, from %s: "%s" with %i connected tabs', async (from, message, connected, text) => {
+  tabs.connected = connected;
+  vi.mocked(openDeviceSession).mockRejectedValueOnce(new Error(message));
+  const workspace = from === 'the dashboard' ? { reserveConnection: () => true } as unknown as WorkspaceDashboard : undefined;
+  render(<BridgeConnectionDialog device={{ workspaceId: 'w' } as never} member={{ id: 'air', label: 'air' } as never} workspace={workspace} onConnected={vi.fn()} onCancel={vi.fn()} />);
+  expect((await screen.findByRole('alert', { hidden: true })).textContent).toBe(text);
+  expect(screen.getByRole('button', { name: 'Retry', hidden: true })).toBeTruthy();
 });

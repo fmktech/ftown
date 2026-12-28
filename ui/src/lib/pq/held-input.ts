@@ -78,6 +78,8 @@ export class HeldInput {
   private sending?: number;
   /** By the clock: when holding ends, or when waiting input is forgotten. */
   private until = 0;
+  /** When the first of it was typed. */
+  private since = Infinity;
   private timer?: ReturnType<typeof setTimeout>;
 
   constructor(private readonly deps: {
@@ -86,7 +88,7 @@ export class HeldInput {
     send(data: string): void;
     changed(view: HeldInputView | null): void;
     /** Waiting input, so many characters, was forgotten because of its age. */
-    forgotten(characters: number): void;
+    forgotten(characters: number, at: number): void;
   }) {}
 
   /** The oldest block, which Send and Discard act on, and how much was typed after it. */
@@ -98,6 +100,9 @@ export class HeldInput {
 
   /** Nothing to tell the person yet. */
   get quiet(): boolean { return this.phase === 'holding' && this.trusting; }
+
+  /** All that is held, in numbers only. */
+  get counts(): { characters: number; at: number } { return { characters: this.blocks.reduce((sum, block) => sum + block.characters, 0), at: this.since }; }
 
   /** What the person asked to see or copy. */
   text(): string { this.look(); return this.blocks[0]?.parts.join('') ?? ''; }
@@ -144,6 +149,7 @@ export class HeldInput {
     const at = this.index(span.from), next = this.blocks[at], joins = !cut && next?.place === span.to;
     const block = (joins ? next : this.create(span.from)).after(parts, span.from);
     this.blocks.splice(at, joins ? 1 : 0, block);
+    this.since = Math.min(this.since, since);
     if (!next) { this.apart = cut; this.passed = false; }
     if (this.phase === 'waiting') { this.limit(Date.now() + FORGET_MS); this.report(); return true; }
     const trusting = this.quiet;
@@ -160,6 +166,7 @@ export class HeldInput {
     if (this.closed || this.full) return false;
     if (this.phase === 'idle' && this.deps.screen() === null) return false;
     if (!this.fits(data.length)) return false;
+    this.since = Math.min(this.since, Date.now());
     if (this.phase === 'waiting' && this.sending !== undefined) {
       // The rest of a block whose sending stopped half way: not behind what was typed after it.
       const at = this.index(this.sending);
@@ -187,6 +194,7 @@ export class HeldInput {
     this.look();
     if (this.closed || this.full || this.phase === 'holding' || (this.phase === 'idle' && screen === null)) return false;
     if (!this.fits(parts.reduce((sum, part) => sum + part.length, 0))) return false;
+    this.since = Math.min(this.since, since);
     if (this.phase === 'waiting') {
       const at = this.index(place);
       if (at < this.blocks.length) { this.blocks.splice(at, 0, this.create(place).after(parts, place)); this.limit(Date.now() + FORGET_MS); this.report(); return true; }
@@ -239,7 +247,7 @@ export class HeldInput {
   /** The terminal, its session, the unlock or the computer's enrollment ended. */
   clear(): void {
     clearTimeout(this.timer);
-    this.blocks = []; this.seen = null; this.full = false; this.trusting = this.moved = false;
+    this.blocks = []; this.since = Infinity; this.seen = null; this.full = false; this.trusting = this.moved = false;
     if (this.phase === 'idle') return;
     this.phase = 'idle';
     this.report();
@@ -272,10 +280,10 @@ export class HeldInput {
   private look(): void {
     if (this.phase === 'holding' && Date.now() >= this.until) this.wait(this.until);
     if (this.phase !== 'waiting' || Date.now() < this.until) return;
-    const characters = this.blocks.reduce((sum, block) => sum + block.characters, 0);
+    const { characters, at } = this.counts;
     this.clear();
     this.refuse();
-    this.deps.forgotten(characters);
+    this.deps.forgotten(characters, at);
   }
 
   private wait(since = Date.now()): void {
