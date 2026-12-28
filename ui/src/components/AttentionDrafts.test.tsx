@@ -100,3 +100,42 @@ it("starts empty when the item asks something else", () => {
   view.rerender(<Places pane={question("a", "And now?")} />);
   expect((place("Pane").getByLabelText("Fast") as HTMLInputElement).checked).toBe(false);
 });
+
+it("keeps what was typed on while the reply was on its way", async () => {
+  let sent = () => {};
+  actions.onReply.mockImplementationOnce(() => new Promise<void>(resolve => { sent = resolve; }));
+  const view = render(<Places pane={message("a")} />);
+  type(reply("Pane"), "Go on");
+  fireEvent.click(place("Pane").getByRole("button", { name: "Send reply" }));
+  view.rerender(<Places card={message("a")} />);
+  expect(reply("Card").disabled).toBe(false);
+  type(reply("Card"), "Go on, but first the tests");
+  await act(async () => { sent(); });
+  expect((place("Card").queryByRole("textbox") as HTMLTextAreaElement | null)?.value).toBe("Go on, but first the tests");
+});
+
+it("the reply field of a card stays when all its text is deleted", () => {
+  const view = render(<Places pane={message("a")} />);
+  type(reply("Pane"), "Wrong"); view.rerender(<Places card={message("a")} />);
+  reply("Card").focus(); type(reply("Card"), "");
+  expect(place("Card").queryByRole("textbox")).toBeTruthy();
+});
+
+it("the answer field of a card stays when all its text is deleted", () => {
+  const view = render(<Places pane={question("a")} />);
+  type(place("Pane").getByLabelText("Other answer or note (optional)"), "Wrong"); view.rerender(<Places card={question("a")} />);
+  const field = place("Card").getByRole("textbox"); field.focus(); type(field, "");
+  expect(place("Card").queryByRole("textbox")).toBeTruthy();
+});
+
+it("keeps an answer changed while the first one was on its way", async () => {
+  let sent = () => {};
+  actions.onAnswer.mockImplementationOnce(() => new Promise(resolve => { sent = () => resolve({ ok: true as const, message: "Answer delivered." }); }));
+  const view = render(<Places pane={question("a")} />);
+  type(place("Pane").getByLabelText("Other answer or note (optional)"), "One");
+  fireEvent.click(place("Pane").getByRole("button", { name: "Send answer" }));
+  view.rerender(<Places card={question("a")} />);
+  type(place("Card").getByRole("textbox"), "One and two");
+  await act(async () => { sent(); });
+  expect((place("Card").queryByRole("textbox") as HTMLTextAreaElement | null)?.value).toBe("One and two");
+});

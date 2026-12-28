@@ -75,7 +75,7 @@ export function AttentionAnswerForm({ prompt, sessionName, disabledReason, onSub
     setError("");
     try {
       const result = await onSubmit(checked.value);
-      if (result.ok) { setSent(filled); setDone(result.message); changeDraft(() => null); }
+      if (result.ok) { setSent(filled); setDone(result.message); changeDraft(now => now === filled ? null : now); }
       else setError(result.message);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Could not send the answer. Try again.");
@@ -141,6 +141,7 @@ export function AttentionAnswerForm({ prompt, sessionName, disabledReason, onSub
                 <textarea
                   id={`${groupId}-text`}
                   autoFocus={compact && textOpen.has(index)}
+                  onFocus={() => setTextOpen(previous => previous.has(index) ? previous : new Set(previous).add(index))}
                   className="min-h-20 w-full min-w-0 rounded-md border border-[var(--border-muted)] bg-[var(--bg-surface)] p-2 text-sm text-[var(--text-primary)]"
                   value={entryAt(index).text ?? ""}
                   disabled={locked}

@@ -146,7 +146,7 @@ export function InboxItemBody({ entry, onOpenSession, onDismiss, onReply, onAnsw
   async function send() {
     if (sendingRef.current || entry.replyDisabledReason || !draft.trim() || draft.length > 65536) return;
     sendingRef.current = true; setSending(true); setError(""); setMessage("");
-    try { await onReply(entry, draft); setDraft(""); setMessage("Reply queued."); }
+    try { await onReply(entry, draft); changeDraft(now => now.reply === draft ? { ...now, reply: "" } : now); setMessage("Reply queued."); }
     catch (failure) { setError(failure instanceof Error ? failure.message : "Could not send reply. It may have been queued; check before sending again."); }
     finally { sendingRef.current = false; setSending(false); }
   }
@@ -222,7 +222,7 @@ export function InboxItemBody({ entry, onOpenSession, onDismiss, onReply, onAnsw
     {prompt ? layout === "pane" && answerForm : trackedWithoutQuestion ? <>
     <p className="text-xs text-[var(--text-muted)]">This message has no question to answer. Open the session or dismiss it.</p>
     </> : <>
-    {showReplyBox && <label className="flex min-w-0 flex-col gap-1 text-xs text-[var(--text-muted)]">Reply to {name}<textarea autoFocus={replying} className="min-h-20 w-full min-w-0 rounded-md border border-[var(--border-muted)] bg-[var(--bg-surface)] p-2 text-sm text-[var(--text-primary)]" maxLength={65536} value={draft} onChange={event => { setDraft(event.target.value); setMessage(""); setError(""); }} disabled={sending || (!!entry.replyDisabledReason && !entry.closed)} readOnly={!!entry.closed && !!entry.replyDisabledReason} /></label>}
+    {showReplyBox && <label className="flex min-w-0 flex-col gap-1 text-xs text-[var(--text-muted)]">Reply to {name}<textarea autoFocus={replying} onFocus={() => setReplying(true)} className="min-h-20 w-full min-w-0 rounded-md border border-[var(--border-muted)] bg-[var(--bg-surface)] p-2 text-sm text-[var(--text-primary)]" maxLength={65536} value={draft} onChange={event => { setDraft(event.target.value); setMessage(""); setError(""); }} disabled={sending || (!!entry.replyDisabledReason && !entry.closed)} readOnly={!!entry.closed && !!entry.replyDisabledReason} /></label>}
     {entry.replyDisabledReason && !entry.closed && <p className="text-xs text-[var(--text-muted)]">{entry.replyDisabledReason}</p>}
     {showReplyBox && <button type="button" className="btn-accent min-h-11" disabled={sending || !!entry.replyDisabledReason || !draft.trim()} onClick={() => void send()}>{sending ? "Sending…" : "Send reply"}</button>}
     </>}
