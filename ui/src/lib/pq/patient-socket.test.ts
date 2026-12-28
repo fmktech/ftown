@@ -1,0 +1,112 @@
+// @vitest-environment jsdom
+import { randomBytes } from 'node:crypto';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { RelayClient as Client } from '../../../../bridge/src/workspace/pq/relay-client';
+
+const url = 'wss://relay.example/connection/websocket';
+/** Sockets on a line with `way` ms there and back: open after three trips, each answer after one. */
+class Socket {
+  static readonly OPEN = 1;
+  static all: Socket[] = []; static way = 100; static dead = false;
+  readyState = 0; binaryType = ''; sent: string[] = []; at = Date.now(); openedAt?: number;
+  onopen: ((event: unknown) => void) | null = null; onclose: ((event: unknown) => void) | null = null;
+  onerror: ((event: unknown) => void) | null = null; onmessage: ((event: unknown) => void) | null = null;
+  constructor(readonly address: string) {
+    Socket.all.push(this);
+    if (!Socket.dead) setTimeout(() => { if (this.readyState) return; this.readyState = 1; this.openedAt = Date.now(); this.onopen?.({}); }, 3 * Socket.way);
+  }
+  lost() { this.readyState = 3; this.onclose?.({ code: 1006, reason: '' }); }
+  close() { this.readyState = 3; }
+  send(data: string) {
+    for (const line of data.split('\n').filter(Boolean)) {
+      const command = JSON.parse(line); this.sent.push(...Object.keys(command).filter(key => key !== 'id'));
+      const reply = command.connect ? { connect: { client: 'c', version: 'v' } } : command.subscribe ? { subscribe: {} } : null;
+      if (reply) setTimeout(() => { if (this.readyState === 1) this.onmessage?.({ data: JSON.stringify({ id: command.id, ...reply }) }); }, Socket.way);
+    }
+  }
+}
+const id = () => randomBytes(32).toString('base64url');
+let RelayClient: typeof Client, relayPairChannel: (typeof import('../../../../bridge/src/workspace/pq/relay-client'))['relayPairChannel'];
+let made: Client[] = [], start = 0;
+const alive = () => Socket.all.filter(socket => socket.readyState < 2);
+beforeEach(async () => {
+  vi.useFakeTimers(); Object.assign(Socket, { all: [], way: 100, dead: false }); made = []; start = Date.now(); vi.stubGlobal('WebSocket', Socket);
+  vi.resetModules(); ({ RelayClient, relayPairChannel } = await import('../../../../bridge/src/workspace/pq/relay-client')); await import('./early-socket');
+});
+afterEach(() => { for (const relay of made) relay.close(); vi.unstubAllGlobals(); vi.useRealTimers(); });
+
+function dial(peers = [id()]) {
+  const namespace = id(), own = id(), states: string[] = [];
+  const relay = new RelayClient({ brokerOrigin: 'https://broker.example', peers, identity: { namespace, peer: own, secret: id() }, onState: state => states.push(state),
+    fetch: async () => Response.json({ url, token: 'a.b.c', expiresAt: Date.now() + 3_600_000, channels: peers.map(peer => ({ peer, channel: relayPairChannel(namespace, own, peer), token: 'a.b.c' })) }) });
+  made.push(relay);
+  const result: { how?: string; at?: number } = {};
+  void relay.connect().then(async ([first]) => { await relay.connected(); await first.ready(10_000); }).then(() => 'ready', () => 'failed').then(how => { result.how = how; result.at = Date.now() - start; });
+  return { relay, states, result };
+}
+const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+
+it.each([1_000, 1_500, 2_000, 3_000, 4_900])('connects over a line with %i ms there and back, on the first socket', async way => {
+  Socket.way = way; const d = dial(); await pass(60_000);
+  expect(d.result.how).toBe('ready');
+  const used = Socket.all.filter(socket => socket.sent.length); expect(used).toEqual([Socket.all[0]]);
+  expect(used[0].sent.filter(sent => sent === 'connect')).toHaveLength(1);
+  // Opened, taken over within the pause between two tries of the library (at most a few seconds), and one answer.
+  expect(d.result.at!).toBeLessThan(3 * way + way + 4_500);
+  expect(alive()).toEqual([Socket.all[0]]); // the others are closed
+});
+
+it('a good line has exactly one socket', async () => {
+  const d = dial(); await pass(60_000); expect(d.result).toEqual({ how: 'ready', at: 400 }); expect(Socket.all).toHaveLength(1);
+});
+
+it('a dead relay: never more than two sockets at a time, nothing is sent, and all end', async () => {
+  Socket.dead = true; const d = dial(); let most = 0;
+  for (let i = 0; i < 60; i++) { await pass(1_000); most = Math.max(most, alive().length); }
+  expect(most).toBe(2); expect(d.result.how).toBe('failed'); expect(Socket.all.flatMap(socket => socket.sent)).toEqual([]);
+  d.relay.close(); await pass(31_000); expect(alive()).toEqual([]);
+});
+
+it('the line becomes good while the old socket still waits: a fresh one is there within one try of the library', async () => {
+  Socket.dead = true; const d = dial(); await pass(12_000); expect(d.result.how).toBeUndefined();
+  Socket.dead = false; await pass(10_000);
+  expect(d.result.how).toBe('ready'); expect(alive()).toHaveLength(1);
+});
+
+it('refused: told at once, and dialled again as before', async () => {
+  Socket.dead = true; const d = dial(); await pass(10); Socket.all[0].lost(); await pass(10); expect(d.states).toContain('connecting');
+  Socket.dead = false; await pass(3_000); expect(d.result.how).toBe('ready'); expect(Socket.all).toHaveLength(2);
+});
+
+it('a try that has ended leaves its socket to the next one', async () => {
+  Socket.way = 3_000; const first = dial(); await pass(6_000); first.relay.close(); const next = dial(); await pass(10_000);
+  expect(next.result.how).toBe('ready'); expect(Socket.all[0].sent).toEqual(['connect', 'subscribe']);
+});
+
+it('two computers at the same time get a socket each', async () => {
+  Socket.way = 2_500; const a = dial(), b = dial(); await pass(40_000);
+  expect([a.result.how, b.result.how]).toEqual(['ready', 'ready']); expect(alive()).toHaveLength(2);
+  expect(Socket.all.filter(socket => socket.sent.includes('connect'))).toHaveLength(2);
+});
+
+it('a socket that opens for nobody ends after 20 s, before the relay ends it', async () => {
+  Socket.way = 3_000; const d = dial(); await pass(6_000); d.relay.close(); await pass(3_500); expect(alive()).toHaveLength(1); await pass(20_000); expect(alive()).toEqual([]);
+  expect(Socket.all.flatMap(socket => socket.sent)).toEqual([]);
+});
+
+it.each(['pagehide', 'hidden'])('%s: no socket stays for a later try', async how => {
+  Socket.dead = true; const d = dial(); await pass(6_000); d.relay.close(); expect(alive().length).toBeGreaterThan(0);
+  if (how === 'hidden') { vi.spyOn(document, 'hidden', 'get').mockReturnValue(true); document.dispatchEvent(new Event('visibilitychange')); } else window.dispatchEvent(new Event('pagehide'));
+  expect(alive()).toEqual([]); vi.restoreAllMocks();
+});
+
+it('offline: what is still opening ends, and online dials anew', async () => {
+  Socket.dead = true; const d = dial(); await pass(3_000); const before = alive(); expect(before).toHaveLength(1);
+  window.dispatchEvent(new Event('offline')); expect(before[0].readyState).toBe(3);
+  Socket.dead = false; window.dispatchEvent(new Event('online')); await pass(1_000); expect(d.result.how).toBe('ready');
+});
+
+it('a relay that stops answering on an open socket is noticed as before', async () => {
+  const d = dial(); await pass(2_000); expect(d.states.at(-1)).toBe('connected');
+  Socket.all[0].lost(); await pass(10); expect(d.states.at(-1)).toBe('connecting'); await pass(3_000); expect(d.states.at(-1)).toBe('connected'); expect(Socket.all).toHaveLength(2);
+});

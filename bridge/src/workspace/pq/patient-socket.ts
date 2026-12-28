@@ -1,0 +1,174 @@
+/**
+ * The relay library gives a new socket 5 s, and TCP, TLS and the WebSocket need three trips to the relay before it is open: on a line with
+ * about 2 s there and back none ever opens. Its limit also bounds every answer of the relay, so it stays as it is. Instead a socket that is
+ * still opening outlives the try that began it, and the next try takes it over.
+ * No Node-only imports: browsers use this too.
+ */
+export const SOCKET_OPENS_WITHIN_MS = 30_000;
+/** Open, but nobody took it. The relay itself closes a silent one after 30 s. */
+export const UNUSED_SOCKET_MS = 20_000;
+/** A try that ran out of time asks again: beside the old socket a fresh one is dialled, in case the line has become good or lost the old one. */
+const FRESH_AFTER_MS = 4_000;
+
+type Handler = ((event: any) => void) | null;
+export interface RelaySocket {
+  readyState: number; binaryType: string; onopen: Handler; onclose: Handler; onerror: Handler; onmessage: Handler;
+  send(data: string | Uint8Array): void; close(code?: number, reason?: string): void;
+}
+export type RelaySocketClass = new (url: string, protocols?: string | string[]) => RelaySocket;
+const CONNECTING = 0, OPEN = 1, CLOSING = 2, CLOSED = 3;
+
+interface Line { socket: RelaySocket; at: number; open: boolean; timer?: ReturnType<typeof setTimeout> }
+
+/** All sockets to one address that belong to nobody yet. None of them has sent anything. */
+class Waiting {
+  private lines: Line[] = [];
+  private wants: PatientSocket[] = [];
+  constructor(private readonly dialer: RelaySocketClass, private readonly url: string) {}
+
+  want(caller: PatientSocket): void {
+    this.wants.push(caller);
+    // Closed or closing, only its event has not come yet.
+    for (const line of this.lines) if (line.socket.readyState > OPEN) this.drop(line);
+    const open = this.lines.find(line => line.open);
+    // The library sets its handlers right after the constructor.
+    if (open) {
+      queueMicrotask(() => {
+        if (this.lines.includes(open) && open.socket.readyState === OPEN) this.opened(open);
+        else if (this.lines.filter(line => line !== open).length < this.wants.length) { if (this.lines.includes(open)) this.drop(open); this.dial(); } // another one was quicker, or it has just closed
+      });
+      return;
+    }
+    const newest = this.lines.at(-1);
+    if (this.lines.length < this.wants.length) this.dial();
+    else if (newest && Date.now() - newest.at >= FRESH_AFTER_MS) {
+      // The oldest has come furthest and stays. Never more than one beyond those that are needed.
+      if (this.lines.length > this.wants.length) this.drop(newest);
+      this.dial();
+    }
+  }
+
+  unwant(caller: PatientSocket): void { this.wants = this.wants.filter(other => other !== caller); }
+
+  /** Before anybody asks for it. */
+  prepare(): void { if (!this.lines.length) this.dial(); }
+
+  /** What nobody waits for. */
+  dropUnused(): void { for (const line of this.lines.slice(this.wants.length)) this.drop(line); }
+  dropAll(): void { for (const line of [...this.lines]) this.drop(line); }
+  get idle(): boolean { return !this.lines.length && !this.wants.length; }
+
+  private dial(): void {
+    const line: Line = { socket: new this.dialer(this.url), at: Date.now(), open: false };
+    this.lines.push(line);
+    const { socket } = line;
+    socket.onopen = () => this.opened(line);
+    socket.onerror = () => {}; // `close` follows
+    socket.onclose = event => this.failed(line, event);
+    line.timer = later(() => this.drop(line), SOCKET_OPENS_WITHIN_MS);
+  }
+
+  private opened(line: Line): void {
+    line.open = true;
+    const caller = this.wants.shift();
+    if (!caller) {
+      clearTimeout(line.timer);
+      line.timer = later(() => this.drop(line), UNUSED_SOCKET_MS);
+      this.trim(line);
+      return;
+    }
+    this.remove(line);
+    this.trim(undefined);
+    caller.take(line.socket);
+  }
+
+  /** The line is good enough for this one: what else is still opening for nobody ends. */
+  private trim(kept: Line | undefined): void {
+    const spare = this.lines.filter(line => line !== kept);
+    for (const line of spare.slice(this.wants.length)) this.drop(line);
+  }
+
+  private failed(line: Line, event: unknown): void {
+    if (!this.lines.includes(line)) return;
+    this.remove(line);
+    if (this.lines.length < this.wants.length) this.wants.shift()!.lost(event);
+  }
+
+  private remove(line: Line): void { clearTimeout(line.timer); this.lines = this.lines.filter(other => other !== line); }
+
+  private drop(line: Line): void {
+    this.remove(line);
+    const { socket } = line;
+    socket.onopen = socket.onclose = socket.onmessage = null;
+    socket.onerror = () => {}; // closing one that is still opening counts as an error
+    try { socket.close(); } catch { /* It is gone. */ }
+  }
+}
+
+function later(run: () => void, ms: number): ReturnType<typeof setTimeout> {
+  const timer = setTimeout(run, ms);
+  (timer as { unref?: () => void }).unref?.();
+  return timer;
+}
+
+const all = new Map<RelaySocketClass, Map<string, Waiting>>();
+function waiting(dialer: RelaySocketClass, url: string): Waiting {
+  let byUrl = all.get(dialer);
+  if (!byUrl) all.set(dialer, byUrl = new Map());
+  for (const [other, group] of byUrl) if (other !== url && group.idle) byUrl.delete(other);
+  let group = byUrl.get(url);
+  if (!group) byUrl.set(url, group = new Waiting(dialer, url));
+  return group;
+}
+
+/** What the relay library holds. Until a real socket is open it only waits for one. */
+class PatientSocket implements RelaySocket {
+  readyState = CONNECTING;
+  onopen: Handler = null; onclose: Handler = null; onerror: Handler = null; onmessage: Handler = null;
+  private type?: string;
+  private socket?: RelaySocket;
+  constructor(private readonly group: Waiting) { group.want(this); }
+
+  get binaryType(): string { return this.socket?.binaryType ?? this.type ?? 'blob'; }
+  set binaryType(type: string) { this.type = type; if (this.socket) this.socket.binaryType = type; }
+
+  take(socket: RelaySocket): void {
+    this.socket = socket;
+    if (this.type) socket.binaryType = this.type;
+    socket.onopen = null;
+    socket.onmessage = event => this.onmessage?.(event);
+    socket.onerror = event => this.onerror?.(event);
+    socket.onclose = event => { this.readyState = CLOSED; this.onclose?.(event); };
+    this.readyState = OPEN;
+    this.onopen?.({ type: 'open' });
+  }
+  lost(event: unknown): void { this.readyState = CLOSED; this.onclose?.(event); }
+  send(data: string | Uint8Array): void {
+    if (!this.socket) throw new Error('The connection to the relay is not open yet');
+    this.socket.send(data);
+  }
+  close(code?: number, reason?: string): void {
+    if (this.readyState >= CLOSING) return;
+    this.readyState = CLOSING;
+    if (this.socket) { this.socket.close(code, reason); return; }
+    this.readyState = CLOSED;
+    this.group.unwant(this);
+  }
+}
+
+/** The WebSocket class for the relay library, over the one that really dials. */
+export function patientSockets(dialer: RelaySocketClass): RelaySocketClass {
+  return function (url: string, protocols?: string | string[]) {
+    // Only the plain socket of the relay client can be shared between tries.
+    return protocols === undefined ? new PatientSocket(waiting(dialer, url)) : new dialer(url, protocols);
+  } as unknown as RelaySocketClass;
+}
+
+/** Dials before anybody needs it. */
+export function prepareSocket(dialer: RelaySocketClass, url: string): void { waiting(dialer, url).prepare(); }
+
+/** The network is gone: what is still opening on it leads nowhere. */
+export function dropWaitingSockets(dialer: RelaySocketClass): void { for (const group of all.get(dialer)?.values() ?? []) group.dropAll(); }
+export function dropUnusedSockets(dialer: RelaySocketClass, url?: string): void {
+  for (const [other, group] of all.get(dialer) ?? []) if (url === undefined || other === url) group.dropUnused();
+}

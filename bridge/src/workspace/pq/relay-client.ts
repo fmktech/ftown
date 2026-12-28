@@ -2,6 +2,7 @@
 // imports node:crypto, so the relay naming and response checks it defines are mirrored here and kept equal by tests.
 import { Centrifuge, errorCodes, State, SubscriptionState, UnauthorizedError, type Subscription } from 'centrifuge';
 import { brokerFetch } from './broker-gate.js';
+import { dropWaitingSockets, patientSockets, SOCKET_OPENS_WITHIN_MS, type RelaySocketClass } from './patient-socket.js';
 import { decodeBase64Url, RelayConfirmationLate } from './relay-stream.js';
 
 export const RELAY_PATH = '/api/workspace/rendezvous';
@@ -110,6 +111,9 @@ export class RelayClient {
   /** The newest connection token a channel renewal returned, and the one the socket uses now. */
   private connection?: { token: string; expiresAt: number };
   private connectionToken?: string;
+  private readonly dialer?: RelaySocketClass;
+  private readonly network?: EventTarget;
+  private readonly offline = () => { if (this.dialer) dropWaitingSockets(this.dialer); };
 
   constructor(private readonly options: RelayClientOptions) {
     const origin = new URL(options.brokerOrigin);
@@ -119,6 +123,9 @@ export class RelayClient {
         !peers.every(peer => address(peer) && peer !== options.identity.peer)) throw new Error('Relay peers must be distinct other addresses');
     if (!address(options.identity.namespace) || !address(options.identity.peer)) throw new Error('Relay identities must be rendezvous addresses');
     this.endpoint = new URL(RELAY_PATH, origin).href;
+    this.dialer = (options.websocket ?? (globalThis as { WebSocket?: unknown }).WebSocket) as RelaySocketClass | undefined;
+    this.network = options.networkEvents ?? (typeof window === 'undefined' ? undefined : window);
+    this.network?.addEventListener('offline', this.offline);
   }
 
   private adopt(token: string): string { this.connectionToken = token; return token; }
@@ -130,6 +137,7 @@ export class RelayClient {
   private stop(state: RelayState, detail?: { code?: number; reason?: string }): void {
     if (this.stopped) return;
     this.stopped = true;
+    this.network?.removeEventListener('offline', this.offline);
     this.abort.abort();
     this.centrifuge?.disconnect();
     this.state(state, detail);
@@ -200,7 +208,7 @@ export class RelayClient {
         }
         throw new UnauthorizedError('Relay authorization expired');
       },
-      ...(this.options.websocket ? { websocket: this.options.websocket } : {}),
+      ...(this.dialer ? { websocket: patientSockets(this.dialer) } : {}),
       ...(this.options.networkEvents ? { networkEventTarget: this.options.networkEvents } : {}),
     });
     this.centrifuge = centrifuge;
@@ -208,12 +216,18 @@ export class RelayClient {
     centrifuge.on('connected', () => { if (!this.stopped) this.state('connected'); });
     centrifuge.on('disconnected', ctx => {
       if (this.stopped) return;
-      this.stopped = true; this.abort.abort();
+      this.stopped = true; this.network?.removeEventListener('offline', this.offline); this.abort.abort();
       this.state(ctx.code === 1 || (ctx.code >= 3500 && ctx.code < 4000) ? 'unauthorized' : 'disconnected', { code: ctx.code, reason: ctx.reason });
     });
     const channels = this.subscribe(grant);
     centrifuge.connect();
     return channels;
+  }
+
+  /** The relay has let this client in. On a far line that takes much longer than its later answers. */
+  async connected(): Promise<void> {
+    if (!this.centrifuge) throw new Error('The relay client is not connected');
+    await this.centrifuge.ready(SOCKET_OPENS_WITHIN_MS + 5_000);
   }
 
   async addPeers(peers: string[]): Promise<RelayChannel[]> {

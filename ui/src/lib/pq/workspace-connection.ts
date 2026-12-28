@@ -19,14 +19,13 @@ import { askWeb, suspectOutage, webSilent } from './web-reach';
 import { loadPageWasm, type FtownTls } from './wasm';
 
 async function openRelay(wasm: FtownTls, workspaceId: string, namespace: string, id: string, secret: string, target: string, signal: AbortSignal,
-  dialEarly?: typeof earlySocket) {
+  dialEarly?: typeof earlySocket, late?: () => void) {
   signal.throwIfAborted();
   const peer = relayAddress(wasm, workspaceId, target);
   let mux: RelayStreamMux | undefined;
   let connected = false;
   const early = dialEarly?.();
   const relay = new RelayClient({ brokerOrigin: location.origin, fetch: (input, init) => fetch(input, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, signal]) : signal }), peers: [peer],
-    ...(early && { websocket: early.websocket }),
     identity: { namespace, peer: relayAddress(wasm, workspaceId, id), secret }, onState(state) {
       if (state === 'connected') connected = true;
       if (connected && state !== 'connected') mux?.disconnect();
@@ -37,9 +36,10 @@ async function openRelay(wasm: FtownTls, workspaceId: string, namespace: string,
   const pageHidden = (event: PageTransitionEvent) => {
     if (!event.persisted) void close();
   };
+  let slow: ReturnType<typeof setTimeout> | undefined;
   const close = () => {
     if (closing) return closing;
-    early?.drop();
+    clearTimeout(slow); // an early socket stays for the next try, which is all the closer to it
     window.removeEventListener('pagehide', pageHidden);
     signal.removeEventListener('abort', close);
     const timeout = setTimeout(() => relay.close(), 2000);
@@ -61,7 +61,11 @@ async function openRelay(wasm: FtownTls, workspaceId: string, namespace: string,
       if (typeof data === 'object' && data !== null && 'd' in data && data.d === 1) mux!.receive(data);
       else mux!.receiveEcho(data);
     });
+    // A socket over a far line may take longer. Meanwhile the other ways need not wait for this one.
+    slow = setTimeout(() => late?.(), 10_000);
+    await relay.connected();
     await ch.ready(10_000);
+    clearTimeout(slow); early?.drop();
     signal.throwIfAborted();
     const carrier = relayCarrier(await mux.openWhenReady());
     return { carrier, close };
@@ -182,7 +186,7 @@ async function verifiedDeviceLink(device: StoredDevice, target: WorkspaceMember,
   let relayFailed = () => {};
   const noRelay = new Promise<void>(resolve => { relayFailed = resolve; });
   const relay: Way = { ended: () => relayFailed(), open: attempt => dialWhileGrantPublishes(
-    () => openRelay(wasm, workspaceId, namespace, device.endpoint.endpoint.id, device.relaySecret, bridge.id, attempt, earlySocket), attempt, roster.leaseUntil) };
+    () => openRelay(wasm, workspaceId, namespace, device.endpoint.endpoint.id, device.relaySecret, bridge.id, attempt, earlySocket, relayFailed), attempt, roster.leaseUntil) };
   const near = reach === 'relay' ? null : localWay(bridge.id);
   if (!near && reach !== 'relay') noteLocalTry(bridge.id, 'no-address');
   let direct = false;

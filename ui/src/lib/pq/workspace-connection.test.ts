@@ -16,11 +16,13 @@ const publications: ((data: unknown) => void)[] = [];
 const relayPeers: string[] = [];
 const relayFailure = vi.fn<(peer: string) => Error | undefined>();
 const relayReady = vi.fn<() => Promise<void> | undefined>();
+/** The socket to the relay. */
+const relayOpen = vi.fn<() => Promise<void> | undefined>();
 const local = vi.hoisted(() => ({ way: null as unknown, dials: [] as number[], webSilent: false, suspected: 0 }));
 vi.mock('./web-reach', () => ({ askWeb: async () => {}, suspectOutage: () => { local.suspected++; }, webSilent: () => local.webSilent }));
 vi.mock('./local-dial', () => ({ localWay: () => local.way, noteLocalTry() {}, dialLocal: async () => { local.dials.push(Date.now()); return { kind: 'direct', close() {} }; } }));
-const early = vi.hoisted(() => ({ next: undefined as undefined | { websocket: unknown; drop(): void }, asked: 0 }));
-const sockets: unknown[] = [];
+const early = vi.hoisted(() => ({ next: undefined as undefined | { drop(): void }, asked: 0 }));
+const dials: string[] = [];
 vi.mock('./early-socket', () => ({ earlySocket: () => { early.asked++; const socket = early.next; early.next = undefined; return socket; } }));
 vi.mock('./wasm', () => ({ loadPageWasm: async () => ({}) }));
 vi.mock('./device-signer', () => ({ deviceSigner: () => ({ memberId: 'browser', sign: async () => new Uint8Array() }) }));
@@ -29,7 +31,8 @@ vi.mock('../../../../bridge/src/workspace/pq/session-client', () => ({ connectBr
 vi.mock('../../../../bridge/src/workspace/pq/relay-client', async importOriginal => ({
   ...await importOriginal<typeof import('../../../../bridge/src/workspace/pq/relay-client')>(),
   RelayClient: class {
-    constructor(readonly options: { peers: string[]; websocket?: unknown }) { sockets.push(options.websocket); }
+    async connected() { await relayOpen(); }
+    constructor(readonly options: { peers: string[] }) { dials.push(options.peers[0]); }
     async connect() {
       const [peer] = this.options.peers;
       relayPeers.push(peer);
@@ -440,7 +443,11 @@ it('the local way waits for the relay a moment; once refused, it waits until the
     connectSession.mockImplementation(async () => session());
     one = await attempt(new Promise((_resolve, reject) => { setTimeout(() => reject(new Error('no internet')), 2_000); }));
     await vi.advanceTimersByTimeAsync(3_000); expect((await one.link).local).toBe(true); expect(local.dials.map(at => at - one.started)).toEqual([2_000]);
-  } finally { local.way = null; vi.useRealTimers(); vi.unstubAllGlobals(); connectSession.mockReset(); acceptStored.mockReset(); relayReady.mockReset(); }
+    // Nor does it wait for a socket that opens only after half a minute.
+    relayOpen.mockReturnValueOnce(new Promise(() => {}));
+    one = await attempt(Promise.resolve());
+    await vi.advanceTimersByTimeAsync(11_000); expect((await one.link).local).toBe(true); expect(local.dials.map(at => at - one.started)).toEqual([10_000]);
+  } finally { relayOpen.mockReset(); local.way = null; vi.useRealTimers(); vi.unstubAllGlobals(); connectSession.mockReset(); acceptStored.mockReset(); relayReady.mockReset(); }
 });
 
 it('a local connection that broke within 30 s leaves the first turn to the relay; one that lasted, or that the page ended, does not', async () => {
@@ -492,21 +499,27 @@ it('a relay that gives no answer, or is not even asked because of that, points t
 
 describe('the socket that is dialled before the permission', () => {
   const enrolled = { workspaceId: 'workspace', publicKey, account: { id: 'account' }, endpoint: { endpoint: { id: 'browser' } } } as StoredDevice;
-  beforeEach(() => { sockets.length = 0; early.asked = 0; early.next = undefined; local.way = null; relayFailure.mockReset(); relayReady.mockReset(); });
+  beforeEach(() => { dials.length = 0; early.asked = 0; early.next = undefined; local.way = null; relayFailure.mockReset(); relayReady.mockReset(); });
 
-  it('goes to the first computer that is asked, and is dropped when that one cannot be reached; the next one dials as always', async () => {
-    const drop = vi.fn(), websocket = class {}; early.next = { websocket, drop };
-    relayFailure.mockImplementation(peer => { if (peer === 'replica') expect(drop).toHaveBeenCalled(); return new Error('Offline'); });
+  it('stays for the next computer when the first one cannot be reached', async () => {
+    const drop = vi.fn(); early.next = { drop };
+    relayFailure.mockImplementation(() => new Error('Offline'));
     expect(await refreshDeviceRoster(enrolled, new AbortController().signal, vi.fn())).toBe(false);
-    expect(sockets).toEqual([websocket, undefined]); expect(drop).toHaveBeenCalled();
+    expect(dials).toHaveLength(2); expect(drop).not.toHaveBeenCalled();
   });
 
-  it('is dropped when the attempt is given up while the permission is on its way', async () => {
-    const drop = vi.fn(), controller = new AbortController(); early.next = { websocket: class {}, drop };
+  it('is dropped once the relay is reached, if it was not needed for that', async () => {
+    const drop = vi.fn(); early.next = { drop };
+    await openDeviceSession(enrolled, cached.members[1] as never, new AbortController().signal).catch(() => {});
+    expect(drop).toHaveBeenCalled();
+  });
+
+  it('ends the attempt at once when it is given up while the permission is on its way', async () => {
+    const drop = vi.fn(), controller = new AbortController(); early.next = { drop };
     relayReady.mockImplementation(() => new Promise<void>((_, reject) => controller.signal.addEventListener('abort', () => reject(controller.signal.reason))));
     const opened = openDeviceSession(enrolled, cached.members[1] as never, controller.signal).catch(() => 'ended');
-    await vi.waitFor(() => expect(sockets).toHaveLength(1)); expect(drop).not.toHaveBeenCalled();
-    controller.abort(); expect(drop).toHaveBeenCalled(); expect(await opened).toBe('ended');
+    await vi.waitFor(() => expect(dials).toHaveLength(1));
+    controller.abort(); expect(await opened).toBe('ended');
   });
 
   it('is not asked for without the relay, nor when a device is paired', async () => {
@@ -514,6 +527,6 @@ describe('the socket that is dialled before the permission', () => {
     relayFailure.mockImplementation(() => new Error('Offline'));
     await expect(openPair({ workspaceId: 'workspace', namespace: 'namespace', inviteId: 'invite', secret: 'secret', writerId: 'writer',
       writerKeyDigest: Buffer.alloc(32).toString('base64url'), expiresAt: Date.now() + 60_000 } as unknown as Parameters<typeof openPair>[0], new AbortController().signal)).rejects.toThrow('Offline');
-    expect(sockets).toEqual([undefined]); expect(early.asked).toBe(0);
+    expect(dials).toHaveLength(1); expect(early.asked).toBe(0);
   });
 });
