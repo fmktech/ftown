@@ -2724,4 +2724,35 @@ describe("the map as the page: nobody loses the way", () => {
     dashboard(); expect(await screen.findByText("All projects are hidden.", {}, { timeout: 10_000 })).toBeTruthy(); expect(screen.queryByText("No agents yet")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Show them" })); expect(await screen.findByRole("button", { name: /^Boss, / })).toBeTruthy();
   });
+  const late = async (layout: "wide" | "mobile") => {
+    useLayout(layout); vi.mocked(window.requestAnimationFrame).mockImplementation(run => { queueMicrotask(() => run(0)); return 1; });
+    window.history.replaceState({ ftownMap: { at: "late", above: true } }, ""); ask(); const view = await start();
+    return async () => { state.terminalFocus.mockClear(); state.sessions = [...state.sessions, session("late", "Late", { projectName: "Lantern" })]; await act(async () => { view.rerender(cloneElement(view.shown)); }); await act(async () => { await new Promise(done => setTimeout(done, 50)); }); };
+  };
+  it.each([["wide", "note"], ["mobile", "note"], ["wide", "inbox"], ["mobile", "inbox"]] as const)("%s: an agent of a reload that comes late takes nothing from somebody who types in the %s, and is offered", async (layout, place) => {
+    const arrive = await late(layout);
+    fireEvent.click(place === "note" ? document.querySelector<HTMLElement>(".m2-note")! : screen.getByRole("button", { name: /^Inbox, / }));
+    const panel = await screen.findByRole("dialog"), reply = within(panel).queryByRole("button", { name: "Reply" }); if (reply) fireEvent.click(reply);
+    const field = within(panel).getByRole("textbox"); act(() => field.focus()); fireEvent.change(field, { target: { value: "half a sen" } });
+    expect(screen.getByText("The agent that was open is not in the list yet.")).toBeTruthy();
+    await arrive();
+    expect(state.terminalFocus).not.toHaveBeenCalled(); expect(field.isConnected).toBe(true); expect(document.activeElement).toBe(field); expect(covered()).toBe(true);
+    fireEvent.click(within(screen.getByText("Late was open before.").parentElement!).getByRole("button", { name: "Open it" }));
+    expect(covered()).toBe(false); expect(screen.getByTestId("terminal").textContent).toBe("late"); expect(screen.queryByText("Late was open before.")).toBeNull();
+  });
+  it("unlocking a computer beside the map does not stop the agent of a reload", async () => {
+    const arrive = await late("wide"), beside = document.body.appendChild(document.createElement("button"));
+    fireEvent.pointerDown(beside); fireEvent.click(beside); beside.remove();
+    await arrive(); expect(covered()).toBe(false); expect(screen.getByTestId("terminal").textContent).toBe("late");
+  });
+  it("letters typed on when the open agent goes are no commands of the map, until the line is closed", async () => {
+    useLayout("wide"); vi.mocked(window.requestAnimationFrame).mockImplementation(run => { queueMicrotask(() => run(0)); return 1; });
+    const view = await start(); fireEvent.click(screen.getByRole("button", { name: /^Boss, / })); state.sessions = [session("other", "Other")];
+    await act(async () => { view.rerender(cloneElement(view.shown)); }); await waitFor(() => expect(covered()).toBe(true));
+    const line = screen.getByText("Boss is no longer in the list.").parentElement!; expect(document.activeElement).toBe(line);
+    for (const key of ["m", "n", "q", "/", " ", "Enter"]) fireEvent.keyDown(document.activeElement!, { key });
+    expect(screen.queryByRole("dialog")).toBeNull(); expect(covered()).toBe(true);
+    fireEvent.keyDown(line, { key: "Escape" }); expect(screen.queryByText("Boss is no longer in the list.")).toBeNull();
+    fireEvent.keyDown(document.body, { key: "m" }); expect(screen.getByRole("dialog", { name: "Menu" })).toBeTruthy();
+  });
 });

@@ -107,12 +107,6 @@ export function useMapView(account: string): MapView {
     window.addEventListener("popstate", pop);
     return () => window.removeEventListener("popstate", pop);
   }, [on, place]);
-  // The agent of a reload may still be missing from the list. If it does not come, it is gone.
-  useEffect(() => {
-    if (!wanted) return;
-    const timer = window.setTimeout(() => { setWanted(null); place(null); window.history.replaceState({ [KEY]: { at: null } }, ""); }, AGENT_WAIT_MS);
-    return () => window.clearTimeout(timer);
-  }, [wanted, place]);
 
   const toMap = useCallback(() => {
     if (!live.current.on || live.current.at === null) return;
@@ -120,6 +114,12 @@ export function useMapView(account: string): MapView {
     setWanted(null); place(null);
     if (above) window.history.back(); else window.history.replaceState({ [KEY]: { at: null } }, "");
   }, [place]);
+  // The agent of a reload may still be missing from the list. If it does not come, it is gone.
+  useEffect(() => {
+    if (!wanted) return;
+    const timer = window.setTimeout(toMap, AGENT_WAIT_MS);
+    return () => window.clearTimeout(timer);
+  }, [wanted, toMap]);
   const turnOff = useCallback((problem: MapProblem | null = null) => {
     storeMapOn(account, false);
     live.current.asked++; live.current.on = live.current.loading = false;

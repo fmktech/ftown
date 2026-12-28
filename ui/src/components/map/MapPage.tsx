@@ -77,7 +77,7 @@ export function MapPage({ model, actions, look, hidden = false, phone, menu, onA
   }, [hidden, phone, surface]);
 
   const key = (event: KeyboardEvent) => {
-    if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || (event.target as HTMLElement).closest("input, textarea, select, [contenteditable], [role=dialog]")) return;
+    if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || (event.target as HTMLElement).closest("input, textarea, select, [contenteditable], [role=dialog], [data-quiet]")) return;
     const letter = event.key.toLowerCase();
     if (letter === "m") setMenuOpen(true);
     else if (letter === "w" && event.shiftKey) onAllWorkers(workers === "folded");

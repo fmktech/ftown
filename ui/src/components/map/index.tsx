@@ -23,6 +23,8 @@ import type { Camera, MapActions } from "./types";
 import { useMapModel } from "./useMapModel";
 
 const NONE: ReadonlySet<string> = new Set();
+const ACTS = ["pointerdown", "click", "keydown", "input", "wheel"] as const;
+const nameOf = ({ name, prompt }: Session) => name || prompt?.slice(0, 36) || "The open agent";
 
 /** An error in the map must not take the page with it, nor come again with each reload: today's page is there instead. */
 class Net extends Component<{ onError: () => void; children: ReactNode }, { broken: boolean }> {
@@ -65,12 +67,26 @@ function WholeMap({ c, view, hidden, inbox }: MapFaceProps) {
     if (selectedSessionId !== wanted) handleSelectSession(wanted);
     arrived();
   }, [there, wanted, selectedSessionId, handleSelectSession, arrived]);
+  // But not while the person does something on the map: it would take a field away from somebody who types, and give the keyboard to the
+  // terminal in the middle of a sentence. Then it is only offered.
+  const { atMap, toMap } = view, [offer, setOffer] = useState<string | null>(null);
+  useLayoutEffect(() => {
+    if (!wanted || there) return;
+    const act = ({ target }: Event) => {
+      // What stands around the map, as "Unlock with passkey", may be what brings the agent.
+      if (target instanceof Element && target !== document.body && !target.closest('.m2, dialog, [role="dialog"], [role="menu"]')) return;
+      setOffer(wanted); toMap();
+    };
+    for (const kind of ACTS) document.addEventListener(kind, act, true);
+    return () => { for (const kind of ACTS) document.removeEventListener(kind, act, true); };
+  }, [wanted, there, toMap]);
+  const offered = offer && c.sessions.find(session => session.id === offer);
   // The open agent was removed or left its list: without one there is no bar, so no way back.
-  const { atMap, toMap } = view, lost = !atMap && !wanted && !selectedSessionId && !c.openBoard;
+  const lost = !atMap && !wanted && !selectedSessionId && !c.openBoard;
   const openName = useRef<string | null>(null), [gone, setGone] = useState<string | null>(null);
-  if (c.selectedSession) openName.current = c.selectedSession.name || c.selectedSession.prompt?.slice(0, 36) || "The open agent";
+  if (c.selectedSession) openName.current = nameOf(c.selectedSession);
   useEffect(() => { if (lost) { setGone(openName.current); toMap(); } }, [lost, toMap]);
-  useEffect(() => { if (selectedSessionId) setGone(null); }, [selectedSessionId]);
+  useEffect(() => { if (selectedSessionId) { setGone(null); setOffer(null); } }, [selectedSessionId]);
   // Coming back: the focus leaves the hidden terminal, or the map's letters would go to its program.
   const before = useRef(hidden);
   useEffect(() => {
@@ -152,7 +168,7 @@ function WholeMap({ c, view, hidden, inbox }: MapFaceProps) {
   const closeInbox = () => { inbox.onClose(); if (isDesktop) requestAnimationFrame(() => c.terminalRef.current?.focus()); };
 
   return <>
-    <MapPage model={model} actions={actions} look={look} hidden={hidden} phone={!isDesktop} surface={surface} camera={camera} onCamera={keepCamera} last={selectedSessionId ?? undefined} about={<>{!c.workspaceComputers && <Line c={c} />}{wanted && <p role="status" className="m2-nothing">Opening the agent that was open…</p>}<ListsNotThere c={c} />{gone && <Gone name={gone} onClose={() => setGone(null)} />}</>} empty={empty}
+    <MapPage model={model} actions={actions} look={look} hidden={hidden} phone={!isDesktop} surface={surface} camera={camera} onCamera={keepCamera} last={selectedSessionId ?? undefined} about={<>{!c.workspaceComputers && <Line c={c} />}{wanted && <p role="status" className="m2-nothing">Opening the agent that was open…</p>}<ListsNotThere c={c} />{offer && <div className="m2-gone"><p role="status">{offered ? `${nameOf(offered)} was open before.` : "The agent that was open is not in the list yet."}</p>{offered && <button type="button" className="m2-way" onClick={() => handleSelectSession(offered.id)}>Open it</button>}<CloseLine onClose={() => setOffer(null)} /></div>}{gone && <Gone name={gone} onClose={() => setGone(null)} />}</>} empty={empty}
       notes={inbox} onSearch={openSessionJump} onAllWorkers={allWorkers} inboxOpen={c.inboxOpen} inbox={<InboxPanel {...inbox} />}
       menu={{ computers: c.computerCount, offline: Math.max(0, c.computerCount - (c.workspaceComputers || c.connectionStatus === "connected" ? c.onlineComputers : c.directlyReachableBridgeIds.size)), updates: c.updateIds.filter(id => c.updates.get(id).status?.availability === "available").length,
         hiddenProjects, leaveLabel: c.workspaceComputers ? "Return to computers" : c.localMode ? "Forget this browser" : "Disconnect",
@@ -180,8 +196,12 @@ function Line({ c: { connectionError, connectionStatus, centrifugoUrl, directlyR
   </div>;
 }
 const reload = () => window.location.reload();
+const CloseLine = ({ onClose }: { onClose: () => void }) => <button type="button" className="m2-button" aria-label="Close" title="Close" onClick={onClose}><Icon name="close" /></button>;
+/** Somebody may still be typing for the agent that is gone. This line takes the keyboard, and letters do nothing here: on the map they are commands. */
 function Gone({ name, onClose }: { name: string; onClose: () => void }) {
-  return <div className="m2-gone"><p role="status">{name} is no longer in the list.</p><button type="button" className="m2-button" aria-label="Close" title="Close" onClick={onClose}><Icon name="close" /></button></div>;
+  const line = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => { if (!document.activeElement?.closest('dialog, [role="dialog"], [role="menu"]')) line.current?.focus({ preventScroll: true }); }, []);
+  return <div ref={line} tabIndex={-1} className="m2-gone" data-quiet="" onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); onClose(); } }}><p role="status">{name} is no longer in the list.</p><CloseLine onClose={onClose} /></div>;
 }
 
 type BarProps = Omit<StageBarProps, "now">;
