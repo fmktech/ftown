@@ -182,6 +182,7 @@ export interface LinkPeerConnection {
   onGatheringStateChange(cb: (state: string) => void): void;
   onLocalCandidate(cb: (candidate: string, mid: string) => void): void;
   onStateChange(cb: (state: string) => void): void;
+  onIceStateChange?(cb: (state: string) => void): void;
   onDataChannel(cb: (dc: LinkDataChannel) => void): void;
   close(): void;
 }
@@ -193,7 +194,8 @@ export class PeerLinkError extends Error {
   constructor(readonly reason: 'unsent' | 'lost') { super(`Peer link ${reason}`); this.name = 'PeerLinkError'; }
 }
 
-export type PeerDialOutcome = 'no-signal' | 'no-path' | 'refused';
+/** `broken`: a path was found, and the connection failed on it before its channel opened. */
+export type PeerDialOutcome = 'no-signal' | 'no-path' | 'broken' | 'refused';
 export type PeerDialResult = { outcome: PeerDialOutcome; at: number };
 /** The outcome of a direct dial explains later failures for this long. */
 export const DIAL_OUTCOME_MS = 600_000;
@@ -281,6 +283,10 @@ class PeerLink {
   setupFailed = false;
   /** The raw data channel opened, before the secure link did. */
   rawOpened = false;
+  /** A path to the peer was found. */
+  private pathFound = false;
+  /** The connection failed on a path that was found, before the raw data channel opened. */
+  broken = false;
   private closed = false;
   private resolveClosed!: () => void;
   readonly whenClosed = new Promise<void>(resolve => { this.resolveClosed = resolve; });
@@ -316,6 +322,7 @@ class PeerLink {
   constructor(private readonly owner: PeerLinks, readonly pc: LinkPeerConnection | null, peer: LedgerBridge, pairId: string,
     readonly network: PeerLinkNetwork, readonly via?: LedgerBridge) {
     this.peer = peer; this.pairId = pairId;
+    pc?.onIceStateChange?.(state => { if (state === 'connected' || state === 'completed') this.pathFound = true; });
     pc?.onStateChange(state => {
       if (this.closed) return;
       if (state === 'disconnected' && !this.disconnectTimer) {
@@ -325,6 +332,7 @@ class PeerLink {
         clearTimeout(this.disconnectTimer);
         this.disconnectTimer = undefined;
       } else if (state === 'failed' || state === 'closed') {
+        this.broken = state === 'failed' && this.pathFound && !this.rawOpened;
         this.close('WebRTC ' + state);
       }
     });
@@ -1050,15 +1058,25 @@ export class PeerLinks {
     if (!user && previous && !networkBypass && previous.until > now) return Promise.resolve(false);
     if (networkBypass) this.networkBypassAt.set(peer.bridgeId, now);
     if (user) this.userAttempts.set(peer.bridgeId, now);
+    // libdatachannel breaks about one connection in 10,000 during its handshake (0.24.6; paullouisageneau/libdatachannel#1657), and a lost
+    // network can do it too. The path was fine, so an attempt dials once more for that at once, instead of after the pause.
+    let extra = true;
+    const dial = async (by: PeerLinkSignal) => {
+      const first = await this.dial(peer, by, options.publicIce !== false);
+      if (first.ok || first.outcome !== 'broken' || !extra || this.stopped || !this.isPeer(peer) || this.open(peer.bridgeId, true)) return first;
+      extra = false;
+      this.log(`[Peers] The connection with ${peer.label || peer.bridgeId} broke while it was being set up; dialing once more`);
+      return this.dial(peer, by, options.publicIce !== false);
+    };
     const attempt = (async () => {
-      let result = await this.dial(peer, signal, options.publicIce !== false);
+      let result = await dial(signal);
       if (result.ok || this.open(peer.bridgeId, true)) return true;
       if (result.fallback && options.remoteFallback && !this.stopped && this.isPeer(peer)) {
         const introduced = result;
         // A caller may stop waiting during the second dial. It should learn what the first one found.
         this.noteUnlessRefused(peer.bridgeId, introduced.outcome);
-        result = await this.dial(peer, options.remoteFallback, options.publicIce !== false);
-        if (!result.ok && result.outcome === 'no-signal' && introduced.outcome === 'no-path') result = introduced;
+        result = await dial(options.remoteFallback);
+        if (!result.ok && result.outcome === 'no-signal' && (introduced.outcome === 'no-path' || introduced.outcome === 'broken')) result = introduced;
       }
       if (result.ok || this.open(peer.bridgeId, true)) return true;
       if (!this.stopped && this.isPeer(peer)) {
@@ -1114,7 +1132,7 @@ export class PeerLinks {
       link.bind(dc, false, tls);
       if (!await link.whenOpen()) {
         if (link.refused || link.rawOpened || link.setupFailed) return fail('refused');
-        return fail('no-path', !answerSrflx);
+        return fail(link.broken ? 'broken' : 'no-path', !answerSrflx);
       }
       return { ok: true, outcome: 'no-path', fallback: false };
     } catch (error) {

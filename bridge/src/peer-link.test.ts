@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { selfSignedCertificate } from './direct-transport/dtls-identity.js';
 import { ICE_DISCONNECT_GRACE_MS } from './direct-transport/contract.js';
 import { test, type TestContext } from 'node:test';
-import { FrameAssembler, frameMessage, peerLinkChannel, PeerLinks, PeerLinkError, PeerLinkRefusedError, type ExchangeWait, type LinkDataChannel, type LinkPeerConnection, type PeerLinkNetwork, type PeerDialResult, type PeerLinksOptions } from './peer-link.js';
+import { FrameAssembler, frameMessage, peerLinkChannel, PeerLinks, PeerLinkError, PeerLinkRefusedError, type ExchangeWait, type LinkDataChannel, type LinkPeerConnection, type PeerLinkDialOptions, type PeerLinkNetwork, type PeerDialResult, type PeerLinksOptions } from './peer-link.js';
 import { ROSTER_PREFIX } from './workspace/peer-sync.js';
 import { createPeerPqIdentity, type PeerPqIdentity } from './peer-pq-identity.js';
 import { wrapPeerTlsChannel } from './peer-tls-channel.js';
@@ -388,6 +388,71 @@ test('fallback eligibility, diagnostic categories, redaction and local-only ICE'
   const now = Date.now();
   t.mock.method(Date, 'now', () => now - 1_000); // set back: the refusal is still recent
   refused.links.noteNoSignal(peer.bridgeId); assert.equal(refused.links.lastDial(peer.bridgeId)?.outcome, 'refused');
+});
+
+/** Dials of which each one ends as the test says: how ICE and the connection report it, and whether the channel had opened before. */
+function dials(t: TestContext, ends: { ice?: string[]; opens?: boolean; state?: string }[], answer = description, accepts = (_open: boolean) => true) {
+  const pairs: string[] = [], logs: string[] = [], via: string[] = [];
+  let now = 1_000_000, used = 0, everOpen = false;
+  const hybridTls = { available: false, requireHybrid: false, cert: '', key: '', fingerprint, has: () => false, remember() {},
+    independentTrust: { fingerprint: () => undefined, accepts: () => accepts(everOpen), requireAll: false, cert: '', key: '', fingerprint256: fingerprint } };
+  const links = new PeerLinks({ bridgeId: 'self', endpointId: 'me', peers: () => [peer], iceServers: [], hybridTls, now: () => now, log: message => logs.push(message),
+    execute: async () => { throw new Error('unexpected'); }, factory: () => {
+      const end = ends[used++] ?? {}; let state = (_: string) => {}, ice = (_: string) => {}, opened = () => {}, open = false;
+      const dc: LinkDataChannel = { isOpen: () => open, onOpen(cb) { opened = cb; }, onClosed() {}, onError() {}, onMessage() {}, close() { open = false; }, sendMessage: () => true };
+      return { createDataChannel: () => dc, gatheringState: () => 'complete', onLocalCandidate() {}, onStateChange(cb) { state = cb; }, onIceStateChange(cb) { ice = cb; }, onDataChannel() {},
+        onGatheringStateChange(cb) { queueMicrotask(() => cb('complete')); }, localDescription: () => ({ type: 'offer', sdp: description }), close() {},
+        setRemoteDescription() { setImmediate(() => {
+          for (const each of end.ice ?? []) ice(each);
+          if (end.opens) { open = everOpen = true; opened(); }
+          if (end.state !== '') state(end.state ?? 'failed');
+        }); } };
+    } });
+  t.after(() => links.closeAll());
+  const signal = (name: string) => async (offer: { pairId: string }) => { pairs.push(offer.pairId); via.push(name); return { sdp: answer }; };
+  return { links, pairs, via, logs, used: () => used, later: (ms: number) => { now += ms; }, outcome: () => links.lastDial(peer.bridgeId)?.outcome,
+    dial: (options: PeerLinkDialOptions = {}) => links.ensure(peer, signal('first'), options), signal };
+}
+const BREAKS = { ice: ['checking', 'connected'] }, NO_PATH = { ice: ['checking', 'failed'] }, OPENS = { ice: ['connected'], opens: true, state: '' };
+
+test('a connection that breaks after a path was found is dialed once more at once, as a new pair', async t => {
+  const f = dials(t, [BREAKS, OPENS]);
+  assert.equal(await f.dial(), true);
+  assert.equal(f.used(), 2); assert.equal(new Set(f.pairs).size, 2); assert.equal(f.outcome(), undefined);
+});
+
+test('when the second one breaks too it counts as one failed attempt, and does not say that there is no path', async t => {
+  const f = dials(t, [BREAKS, BREAKS, OPENS], description + 'a=candidate:1 1 UDP 1 192.0.2.1 42 typ srflx\r\n');
+  assert.equal(await f.dial(), false);
+  assert.equal(f.used(), 2, 'never a loop'); assert.equal(f.outcome(), 'broken');
+  assert.match(f.logs.at(-1)!, /not opened with Other: broken/);
+  f.later(59_000); assert.equal(await f.dial(), false); assert.equal(f.used(), 2, 'the pause is that of one failure');
+  f.later(2_000); assert.equal(await f.dial(), true); assert.equal(f.used(), 3);
+});
+
+test('an attempt has one extra dial, also when it goes on over the hosted way', async t => {
+  const f = dials(t, [BREAKS, BREAKS, BREAKS, OPENS]);
+  assert.equal(await f.dial({ remoteFallback: f.signal('hosted') }), false);
+  assert.deepEqual(f.via, ['first', 'first', 'hosted']);
+  const g = dials(t, [NO_PATH, BREAKS, OPENS]);
+  assert.equal(await g.dial({ remoteFallback: g.signal('hosted') }), true);
+  assert.deepEqual(g.via, ['first', 'hosted', 'hosted']);
+});
+
+test('without a path, or after a refusal, nothing is dialed again', async t => {
+  for (const [end, outcome] of [[NO_PATH, 'no-path'], [{}, 'no-path'], [{ ice: ['connected'], state: 'closed' }, 'no-path']] as const) {
+    const f = dials(t, [end as object, OPENS], description + 'a=candidate:1 1 UDP 1 192.0.2.1 42 typ srflx\r\n');
+    assert.equal(await f.dial(), false); assert.equal(f.used(), 1); assert.equal(f.outcome(), outcome);
+  }
+  const refused = dials(t, [{ ice: ['connected'], opens: true }, OPENS], description, open => !open);
+  assert.equal(await refused.dial(), false); assert.equal(refused.used(), 1); assert.equal(refused.outcome(), 'refused');
+});
+
+test('a requested dial has its 10 seconds after both', async t => {
+  const f = dials(t, [BREAKS, BREAKS, OPENS]);
+  assert.equal(await f.dial({ discovery: 'user' }), false); assert.equal(f.used(), 2);
+  f.later(9_000); assert.equal(await f.dial({ discovery: 'user' }), false); assert.equal(f.used(), 2);
+  f.later(1_500); assert.equal(await f.dial({ discovery: 'user' }), true);
 });
 
 test('an introduced dial records its outcome before the broker repeat starts', async t => {
