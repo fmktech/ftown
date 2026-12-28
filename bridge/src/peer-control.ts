@@ -353,6 +353,7 @@ export class PeerControl {
     const forwarding = failedAt !== undefined && Date.now() - failedAt < DIAL_OUTCOME_MS ? ' No other bridge could forward either.' : '';
     if (outcome === 'no-signal') return `${name} did not answer.${forwarding}`;
     if (outcome === 'no-path') return `${name} answered, but no direct path opened. Use a shared LAN or VPN.${forwarding}`;
+    if (outcome === 'broken') return `${name} answered, but the connection broke while it was being set up. Try again.${forwarding}`;
     if (outcome === 'refused') return `${name} refused the secure connection.`;
     return `No data connection to ${name}.${forwarding}`;
   }

@@ -777,6 +777,7 @@ for (const path of ['WebRTC', 'LAN cold restart'] as const) test(`two paired bri
           onGatheringStateChange: cb => pc.onGatheringStateChange(cb),
           onLocalCandidate: cb => pc.onLocalCandidate(cb),
           onStateChange: cb => pc.onStateChange(cb),
+          onIceStateChange: cb => pc.onIceStateChange(cb),
           onDataChannel: cb => pc.onDataChannel(cb),
           close: () => pc.close(),
         };
@@ -1017,6 +1018,8 @@ test('user discovery reaches introduced and broker dial options and exposes diag
   await assert.rejects(control.http('desk', 'POST', '/api/sessions', {}, 1000, 'user'),
     (error: unknown) => error instanceof Error && error.message === 'Desk answered, but no direct path opened. Use a shared LAN or VPN; request not sent.');
   assert.equal(control.connectionError('desk'), 'Desk answered, but no direct path opened. Use a shared LAN or VPN.');
+  dial = { outcome: 'broken', at: Date.now() };
+  assert.equal(control.connectionError('desk'), 'Desk answered, but the connection broke while it was being set up. Try again.');
   dial = { outcome: 'no-signal', at: Date.now() };
   assert.equal(control.connectionError('desk'), 'Desk did not answer.');
   dial = { outcome: 'refused', at: Date.now() };

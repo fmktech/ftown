@@ -284,6 +284,9 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     }
   }
 
+  /** A terminal on the page has no screen yet, and its computer is connected. One whose computer is not may never get one. */
+  opening(): boolean { return [...this.shown.values()].some(entry => !entry.ready && this.bridges.has(entry.bridgeId)); }
+
   /**
    * Everything goes over one line in turn, so at the beginning of a connection (`since`) a terminal that somebody wants goes before
    * other questions. With no terminal wanted, whatever the page shows is asked at once.

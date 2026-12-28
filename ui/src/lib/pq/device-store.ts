@@ -11,7 +11,7 @@ import {
   ML_DSA_87, SEALED_SEED_BYTES, SEED_IV_BYTES, generateNativeSigning, generateWrappedSigning, rawFromSpki, withSeed,
   type DeviceSigning,
 } from "./device-signer";
-import { loadPageWasm, type FtownTls } from "./wasm";
+import { loadPageWasm, WasmLoadError, type FtownTls } from "./wasm";
 import { forgetTypedNotes } from './typed-notes';
 
 export const DEVICE_DATABASE = "ftown-workspace-pq";
@@ -129,7 +129,7 @@ async function validateSigning(value: unknown, record: { workspaceId: string; ap
   return invalid();
 }
 
-/** Validates a record read from storage. Every failure is reported as "pair again". */
+/** Validates a record read from storage. Every failure is reported as "pair again", except that the module it needs did not arrive. */
 export async function validateStoredDevice(value: unknown, workspaceId: string, context: AppContext, wasm?: FtownTls): Promise<StoredDevice> {
   try {
     if (!plainObject(value) || !exactKeys(value, RECORD_KEYS, OPTIONAL_KEYS)) return invalid();
@@ -156,7 +156,7 @@ export async function validateStoredDevice(value: unknown, workspaceId: string, 
       state: value.state as DeviceState, ...("pending" in value ? { pending: value.pending } : {}),
     };
   } catch (error) {
-    if (error instanceof DeviceStoreError) throw error;
+    if (error instanceof DeviceStoreError || error instanceof WasmLoadError) throw error;
     throw new DeviceStoreError("invalid", PAIR_AGAIN);
   }
 }
@@ -312,7 +312,10 @@ export async function listDevices(wasm?: FtownTls): Promise<ListedDevice[]> {
     if (!plainObject(record) || typeof record.key !== "string" || !record.key.endsWith(`:${context}`)) continue;
     const workspaceId = record.key.slice(0, -(context.length + 1));
     try { listed.push({ workspaceId, ok: true, device: await validateStoredDevice(record, workspaceId, context, wasm) }); }
-    catch (error) { listed.push({ workspaceId, ok: false, error: error instanceof Error ? error.message : PAIR_AGAIN }); }
+    catch (error) {
+      if (error instanceof WasmLoadError) throw error;
+      listed.push({ workspaceId, ok: false, error: error instanceof Error ? error.message : PAIR_AGAIN });
+    }
   }
   return listed;
 }
