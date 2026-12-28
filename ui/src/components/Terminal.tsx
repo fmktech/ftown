@@ -746,7 +746,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
   // Nothing is attached while the computer is away: what is known of the last connection no longer counts.
   const path = offline ? null : mode;
   const connection = offline ? "Offline" : path && (path === "connecting" ? "Connecting" : (stalled ? STALLED_BADGE : transportModeBadge(path, workspacePath)).label);
-  const problem = offline ? null : path === "unavailable" ? "Not connected" : stalled ? STALLED_BADGE.label : path && workspacePath === CHECKING ? CHECKING : null;
+  const problem = path === "unavailable" ? "Not connected" : stalled ? STALLED_BADGE.label : path && workspacePath === CHECKING ? CHECKING : null;
   const tokens = usage && (usage.inputTokens > 0 || usage.outputTokens > 0) ? `${formatTokens(usage.inputTokens)} in · ${formatTokens(usage.outputTokens)} out`
     : persistedUsage ? formatUsage(persistedUsage) : null;
 
