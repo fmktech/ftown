@@ -8,7 +8,7 @@ import type { MapTile } from "./types";
 
 afterEach(cleanup);
 const session = { id: "s1", bridgeId: "b1", pullRequestUrl: "https://github.com/acme/shop/pull/8", preview: { id: "p" } } as unknown as Session;
-const tile: MapTile = { session, name: "Search page", state: "working", stateText: "working, 3 of 4", sentence: "Writing the tests", progress: { done: 3, total: 4 }, computer: { id: "b1", name: "Heron", path: "relay" }, children: [], below: [], unfolded: false, notes: [] };
+const tile: MapTile = { session, project: "Lantern", name: "Search page", state: "working", stateText: "working, 3 of 4", sentence: "Writing the tests", progress: { done: 3, total: 4 }, computer: { id: "b1", name: "Heron", path: "relay" }, children: [], below: [], unfolded: false, notes: [] };
 function show(change: Partial<MapTile> = {}, props: Partial<StageBarProps> = {}) {
   const actions = { openAgentMenu: vi.fn(), openComputers: vi.fn(), openPreview: vi.fn(), openReview: vi.fn() }, onBack = vi.fn(), onSplit = vi.fn();
   const { container } = render(<StageBar tile={{ ...tile, ...change }} color={2} look="light" now={{ connection: "Encrypted relay", problem: null, tokens: "184.0K in · 21.4K out" }} actions={actions} onBack={onBack} onSplit={onSplit} {...props} />);
