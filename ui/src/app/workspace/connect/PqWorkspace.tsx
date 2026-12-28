@@ -4,7 +4,7 @@ import { lastLocalTry, localTryText, nobodyNearbyText, onLocalTry } from '@/lib/
 import { useWebSilent } from '@/hooks/useWebSilent';
 import { askWeb, onWebBack, onWebReach, webSilent, webTrouble } from '@/lib/pq/web-reach';
 import { seenLately } from '@/lib/pq/seen-computers';
-import { connectedTabs, holdTab } from '@/lib/pq/open-tabs';
+import { connectedTabs, holdTab, MANY_TABS, onTabClosed } from '@/lib/pq/open-tabs';
 import { connectionProblem } from '@/lib/pq/connection-problem';
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { CopyStartDetails, Opening, ReloadButton } from '@/components/StartGuard';
@@ -26,10 +26,6 @@ import { enableWorkspaceShell, offlineShellEnabled, removeWorkspaceShell } from 
 const button = 'btn-accent min-h-11 px-4';
 const REFRESH_TIMEOUT_MS = 45_000;
 const REFRESH_RETRY_DELAYS_MS = [2_000, 5_000, 15_000];
-/** Computers of older versions let two tabs in, others more. With so many connected ones a refusal has this reason. */
-const MANY_TABS = 2;
-/** While this tab waits for another one to be closed. The question stays inside the browser. */
-const TABS_LOOK_MS = 1_000;
 /** After those, while a newer roster is known and still missing. */
 const AWAITED_ROSTER_RETRY_MS = 30_000;
 // While a bridge session is open the roster is fetched over it, with no hosted request.
@@ -109,17 +105,7 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
   const connectedTo = dashboard && device?.workspaceId;
   useEffect(() => connectedTo ? holdTab(connectedTo) : undefined, [connectedTo]);
   const workspaceId = device?.workspaceId, waitsForTab = (reach === 'trying' || reach === 'silent') && tooManyTabs > 0;
-  useEffect(() => {
-    if (!waitsForTab || !workspaceId) return;
-    let before = tooManyTabs;
-    const timer = setInterval(async () => {
-      if (document.hidden) return;
-      const now = await connectedTabs(workspaceId), closed = now < before;
-      before = now;
-      if (closed) tryAgain.current();
-    }, TABS_LOOK_MS);
-    return () => clearInterval(timer);
-  }, [waitsForTab, tooManyTabs, workspaceId]);
+  useEffect(() => waitsForTab && workspaceId ? onTabClosed(workspaceId, () => tryAgain.current(), tooManyTabs) : undefined, [waitsForTab, tooManyTabs, workspaceId]);
   const leave = useCallback(() => { reset(); setError(''); setReach(''); }, [reset]);
   useEffect(() => () => { current.current?.abort(); active.current?.dispose(); handedOver.current?.controller.abort(); }, []);
   useEffect(() => {

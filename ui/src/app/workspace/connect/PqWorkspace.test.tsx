@@ -23,7 +23,8 @@ vi.mock('@/lib/pq/device-store', () => ({ listDevices: vi.fn(async () => [{ ok: 
 vi.mock('@/lib/pq/wasm', () => ({ loadPageWasm: async () => ({}) }));
 vi.mock('@/lib/pq/ledger-store', () => ({ loadRoster: vi.fn(async () => roster(['Laptop', 'Desktop', 'Server'], 1)) }));
 const tabs = vi.hoisted(() => ({ connected: vi.fn(async (_workspace: string) => 0), hold: vi.fn((_workspace: string) => () => {}) }));
-vi.mock('@/lib/pq/open-tabs', () => ({ connectedTabs: tabs.connected, holdTab: tabs.hold }));
+vi.mock('@/lib/pq/open-tabs', async actual => { const real = await actual<typeof import('@/lib/pq/open-tabs')>();
+  return { ...real, connectedTabs: tabs.connected, holdTab: tabs.hold, onTabClosed: (id: string, closed: () => void, before?: number) => real.onTabClosed(id, closed, before, tabs.connected) }; });
 vi.mock('@/lib/pq/workspace-connection', () => ({ refreshDeviceRoster: vi.fn(), rosterAwaited: vi.fn(() => false), AUTHORITATIVE_ROSTER_ERRORS: new Set(['InactiveWorkspaceDevice', 'RosterQuarantinedError']) }));
 afterEach(() => { cleanup(); vi.restoreAllMocks(); delete window.__ftownStart; });
 
