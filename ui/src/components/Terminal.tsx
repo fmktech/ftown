@@ -8,7 +8,7 @@ import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { TokenUsage } from "@/hooks/useSessionEvents";
 import { ShellType, SessionUsage } from "@/types";
 import { useTerminal } from "@/hooks/useTerminal";
-import { type HeldInputView, MissedInputView, FallbackReason, TerminalInputNotice, TerminalSize, TerminalTransportApi, TerminalTransportMode } from "@/lib/direct-transport/contract";
+import { type HeldInputView, LostInput, MissedInputView, FallbackReason, TerminalInputNotice, TerminalSize, TerminalTransportApi, TerminalTransportMode } from "@/lib/direct-transport/contract";
 import { formatTokens, formatUsage, formatUsageDetail } from "@/lib/format-usage";
 import { isTypedInput } from "@/lib/direct-transport/input-confirmation";
 import { terminalBufferText } from "@/lib/terminal-text";
@@ -130,6 +130,14 @@ const INPUT_NOTICES = {
 };
 const inputNoticeText = (notice: TerminalInputNotice) => typeof notice === "string" ? INPUT_NOTICES[notice]
   : `Not sent in time: ${notice.dropped.toLocaleString("en-US")} ${notice.dropped === 1 ? "character was" : "characters were"} dropped.`;
+
+/** One line for all of it: what surely did not arrive, and what nobody knows about. */
+export const lostInputText = ({ unsent, maybe, answered, more }: LostInput): string => {
+  const count = (n: number) => `${n.toLocaleString("en-US")} ${n === 1 ? "character" : "characters"}`;
+  const sure = answered ? `${count(unsent)} did not arrive` : `${count(unsent)} ${unsent === 1 ? "was" : "were"} not sent`;
+  const line = !maybe ? `${sure}.` : !unsent ? `${count(maybe)} may not have arrived.` : `${sure}, ${maybe.toLocaleString("en-US")} more may not have arrived.`;
+  return more ? `${line} More was typed and not sent.` : line;
+};
 
 /** `at` of another day says so: the line stays for a day. */
 export const missedInputText = ({ state, characters, at }: MissedInputView, now = new Date()): string => {
@@ -262,7 +270,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
     }, 120);
   };
 
-  const { subscribe, sendInput, sendResize, mode, fallbackReason, stalled, inputNotice, noteUnsentInput, dismissInputNotice } = useTerminal(transport, sessionId, bridgeId, handleOutput, handleScreen, liveTransport);
+  const { subscribe, sendInput, sendResize, mode, fallbackReason, stalled, inputNotice, lostInput, noteUnsentInput, dismissInputNotice } = useTerminal(transport, sessionId, bridgeId, handleOutput, handleScreen, liveTransport);
   const [held, setHeld] = useState<HeldInputView | null>(null);
   const [missed, setMissed] = useState<MissedInputView | null>(null);
   const noteUnsentRef = useRef(noteUnsentInput);
@@ -823,7 +831,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
           className="scanlines"
           style={{ position: "absolute", inset: 0, touchAction: "none" }}
         />
-        {sessionId && <TerminalClipboardNotices input={inputNotice && inputNoticeText(inputNotice)} missed={missed && missedInputText(missed)} onHideMissed={() => liveTransport?.dismissMissedInput?.(sessionId)} paste={clipboard?.pasteNotice ?? null} copy={clipboard ? copyNotice : null}
+        {sessionId && <TerminalClipboardNotices input={lostInput ? lostInputText(lostInput) : inputNotice && inputNoticeText(inputNotice)} missed={missed && missedInputText(missed)} onHideMissed={() => liveTransport?.dismissMissedInput?.(sessionId)} paste={clipboard?.pasteNotice ?? null} copy={clipboard ? copyNotice : null}
           onHideInput={dismissInputNotice} onHidePaste={hidePasteNotice} onHideCopy={hideCopyNotice} onCopy={text => void copyFromTerminal(text)} />}
         {sessionId && held && liveTransport && <HeldInputNotice key={sessionId} view={held} text={() => liveTransport.heldText?.(sessionId) ?? ""}
           onSend={() => liveTransport.sendHeld?.(sessionId)} onDiscard={() => liveTransport.discardHeld?.(sessionId)} onCopy={text => void copyFromTerminal(text)} />}

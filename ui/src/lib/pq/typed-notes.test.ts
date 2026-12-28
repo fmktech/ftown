@@ -6,6 +6,7 @@ import type { DirectMessage, MissedInputView, TerminalDataHandlers, TerminalInpu
 import { KEEP_MS } from '../direct-transport/input-writer';
 import { PeerInputs } from '../direct-transport/peer-inputs';
 import { NOTE_AFTER_MS, NOTE_KEPT_MS, forgetTypedNotes } from './typed-notes';
+import { NOTICE_MIN_MS } from './input-notices';
 import { WorkspaceTerminalTransport } from './workspace-terminal-transport';
 
 const S = 's1', B = 'b1', W = 'w1';
@@ -314,9 +315,71 @@ it('tells what a lock took, and what was open when the person left the terminal,
   localStorage.clear(); await tab.gone(true); tab = await typing('make', 1); tab.close(); await tick(); tab.line!.both(); expect(tab.router.lostInput(S)).toBeNull();
 });
 
+it('later input that arrives takes no count away, only the person does', async () => {
+  const tab = await typing('make', 1); tab.router.remove(B); tab.type('ls'); await tick(KEEP_MS + 30_000); expect(tab.router.lostInput(S)).toMatchObject({ unsent: 2, maybe: 4 });
+  computer.clock += KEEP_MS; tab.connect().both(); const lost = tab.router.lostInput(S)!; expect(lost).toMatchObject({ unsent: 5, maybe: 0 });
+  tab.type('x'); tab.line!.both(); await tick(NOTICE_MIN_MS + 1_000); tab.type('y'); tab.line!.both(); await tick(NOTICE_MIN_MS + 1_000);
+  expect(tab.router.lostInput(S)).toEqual(lost); expect(notes()).toHaveLength(1);
+  tab.router.dismissInputNotice(S); expect(tab.router.lostInput(S)).toBeNull(); expect(tab.router.getInputNotice(S)).toBeNull(); await tick(3_000); expect(notes()).toEqual([]);
+});
+
+it('when the computer had all of it after all, the line goes by itself', async () => {
+  const tab = await typing('make', 4); tab.router.remove(B); await tick(KEEP_MS + 30_000); expect(tab.router.lostInput(S)).toMatchObject({ unsent: 0, maybe: 4 }); expect(tab.router.getInputNotice(S)).toBe('lost');
+  tab.connect().both(); expect(tab.router.lostInput(S)).toBeNull(); expect(tab.router.getInputNotice(S)).toBeNull(); expect(tab.events.at(-1)).toBe('confirmed');
+});
+
+it('what was open in a terminal the person left, and arrived, is not added to an earlier loss', async () => {
+  const tab = await typing('make', 1); tab.router.remove(B); await tick(KEEP_MS + 30_000); computer.clock += KEEP_MS; tab.connect().both(); expect(tab.router.lostInput(S)).toMatchObject({ unsent: 3 });
+  const before = tab.router.lostInput(S); tab.type('ls'); tab.close(); await tick(); expect(tab.router.lostInput(S)).toEqual(before);
+  tab.line!.both(); await tick(1_000); tab.line!.both(); tab.line!.close(); expect(tab.router.lostInput(S)).toEqual(before);
+  tab.router.dismissInputNotice(S); expect(tab.router.lostInput(S)).toBeNull();
+});
+
+it('a later loss in the same session does not bring back what had arrived from the terminal the person left', async () => {
+  const tab = await typing('make', 1); tab.router.remove(B); await tick(KEEP_MS + 30_000); computer.clock += KEEP_MS; tab.connect().both(); expect(tab.router.lostInput(S)).toMatchObject({ unsent: 3 });
+  tab.type('ls'); tab.close(); await tick(); tab.line!.both(); await tick(1_000); tab.line!.both();
+  tab.open(); tab.line!.both(); await tick(1_000); tab.type('x'); tab.router.remove(B); await tick(KEEP_MS + 30_000); expect(tab.router.lostInput(S)).toMatchObject({ unsent: 3, maybe: 1 });
+});
+
+it('input that could not be counted is still told when the rest has arrived after all', async () => {
+  const tab = await typing('make', 4); tab.router.remove(B); await tick(KEEP_MS + 30_000); tab.router.noteUnsentInput(S); tab.connect().both();
+  expect(tab.router.lostInput(S)).toBeNull(); expect(tab.router.getInputNotice(S)).toBe('unsent');
+});
+
 it('text given up because of its age stays counted when the person leaves the terminal and comes back', async () => {
   const tab = await typing('make', 1); tab.router.remove(B); tab.type('ls'); await tick(KEEP_MS + 30_000);
   const before = tab.router.lostInput(S); expect(before).toMatchObject({ unsent: 2, maybe: 4 });
   tab.close(); await tick(); expect(tab.router.lostInput(S)).toEqual(before); tab.open(); await tick(); expect(tab.router.lostInput(S)).toEqual(before);
   await tab.gone(); expect((await opened()).missed?.characters).toBe(6);
+});
+
+it('counts what is typed and dropped at once, also on top of an earlier loss', async () => {
+  const tab = await typing('make', 1); tab.router.remove(B); tab.type('abc'); tab.router.forgetHeld(B); expect(tab.router.lostInput(S)).toMatchObject({ unsent: 3, maybe: 4 });
+  tab.type('0123456789'); expect(tab.router.lostInput(S)).toMatchObject({ unsent: 13, maybe: 4 }); expect(tab.router.getInputNotice(S)).toBe('unsent');
+  tab.close(); await tick(); expect(tab.router.lostInput(S)).toMatchObject({ unsent: 13, maybe: 4 }); await tab.gone(); expect((await opened()).missed?.characters).toBe(17);
+});
+
+it('counts what is typed into a session without a connection and without a terminal on the page', async () => {
+  const tab = new Tab(); tab.close(); await tick(); tab.router.subscribeTerminal(S, B, { onScreen() {}, onOutput() {} }); tab.type('ls'); expect(tab.router.lostInput(S)).toMatchObject({ unsent: 2, maybe: 0 });
+});
+
+it('counts a key that the connection itself could not send', async () => {
+  const tab = await typing('', 0), { api } = tab.line!; Object.assign(api, { sendInput: () => { tab.line!.handlers!.onInputEvent!('unsent'); } });
+  tab.type('hé'); expect(tab.router.lostInput(S)).toMatchObject({ unsent: 2 }); expect(tab.router.lostInput(S)?.more).toBeUndefined();
+});
+
+it('says that there was more when a loss has no number', async () => {
+  const tab = await typing('make', 1); tab.router.noteUnsentInput(S); expect(tab.router.lostInput(S)).toBeNull();
+  tab.router.remove(B); await tick(KEEP_MS + 30_000); expect(tab.router.lostInput(S)).toMatchObject({ maybe: 4, more: true });
+  tab.router.dismissInputNotice(S); expect(tab.router.lostInput(S)).toBeNull(); tab.type('x'); await tick(KEEP_MS + 30_000); expect(tab.router.lostInput(S)?.more).toBeUndefined();
+});
+
+it('a loss without a number is still told when the rest has arrived after all, whichever came first', async () => {
+  const tab = await typing('make', 4); tab.router.noteUnsentInput(S); tab.router.remove(B); await tick(KEEP_MS + 30_000); expect(tab.router.getInputNotice(S)).toBe('lost'); tab.connect().both();
+  expect(tab.router.lostInput(S)).toBeNull(); expect(tab.router.getInputNotice(S)).toBe('unsent'); expect(tab.events.at(-1)).toBe('unsent');
+});
+
+it('a loss without a number is told again when the line goes, also when its own notice has long gone', async () => {
+  const tab = await typing('make', 4); tab.router.noteUnsentInput(S); tab.router.remove(B); await tick(KEEP_MS + 30_000); await tick(600_000); tab.connect().both();
+  expect(tab.router.lostInput(S)).toBeNull(); expect(tab.router.getInputNotice(S)).toBe('unsent');
 });

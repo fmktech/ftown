@@ -3,8 +3,8 @@
 import { createRef, type ComponentProps } from "react";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
-import { Terminal, missedInputText, type TerminalHandle } from "@/components/Terminal";
-import type { HeldInputTerminal, TerminalDataHandlers, TerminalInputEvent, TerminalTransportApi, TerminalTransportMode } from "@/lib/direct-transport/contract";
+import { Terminal, lostInputText, missedInputText, type TerminalHandle } from "@/components/Terminal";
+import type { HeldInputTerminal, LostInput, TerminalDataHandlers, TerminalInputEvent, TerminalTransportApi, TerminalTransportMode } from "@/lib/direct-transport/contract";
 
 beforeAll(() => {
   window.matchMedia ??= ((q: string) => ({ matches: false, media: q, onchange: null, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent: () => false })) as unknown as typeof window.matchMedia;
@@ -113,4 +113,33 @@ it("claims only what is known about input from an earlier page", () => {
   expect(missedInputText({ state: "missing", characters: 1, at }, same)).toBe("1 character from 23:58 did not arrive.");
   expect(missedInputText({ state: "unsure", characters: 9, at }, next)).toBe("Up to 9 characters from yesterday 23:58 may not have arrived.");
   expect(missedInputText({ state: "asking", characters: 9, at }, same)).toBe("9 characters from 23:58 not confirmed yet");
+});
+
+it("names both numbers in one line that stays until the person closes it", () => {
+  let lost: LostInput | null = null, changed: (id: string) => void = () => {}; const { transport, change, emit } = show();
+  Object.assign(transport, { lostInput: (id: string) => id === "s2" ? lost : null, onLostInputChange: (cb: (id: string) => void) => { changed = cb; return () => {}; },
+    dismissInputNotice: vi.fn(() => { lost = null; changed("s2"); }) });
+  const set = (next: LostInput | null) => act(() => { lost = next; changed("s2"); });
+  change("s2"); emit("lost"); expect(screen.getByText(LOST)).toBeTruthy();
+  set({ unsent: 284, maybe: 300, answered: false, at: 0 }); const both = "284 characters were not sent, 300 more may not have arrived.";
+  expect(screen.getByText(both)).toBeTruthy(); expect(screen.queryByText(LOST)).toBeNull();
+  for (const event of ["confirmed", "unsent", { dropped: 5 }, "lost"] as const) { emit(event); expect(screen.getByText(both)).toBeTruthy(); }
+  change("s1"); expect(screen.queryByText(both)).toBeNull(); change("s2"); expect(screen.getByText(both)).toBeTruthy();
+  set({ unsent: 294, maybe: 300, answered: false, at: 0 }); expect(screen.getByText("294 characters were not sent, 300 more may not have arrived.")).toBeTruthy();
+  set({ unsent: 544, maybe: 0, answered: true, at: 0 }); expect(screen.getByText("544 characters did not arrive.")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss" })); expect(transport.dismissInputNotice).toHaveBeenCalledWith("s2"); expect(screen.queryByText(/characters|arrived/)).toBeNull();
+});
+
+it("claims only what is known about lost input", () => {
+  const text = (unsent: number, maybe: number, answered = false) => lostInputText({ unsent, maybe, answered, at: 0 });
+  expect(text(1, 0)).toBe("1 character was not sent."); expect(text(1377, 0)).toBe("1,377 characters were not sent.");
+  expect(text(0, 1)).toBe("1 character may not have arrived."); expect(text(0, 300)).toBe("300 characters may not have arrived.");
+  expect(text(1, 1)).toBe("1 character was not sent, 1 more may not have arrived."); expect(text(3, 2, true)).toBe("3 characters did not arrive, 2 more may not have arrived."); expect(text(1, 0, true)).toBe("1 character did not arrive.");
+  expect(lostInputText({ unsent: 2, maybe: 0, answered: false, more: true, at: 0 })).toBe("2 characters were not sent. More was typed and not sent.");
+});
+
+it("shows a loss that came while the terminal was put on the page", () => {
+  let lost: LostInput | null = null; const { transport, change } = show();
+  Object.assign(transport, { lostInput: () => lost, onLostInputChange: () => { lost = { unsent: 2, maybe: 0, answered: false, at: 0 }; return () => {}; } });
+  change("s2"); expect(screen.getByText("2 characters were not sent.")).toBeTruthy();
 });
