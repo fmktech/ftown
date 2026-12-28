@@ -246,13 +246,24 @@ test('a channel that never got a stream is closed itself, and one that waits for
   waiting.tell(); waiting.deliver();
 });
 
+/** Whether a child ended because the library broke its connection. A crash never counts: it is what these tests look for. */
+const brokenByLibrary = (error: { signal?: NodeJS.Signals | null } | null, output: string): boolean => !!error && !error.signal && output.includes(LIBRARY_FAULT);
+
+test('a child that crashed is not started again, whatever the library reported before', () => {
+  const ended = Object.assign(new Error('ended'), { signal: null }), crashed = Object.assign(new Error('crashed'), { signal: 'SIGSEGV' as const });
+  assert.equal(brokenByLibrary(ended, `DTLS recv: ${LIBRARY_FAULT}`), true);
+  assert.equal(brokenByLibrary(crashed, `DTLS recv: ${LIBRARY_FAULT}`), false);
+  assert.equal(brokenByLibrary(ended, 'another error'), false);
+  assert.equal(brokenByLibrary(null, LIBRARY_FAULT), false);
+});
+
 for (const scenario of Object.keys(scenarios)) {
   test(`the native cleanup survives ${scenario}`, async () => {
     const { error, output } = await openDespiteLibraryFault(() => new Promise<{ error: Error | null; output: string } | undefined>(resolve => {
       execFile(process.execPath, ['--expose-gc', '--import', 'tsx', self, '--drop-channels', scenario], { timeout: 60_000 },
         (error, stdout, stderr) => {
           const output = stdout + stderr;
-          if (!error || !output.includes(LIBRARY_FAULT)) return resolve({ error, output });
+          if (!brokenByLibrary(error, output)) return resolve({ error, output });
           noteLibraryFault();
           resolve(undefined);
         });
