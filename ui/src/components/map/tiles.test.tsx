@@ -194,6 +194,11 @@ describe("the phone's list", () => {
       showHidden.mockClear(); fireEvent.click(all.at(-1)!); expect(showHidden).toHaveBeenCalledOnce(); cleanup();
     }
   });
+  it("shows the computer of a manager too when its line is not sure", () => {
+    const unsure = model(), tile = unsure.tiles.get("k0")!; (unsure.tiles as Map<string, MapTile>).set("k0", { ...tile, computer: { ...tile.computer, line: "reconnecting" } });
+    render(<PhoneList onShowHidden={showHidden} model={unsure} actions={actions} onOpenNote={openNote} />);
+    expect(row("Kiosk lead").querySelector(".m2-row-computer")!.textContent).toBe("Wren, reconnecting"); expect(button(/^Kiosk lead, .*, Wren: reconnecting\. Open$/)).toBeTruthy();
+  });
   it("tells an account that is not the usual one, also of a manager", () => {
     list([], demo => { demo.sessions.find(({ id }) => id === "k0")!.account = "studio"; demo.sessions.find(({ id }) => id === "t2")!.account = "default"; });
     expect(row("Kiosk lead").querySelector(".m2-row-computer")!.textContent).toBe("studio"); expect(button(/^Kiosk lead, .*, account studio\. Open$/)).toBeTruthy(); expect(screen.queryByRole("button", { name: /account default/ })).toBeNull();

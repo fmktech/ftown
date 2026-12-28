@@ -15,8 +15,8 @@ const waits = (note: MapNote) => WAITS.includes(note.kind);
 interface RowProps { tile: MapTile; actions: MapActions; onOpenNote: NoteProps["onOpen"] }
 const Row = memo(function Row({ tile, actions, onOpenNote }: RowProps) {
   const { session, name, children, below, unfolded, sentence } = tile, folded = below.length > 0 && !unfolded;
-  // The computer of a manager says little, unless it is away.
-  const computer = !children.length || tile.computer.path === "offline" ? tile.computer : undefined, account = accountOf(session);
+  // The computer of a manager says little, unless it is away or its line is not sure.
+  const computer = !children.length || tile.computer.path === "offline" || tile.computer.line ? tile.computer : undefined, account = accountOf(session);
   return <>
     <div className={`m2-row m2-is-${tile.state}`}>
       <button type="button" className="m2-row-open" data-open="" aria-label={`${name}, ${tile.stateText}${children.length ? `, ${workersOf(children.length)}` : ""}${computer ? `, ${computerText(computer)}` : ""}${account ? `, account ${account}` : ""}. Open`} onClick={() => actions.openAgent(session.id)}>
