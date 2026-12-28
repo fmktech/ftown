@@ -42,7 +42,7 @@ export async function networkWith(t: TestContext, accounts: Record<string, strin
       sharing.sync.pack = (name, hash, to) => { hooks.packed?.(id, to); return pack(name, hash, to); };
       const { clean } = sharing, { current } = sharing.sync;
       sharing.clean = (request, asked) => clean(request, async () => { await hooks.questions?.(id, 'before'); const names = await asked!(); await hooks.questions?.(id, 'after'); return names; });
-      sharing.sync.current = edits => { if (edits !== 'look') hooks.looking?.(id); return current(edits); };
+      sharing.sync.current = edits => { if (edits !== 'look' && edits !== 'held') hooks.looking?.(id); return current(edits); };
       const sync = createSkillSync({ bridgeId: id, home, sharing, ...limits,
         peers: { list: () => ids.filter(other => other !== id && !gone.has(other) && !gone.has(`${id} ${other}`)).map(other => ({ bridgeId: other, label: other })), allowed: async () => async () => {},
           connect: async peer => !away.has(id) && !away.has(peer.bridgeId), linked: peer => !away.has(id) && !away.has(peer.bridgeId), turn: () => () => {},
