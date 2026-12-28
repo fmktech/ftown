@@ -13,8 +13,8 @@ const channelsUntilCleanup: DataChannel[][] = [];
 after(() => { cleanup(); channelsUntilCleanup.length = 0; });
 
 // libdatachannel 0.24.6 (node-datachannel 0.33.7) breaks about one connection in 10,000 on a busy machine: the first message of the DTLS
-// handshake can arrive before the offering side has set its MTU (paullouisageneau/libdatachannel#1657, fixed in 0.24.7). In ftown a browser
-// makes the offer; only here the library does. To be removed with a node-datachannel that contains the fix.
+// handshake can arrive before the offering side has set its MTU (paullouisageneau/libdatachannel#1657, fixed in 0.24.7). For a browser
+// session the browser makes the offer, in these tests the library does. To be removed with a node-datachannel that contains the fix.
 let handshakeFaults = 0;
 initLogger('Error', (_level, message) => { if (message.includes('Handshake failed: fatal I/O error')) handshakeFaults++; });
 
