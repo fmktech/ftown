@@ -557,6 +557,8 @@ program
     let workspaceBrowserGateway: Awaited<ReturnType<typeof startWorkspaceBrowserGateway>>;
     let stopWorkspace: (() => void) | undefined;
     let workspaceRendezvous: ReturnType<typeof attachWorkspaceRendezvous> | undefined;
+    // Here, because links open and questions arrive while the rest still starts.
+    let ready = false;
     let portForwarder: PortForwarder | undefined;
     let browserRelay: ReturnType<typeof startBrowserRelay> | undefined;
     let browserRtc: ReturnType<typeof createBrowserRtcAnswerer> | undefined;
@@ -1279,7 +1281,6 @@ program
       })]).finally(release);
     };
 
-    let ready = false;
     let shutdownRun: Promise<void> | undefined;
     const modelRouting = createRealModelRoutingService(homedir());
     const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
