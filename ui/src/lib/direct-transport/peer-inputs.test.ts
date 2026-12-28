@@ -104,10 +104,25 @@ it('a computer that does not number input gets every letter at once', () => {
 });
 
 it('all but letters goes alone, at once, behind the letters before it', () => {
-  for (const key of ['\r', '\t', '\x7f', '\x1b[A', '\x1b', '\x03', '\x1b[200~pasted\x1b[201~', 'a word that a keyboard of a phone puts in', 'two\nlines', '\x1b[I']) {
+  for (const key of ['\r', '\t', '\x7f', '\x1b[A', '\x1b', '\x03', '\x1b[200~pasted\x1b[201~', 'two\nlines', '\x1b[I']) {
     slowLine(); type('ab'); inputs.input('a', key); type('c');
     expect(typed()).toEqual([['ab', 2], [key, 3]]); vi.advanceTimersByTime(200); expect(typed().at(-1)).toEqual(['c', 4]);
   }
+});
+
+it('a word that comes in one piece goes at once and takes the waiting letters with it, in order', () => {
+  for (const word of ['hello', 'hi', 'olá ', '👍🏽', 'two words, spoken']) {
+    slowLine(); inputs.input('a', word); expect(typed()).toEqual([[word, 2]]);
+    type('ab'); expect(typed()).toHaveLength(1); inputs.input('a', word); expect(typed()).toEqual([[word, 2], ['ab' + word, 3]]);
+    type(' '); vi.advanceTimersByTime(199); expect(typed()).toHaveLength(2); vi.advanceTimersByTime(1); expect(typed().at(-1)).toEqual([' ', 4]); inputs.end();
+  }
+});
+
+it('one character of two halves is a letter, and waits', () => { slowLine(); inputs.input('a', '👍'); inputs.input('a', 'é'); expect(typed()).toEqual([]); vi.advanceTimersByTime(200); expect(typed()).toEqual([['👍é', 2]]); });
+
+it('text too long to take the letters with it goes alone, at once, behind them', () => {
+  slowLine(); type('ab'); inputs.input('a', 'x'.repeat(99)); expect(typed()).toEqual([['ab', 2], ['x'.repeat(99), 3]]);
+  type('c'); inputs.input('a', 'y'.repeat(5_000)); expect(typed().slice(2)).toEqual([['c', 4], ['y'.repeat(5_000), 5]]);
 });
 
 it('no more than 100 letters go together', () => { slowLine(); type('x'.repeat(250)); vi.advanceTimersByTime(200); expect(typed().map(([data]) => (data as string).length)).toEqual([100, 100, 50]); });

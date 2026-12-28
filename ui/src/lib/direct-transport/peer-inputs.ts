@@ -11,9 +11,11 @@ const TOGETHER_PART = 10;
 const TOGETHER_MOST_MS = 500;
 /** More at once could look like a paste to a program. */
 const TOGETHER_CHARS = 100;
-/** Enter and all other keys go alone: with a letter in front of it a program can take Enter for a pasted line. Longer text was not typed letter by letter. */
+/** Enter and all other keys go alone: with a letter in front of it a program can take Enter for a pasted line. */
 // eslint-disable-next-line no-control-regex
-const LETTERS = /^[^\x00-\x1f\x7f-\x9f]{1,16}$/;
+const TEXT = /^[^\x00-\x1f\x7f-\x9f]+$/;
+/** Only this waits. A word that comes in one piece, suggested, swiped or spoken, goes at once: nothing follows it soon. */
+const isLetter = (text: string) => text.length <= 2 && [...text].length === 1;
 
 /** Everything one connection does about input: it attaches terminals, sends what they type, and finds out what arrived. */
 export class PeerInputs {
@@ -64,11 +66,12 @@ export class PeerInputs {
 
   input(sessionId: string, data: string, typed = isTypedInput(data)): void {
     const writer = this.writers.get(sessionId);
-    if (writer && typed && LETTERS.test(data)) {
-      if (writer.addTo(this, data, TOGETHER_CHARS)) return;
+    if (writer && typed && TEXT.test(data)) {
+      const letter = isLetter(data);
+      if (writer.addTo(this, data, TOGETHER_CHARS)) { if (!letter) this.go(sessionId); return; }
       this.go(sessionId);
       const { answerMs, open } = this.confirmation;
-      if ((answerMs > SLOW_MS || open >= SLOW_INPUTS) && writer.collect(this, data, () => this.go(sessionId))) {
+      if (letter && (answerMs > SLOW_MS || open >= SLOW_INPUTS) && writer.collect(this, data, () => this.go(sessionId))) {
         if (!this.together.size) this.watchPage(true);
         this.together.set(sessionId, setTimeout(() => this.go(sessionId), Math.min(TOGETHER_MOST_MS, Math.max(SLOW_MS, answerMs) / TOGETHER_PART)));
         return;
