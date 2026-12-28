@@ -27,6 +27,6 @@ export function noteTicketChange(db: DatabaseSync, ticketId: string): void {
 /** Tickets without a known change are left out: untouched since the update, or changed by an older version. */
 export function readTicketChanges(db: DatabaseSync): Map<string, string> {
   if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='ticket_changes'").get()) return new Map();
-  return new Map(db.prepare('SELECT ticket_id, changed_at FROM ticket_changes').all()
+  return new Map(db.prepare('SELECT ticket_id, changed_at FROM ticket_changes JOIN tickets ON tickets.id=ticket_id').all()
     .map(row => [String(row.ticket_id), String(row.changed_at)]));
 }

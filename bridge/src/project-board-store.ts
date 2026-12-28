@@ -208,6 +208,8 @@ function queueChanges(db: DatabaseSync, before: Map<string, Routing>, board: Pro
 }
 
 function linkWorker(db: DatabaseSync, session: string, ticket: string): void {
+  const previous = db.prepare('SELECT ticket_id FROM ticket_sessions WHERE session_id=? AND ticket_id<>?').get(session, ticket);
+  if (previous) noteTicketChange(db, String(previous.ticket_id));
   const link = db.prepare(`
     INSERT INTO ticket_sessions (session_id, ticket_id) VALUES (?, ?)
     ON CONFLICT(session_id) DO UPDATE SET ticket_id=excluded.ticket_id WHERE ticket_id<>excluded.ticket_id
