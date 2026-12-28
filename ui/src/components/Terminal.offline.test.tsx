@@ -63,3 +63,18 @@ it("does not attach to an offline computer, blocks input, and attaches once it r
   act(() => { ref.current?.sendInput("ls\r"); });
   expect(transport.sendInput).toHaveBeenCalledWith("s1", "ls\r");
 });
+
+it("says when a lost computer waits before the next try, and lets the person ask for it", async () => {
+  const { Terminal } = await import("@/components/Terminal");
+  const onHurry = vi.fn(), notice = "laptop is offline. Reconnects automatically.";
+  const props = { transport: makeTransport() as unknown as TerminalTransportApi, sessionId: "s1", bridgeId: "b1", isRunning: false, offlineNotice: notice, onHurry };
+  const { rerender } = render(<Terminal {...props} />);
+  expect(screen.queryByRole("button", { name: "Try now" })).toBeNull();
+  rerender(<Terminal {...props} waiting="long" />);
+  expect(screen.getByText(/broke several times, so ftown waits/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Try now" }));
+  expect(onHurry).toHaveBeenCalledOnce();
+  rerender(<Terminal {...props} waiting="asked" />);
+  expect(screen.getByText("Trying again soon.")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Try now" })).toBeNull();
+});
