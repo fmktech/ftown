@@ -1,5 +1,6 @@
 import { memo } from "react";
 import { Icon, Mark } from "./icons";
+import { NewAgent } from "./NewAgent";
 import { ProjectPicture, isBad, same, stateWord } from "./pieces";
 import type { ProjectHeadProps } from "./types";
 import "./tiles.css";
@@ -17,7 +18,7 @@ export const ProjectHead = memo(function ProjectHead({ project, actions }: Proje
       })}</ul>
       <div className="m2-project-tools">
         {boards > 0 && <button type="button" className="m2-button" aria-label={`Board of ${name}`} title="Board" onClick={() => actions.openBoard(name)}><Icon name="board" /></button>}
-        <button type="button" className="m2-button" aria-label={name ? `New agent in ${name}` : "New agent without a project"} title="New agent here" onClick={() => actions.newAgent(name)}><Icon name="plus" /></button>
+        <NewAgent name={name ? `New agent in ${name}` : "New agent without a project"} title="New agent here" project={name} actions={actions}><Icon name="plus" /></NewAgent>
         {name && <button type="button" className="m2-button" aria-label={`Settings of ${name}`} title="Project settings" onClick={() => actions.openProjectSettings(name)}><Icon name="gear" /></button>}
       </div>
     </header>

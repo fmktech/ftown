@@ -5,9 +5,9 @@ import { blockReasonLabel, blockResetClock } from "../SessionBlockBadge";
 import { inboxItemKey, isWithParent, type InboxEntry } from "../SessionInbox";
 import type { MapComputer, MapInput, MapModel, MapNote, MapProject, MapTile, NoteKind, TileState } from "./types";
 
-export const STATES: readonly TileState[] = ["asks", "stuck", "failed", "review", "working", "handed", "starting", "idle", "done", "offline"];
+export const STATES: readonly TileState[] = ["asks", "stuck", "failed", "review", "blocked", "working", "handed", "starting", "idle", "done", "offline"];
 const NOTES: readonly NoteKind[] = ["question", "stuck", "review", "parent", "finished"];
-const WORDS: Record<TileState, string> = { asks: "asks you", stuck: "stuck", failed: "failed", review: "to review", working: "working", handed: "with its manager", starting: "starting", idle: "idle", done: "done", offline: "offline" };
+const WORDS: Record<TileState, string> = { asks: "asks you", stuck: "stuck", failed: "failed", review: "to review", blocked: "blocked", working: "working", handed: "with its manager", starting: "starting", idle: "idle", done: "done", offline: "offline" };
 
 export const agentName = (session: Session) => session.name || session.prompt?.slice(0, 36) || "Session";
 const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
@@ -44,6 +44,8 @@ function stateOf(session: Session, activity: SessionActivity | undefined, asks: 
   // A worker hands its work to its manager; only an agent without one waits here for the person.
   if (card?.state === "waiting_review") return worker ? "handed" : "review";
   if (card?.state === "done") return "done";
+  // By another agent or something outside: that a person is asked was looked at above.
+  if (card?.state === "blocked") return "blocked";
   return card?.state === "working" && activity?.activity !== "idle" ? "working" : "idle";
 }
 
@@ -102,7 +104,7 @@ export function buildMapModel({ sessions, activity, inbox, projects, computerOf,
     return { session, project: projectOf.get(id) ?? session.projectName ?? "", name: agentName(session), state, computer: computers.get(id)!, children, below: count(below.map(from => states.get(from)!)), unfolded: open, ...(progress && { progress }),
       stateText: reset ? `stuck until ${reset}` : state === "working" && progress && progress.total > 1 ? `working, ${progress.done} of ${progress.total}`
         : state === "idle" && !doing ? "running" : WORDS[state], // Nothing is known of what it does, a plain shell for example.
-      sentence: oneLine(session.card?.headline || (state === "working" ? doing?.statusText ?? "" : "")),
+      sentence: oneLine(session.card?.headline || (state === "blocked" ? session.card?.blockedOn?.text : undefined) || (state === "working" ? doing?.statusText ?? "" : "")),
       // News may not push away what waits: one is enough, the others are in the inbox.
       notes: NOTES.flatMap(kind => notes.filter(item => item.kind === kind).slice(0, kind === "finished" ? 1 : undefined)) };
   }

@@ -1,5 +1,6 @@
 import "./bars.css";
 import { Icon, Mark, type IconName } from "./icons";
+import { NewAgent } from "./NewAgent";
 import type { BarsProps, MapModel, TileState } from "./types";
 
 type Kind = keyof MapModel["waiting"];
@@ -44,7 +45,7 @@ export function Bars({ waiting, news, online, computers, actions, onNext, onFit,
       <Tool icon="plus" className="m2-wide" name="Larger" keys="+" onClick={() => onZoom(1.25)} />
       {workers && onWorkers && <Tool icon={workers === "folded" ? "team" : "fold"} className="m2-wide" name={workers === "folded" ? "Show all workers" : "Fold all workers"} keys="Shift+W" onClick={onWorkers} />}
       <Tool icon="find" name="Find an agent" onClick={onSearch} />
-      <button type="button" className="m2-button m2-new" aria-label="New agent" aria-keyshortcuts="N" title="New agent (N)" onClick={() => actions.newAgent("")}><Icon name="plus" /><Icon name="user" small /></button>
+      <NewAgent name="New agent" title="New agent (N)" keys="N" className="m2-new" project="" actions={actions}><Icon name="plus" /><Icon name="user" small /></NewAgent>
     </div>
   </>;
 }

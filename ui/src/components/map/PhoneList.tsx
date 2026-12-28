@@ -1,5 +1,6 @@
 import { memo, useState } from "react";
 import { Icon, Mark } from "./icons";
+import { NewAgent } from "./NewAgent";
 import { Note, Notes } from "./Note";
 import { ComputerSign, FoldButton, ProjectPicture, PullRequestSign, StateLine, Summary, same, workersOf } from "./pieces";
 import type { MapActions, MapModel, MapNote, MapProject, MapTile, NoteKind, NoteProps, PhoneListProps } from "./types";
@@ -40,7 +41,7 @@ function Project({ project, model, actions, onOpenNote }: { project: MapProject;
     <header>
       <ProjectPicture name={name} /><h2>{shown}</h2>
       {project.boards > 0 && <button type="button" className="m2-button" aria-label={`Board of ${name}`} onClick={() => actions.openBoard(name)}><Icon name="board" /></button>}
-      <button type="button" className="m2-button" aria-label={name ? `New agent in ${name}` : "New agent without a project"} onClick={() => actions.newAgent(name)}><Icon name="plus" /></button>
+      <NewAgent name={name ? `New agent in ${name}` : "New agent without a project"} project={name} actions={actions}><Icon name="plus" /></NewAgent>
       {name && <button type="button" className="m2-button" aria-label={`Settings of ${name}`} onClick={() => actions.openProjectSettings(name)}><Icon name="gear" /></button>}
     </header>
     {!roots.length && <p className="m2-empty">No agents yet</p>}

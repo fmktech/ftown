@@ -1,8 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Bars } from "./Bars";
 import { Menu, type MenuActions, type MenuProps } from "./Menu";
+import { NoStart } from "./NewAgent";
 import { NotePanel, type NotePanelProps } from "./NotePanel";
 import { PhoneList } from "./PhoneList";
 import { ProjectHead } from "./ProjectHead";
@@ -41,7 +42,7 @@ export interface MapPageProps {
 export function MapPage({ model, actions, look, hidden = false, phone, menu, onAllWorkers, inboxOpen, inbox, onSearch, notes, surface, camera, onCamera, last, about, empty }: MapPageProps) {
   const [menuOpen, setMenuOpen] = useState(false), [open, setOpen] = useState<{ note: MapNote; opener: HTMLElement }>();
   const onOpenNote = useCallback((note: MapNote, opener: HTMLElement) => setOpen({ note, opener }), []), closeNote = useCallback(() => setOpen(undefined), []);
-  const page = useRef<HTMLDivElement>(null), turn = useRef<Partial<Record<keyof MapModel["waiting"], string>>>({});
+  const noStart = useContext(NoStart), page = useRef<HTMLDivElement>(null), turn = useRef<Partial<Record<keyof MapModel["waiting"], string>>>({});
   const tiles = [...model.tiles.values()], managers = tiles.filter(tile => tile.children.length > 0);
   const workers = managers.some(tile => tile.unfolded) ? "shown" as const : "folded" as const;
   const news = tiles.some(tile => tile.notes.some(note => note.kind === "finished"));
@@ -86,7 +87,9 @@ export function MapPage({ model, actions, look, hidden = false, phone, menu, onA
     else if (letter === "q") actions.openInbox();
     else if (letter === "n") {
       const on = (event.target as HTMLElement).closest<HTMLElement>("[data-tile]")?.dataset.tile;
-      actions.newAgent((on && model.tiles.get(on)?.project) || "");
+      // Without a computer the button in the bar says why.
+      if (noStart) page.current?.querySelector<HTMLElement>(".m2-new")?.click();
+      else actions.newAgent((on && model.tiles.get(on)?.project) || "");
     } else if (event.key === "/") onSearch();
     else return;
     event.preventDefault();

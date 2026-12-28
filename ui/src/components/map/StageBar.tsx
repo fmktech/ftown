@@ -1,4 +1,5 @@
 import type { TerminalNow } from "../Terminal";
+import type { Elsewhere } from "./elsewhere";
 import { Icon, Mark, type IconName } from "./icons";
 import type { MapActions, MapComputer, MapTile } from "./types";
 import "./stage.css";
@@ -19,6 +20,8 @@ export interface StageBarProps {
   onBack?: () => void;
   /** Other agents that wait for the person: the map with its notes is covered now. */
   others?: { count: number; onOpen: () => void };
+  /** What is wrong with other computers. The map says it, and is covered now. */
+  elsewhere?: Elsewhere;
   /** Only for an agent that has ended. */
   relaunch?: { label: string; run: () => void; disabled?: boolean };
   /** Missing while there is no room for a second side. */
@@ -26,7 +29,7 @@ export interface StageBarProps {
 }
 
 /** The thin bar over an open terminal. */
-export function StageBar({ tile, color, look, now, actions, onBack, others, relaunch, onSplit }: StageBarProps) {
+export function StageBar({ tile, color, look, now, actions, onBack, others, elsewhere, relaunch, onSplit }: StageBarProps) {
   const { session, computer } = tile, path = PATH[computer.path], connection = now.connection ?? path.words;
   const button = (icon: IconName, label: string, onClick: (event: React.MouseEvent<HTMLButtonElement>) => void, className = "", disabled = false) =>
     <button type="button" className={`m2-button ${className}`} aria-label={label} title={label} disabled={disabled} onClick={onClick}><Icon name={icon} /></button>;
@@ -47,6 +50,7 @@ export function StageBar({ tile, color, look, now, actions, onBack, others, rela
           {away ? <span className="m2-stage-problem" title={`${computer.name} is offline`}><span className="m2-stage-who">{computer.name} is </span>offline</span>
             : now.problem ? <span className="m2-stage-problem" role="status">{now.problem}</span> : <span className="m2-stage-state" title={tile.sentence || undefined}>{tile.stateText}</span>}
           {steps && !away && <span className="m2-stage-steps" role="img" aria-label={`${steps.done} of ${steps.total} steps`} title={`${steps.done} of ${steps.total} steps`}><i style={{ width: `${Math.min(100, Math.max(0, steps.done / steps.total * 100))}%` }} /></span>}
+          {elsewhere && onBack && <button type="button" className="m2-stage-elsewhere" aria-label={`${elsewhere.detail} Back to the map`} title={`${elsewhere.detail} Back to the map`} onClick={onBack}><Icon name="off" small /><span>{elsewhere.text}</span></button>}
         </div>
         <button type="button" className="m2-button m2-stage-computer" data-off={away || undefined} aria-label={`${computer.name}, ${connection}`}
           title={[`${computer.name}, ${connection}`, now.tokens].filter(Boolean).join("\n")} onClick={actions.openComputers}>

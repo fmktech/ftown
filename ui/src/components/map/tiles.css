@@ -155,7 +155,8 @@
 .m2 .m2-phone-project > header { display: flex; align-items: center; gap: 2px; min-height: 50px; padding-left: 6px; }
 .m2 .m2-phone-project > header h2 { flex: 1; min-width: 0; margin: 0 0 0 8px; font-size: 20px; font-weight: 700; line-height: 1.15; letter-spacing: -.01em; overflow-wrap: anywhere; }
 .m2 .m2-phone .m2-picture { width: 30px; height: 30px; border-width: 2px; border-radius: 10px; font-size: 17px; }
-.m2 .m2-phone .m2-empty { margin: 0; padding: 6px 10px 10px; font-size: 15px; }
+.m2 .m2-phone .m2-empty { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; padding: 6px 10px 10px; font-size: 15px; }
+.m2 .m2-phone .m2-empty button { color: var(--m2-ink); }
 .m2 .m2-row { display: flex; align-items: center; gap: 4px; min-height: 60px; margin-top: 7px; padding-right: 6px; border: 2.5px solid var(--m2-border); border-left: 12px solid var(--m2-color); border-radius: 14px; background: var(--m2-card); }
 .m2 .m2-row.m2-is-offline { border-left-color: color-mix(in srgb, var(--m2-color) 45%, #a9adb8); }
 .m2 .m2-row-open { flex: 1; min-width: 0; min-height: 56px; padding: 8px 4px 8px 10px; }
