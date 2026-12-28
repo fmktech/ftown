@@ -96,9 +96,11 @@ it("drops it when the session has ended", async () => {
   expect(screen.queryByTestId("held-input")).toBeNull(); expect(s.router.heldText("s1")).toBe("");
 });
 
-it("says that input was not sent when no screen was there to type it for", () => {
+it("keeps text when no screen was there to type it for, but says that a key alone was not sent", () => {
   const router = new WorkspaceTerminalTransport(), ref = createRef<TerminalHandle>();
   render(<Terminal ref={ref} transport={router} sessionId="s1" bridgeId="b1" {...OFFLINE} />);
-  act(() => ref.current!.sendInput("a"));
+  act(() => ref.current!.sendInput("\x03"));
   expect(screen.getByText("1 character was not sent.")).toBeTruthy(); expect(screen.queryByTestId("held-input")).toBeNull();
+  act(() => ref.current!.sendInput("a"));
+  expect(screen.getByTestId("held-input").textContent).toContain("1 character not sent"); expect(button("Send")!.disabled).toBe(true); expect(button("Discard")).toBeTruthy();
 });

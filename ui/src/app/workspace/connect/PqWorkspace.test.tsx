@@ -6,9 +6,10 @@ import type { WorkspaceSnapshot } from '../../../../../bridge/src/workspace/pq/l
 import { PqWorkspace } from './PqWorkspace';
 import { refreshDeviceRoster, rosterAwaited } from '@/lib/pq/workspace-connection';
 import { loadRoster } from '@/lib/pq/ledger-store';
+import { WasmLoadError } from '@/lib/pq/wasm';
 import { listDevices, loadDevice } from '@/lib/pq/device-store';
 import { StorageSilentError } from '@/lib/storage-wait';
-import type { StartGuard } from '@/lib/start-guard';
+import { startGuardScript, type StartGuard } from '@/lib/start-guard';
 
 const device = { workspaceId: 'workspace', key: 'w', state: 'enrolled', label: 'Browser' };
 function roster(labels: string[], revision: number) {
@@ -20,7 +21,7 @@ const web = vi.hoisted(() => ({ silent: false, back: () => {} }));
 vi.mock('@/lib/pq/web-reach', () => ({ askWeb: async () => {}, webSilent: () => web.silent, webTrouble: () => web.silent, onWebReach: () => () => {}, onWebBack: (listener: () => void) => { web.back = listener; return () => {}; } }));
 vi.mock('./ConnectedWorkspace', () => ({ BridgeConnectionDialog: ({ onCancel, onConnected, member, opened }: { onCancel(): void; onConnected(workspace: unknown): void; member: { id: string }; opened: { current?: unknown } }) => <dialog open aria-label={`${member.id} ${opened.current ? 'open already' : 'to connect'}`}><button onClick={onCancel}>Cancel</button><button onClick={() => onConnected({ connectAvailable() {}, updateRoster() {}, dispose() {}, hasOpenSession: () => false, ...held.workspace })}>Connected</button></dialog>, ConnectedWorkspace: ({ onDisconnect }: { onDisconnect(): void }) => <button onClick={onDisconnect}>Disconnect</button> }));
 vi.mock('@/lib/pq/device-store', () => ({ listDevices: vi.fn(async () => [{ ok: true, device }]), loadDevice: vi.fn() }));
-vi.mock('@/lib/pq/wasm', () => ({ loadPageWasm: async () => ({}) }));
+vi.mock('@/lib/pq/wasm', async original => ({ ...await original<object>(), loadPageWasm: async () => ({}) }));
 vi.mock('@/lib/pq/ledger-store', () => ({ loadRoster: vi.fn(async () => roster(['Laptop', 'Desktop', 'Server'], 1)) }));
 const tabs = vi.hoisted(() => ({ connected: vi.fn(async (_workspace: string) => 0), hold: vi.fn((_workspace: string) => () => {}) }));
 vi.mock('@/lib/pq/open-tabs', async actual => { const real = await actual<typeof import('@/lib/pq/open-tabs')>();
@@ -194,6 +195,26 @@ it('reloads for a storage that stays silent, but not over an invitation with a h
   render(<PqWorkspace savedGateway={false} invitation={{ workspaceId: 'workspace', inviteId: 'i' } as never} onInvitation={vi.fn()} />);
   await vi.waitFor(() => expect(page.show).toHaveBeenCalledWith('storage'));
   expect(page.recover).not.toHaveBeenCalled();
+});
+
+it('a part of the app that does not arrive is asked for until it is there, and nobody is told to pair this browser', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  let hidden = false; const looks = vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);
+  // The real guard: the app runs, so it no longer acts by itself.
+  new Function(startGuardScript('build'))(); window.__ftownStart!.started(); const note = vi.spyOn(window.__ftownStart!, 'note');
+  try {
+    vi.mocked(listDevices).mockClear().mockRejectedValue(new WasmLoadError('no network'));
+    render(<PqWorkspace savedGateway={false} invitation={null} onInvitation={vi.fn()} />);
+    await act(() => vi.advanceTimersByTimeAsync(180_000));
+    // After 1, 3 and 6 s, then every 10 s.
+    expect(listDevices).toHaveBeenCalledTimes(21); expect(note).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('status').textContent).toBe('Opening…'); expect(screen.getByRole('button', { name: 'Reload' })).toBeTruthy(); expect(screen.queryByText(/Scan an invitation/)).toBeNull();
+    hidden = true; await act(() => vi.advanceTimersByTimeAsync(120_000)); expect(listDevices).toHaveBeenCalledTimes(21);
+    hidden = false; await act(async () => { fireEvent(document, new Event('visibilitychange')); await vi.advanceTimersByTimeAsync(10); }); expect(listDevices).toHaveBeenCalledTimes(22);
+    vi.mocked(listDevices).mockResolvedValue([{ ok: true, device }] as never);
+    await act(async () => { fireEvent(window, new Event('online')); await vi.advanceTimersByTimeAsync(10); });
+    expect(listDevices).toHaveBeenCalledTimes(23); expect(screen.getByRole('button', { name: 'Laptop' })).toBeTruthy();
+  } finally { looks.mockRestore(); vi.mocked(listDevices).mockReset().mockResolvedValue([{ ok: true, device }] as never); delete window.__ftownStart; vi.useRealTimers(); }
 });
 
 it('ends its tries with a sentence and a button when no computer answers, and goes on when one does', async () => {

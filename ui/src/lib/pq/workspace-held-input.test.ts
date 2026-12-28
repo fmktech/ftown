@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HeldInputView, TerminalDataHandlers, TerminalInputEvent, TerminalTransportApi } from "../direct-transport/contract";
 import { FORGET_MS, HOLD_MS } from "./held-input";
 import { HANDOVER_MS, RUN_MS, TERMINAL_FIRST_MS, WorkspaceTerminalTransport } from "./workspace-terminal-transport";
@@ -485,6 +485,14 @@ it("calls the line quiet when the terminal is drawn and nobody has typed for two
   term.close(); await wait(0); const none = state(); await wait(2500); expect(none.quiet).toBe(false); await wait(750); expect(none.quiet).toBe(true);
 });
 
+it("a terminal counts as opening from the connection until its screen is drawn", async () => {
+  expect(router.opening()).toBe(false);
+  router.remove("b"); expect(router.opening()).toBe(false); // no connection: it may never come
+  reconnect("question 1"); expect(router.opening()).toBe(true);
+  term.draw(); expect(router.opening()).toBe(false);
+  router.remove("b"); reconnect("question 1"); term.close(); await vi.advanceTimersByTimeAsync(1000); expect(router.opening()).toBe(false);
+});
+
 /** What the page asks at the beginning of a connection, and what of it may already go. */
 function early() {
   const go = { list: false, seen: false, unseen: false }, since = Date.now();
@@ -522,4 +530,52 @@ it("a terminal that somebody picks in that second goes before what nobody sees",
 
 it("a terminal of a computer that is not connected holds nothing up", async () => {
   router.remove("b"); const go = early(); await wait(0); expect(go).toMatchObject({ list: true, seen: true });
+});
+
+describe("a terminal that never showed a screen", () => {
+  /** Shown while its computer is away; `attach` is what the page does once the computer is online there. */
+  const opened = () => {
+    router.remove("b"); let text: string | null = null; const steps: Array<() => void> = [], views: (HeldInputView | null)[] = [], events: TerminalInputEvent[] = [];
+    const hide = router.showTerminal("n", "b", { screen: () => text, drawn: done => { steps.push(done); }, heldInput: view => { views.push(view); }, unsent: notice => { events.push(notice ?? "unsent"); } });
+    return { events, hide, get view() { return views.at(-1); }, type: (...keys: string[]) => { for (const key of keys) router.sendInput("n", key); }, draw: () => { for (const step of steps.splice(0)) step(); },
+      attach: () => router.subscribeTerminal("n", "b", { onScreen: data => { steps.push(() => { text = data; }); }, onOutput() {}, onInputEvent: event => { events.push(event); } }) };
+  };
+
+  it("keeps text typed while the computer is away, and sends it only when the person says so", () => {
+    const n = opened(); n.type("l", "s", "\r"); expect(n.view).toMatchObject({ state: "waiting", characters: 3 }); expect(n.events).not.toContain("unsent"); expect(router.heldText("n")).toBe("ls\r");
+    const next = connection(); router.add("b", next.api); n.attach(); expect(n.view).toMatchObject({ canSend: false });
+    next.handlers.onScreen("$ "); n.draw(); expect(next.sent).toEqual([]); expect(n.view).toMatchObject({ canSend: true });
+    router.sendHeld("n"); router.sendHeld("n"); expect(next.sent).toEqual(["l", "s", "\r"]); expect(n.view).toBeNull();
+  });
+
+  it("keeps it also when the computer is connected but the page has not attached the terminal yet", () => {
+    const n = opened(), next = connection(); router.add("b", next.api); n.type("ls"); expect(n.view).toMatchObject({ state: "waiting", characters: 2 });
+    n.attach(); next.handlers.onScreen("$ "); n.draw(); expect(next.sent).toEqual([]); router.sendHeld("n"); expect(next.sent).toEqual(["ls"]);
+  });
+
+  it("lets nothing go past it while the first screen is on its way", () => {
+    const n = opened(), next = connection(); n.type("make"); router.add("b", next.api); n.attach(); vi.advanceTimersByTime(RUN_MS + 1_000); n.type("x"); expect(next.sent).toEqual([]);
+    next.handlers.onScreen("$ "); n.draw(); expect(next.sent).toEqual([]); router.sendHeld("n"); expect(next.sent).toEqual(["make", "x"]);
+  });
+
+  it("changes nothing at an ordinary opening: input goes straight on before the first screen", () => {
+    const n = opened(), next = connection(); router.add("b", next.api); n.attach(); n.type("l"); expect(next.sent).toEqual(["l"]); expect(n.view ?? null).toBeNull();
+  });
+
+  it.each([["Ctrl-C", "\x03"], ["Esc", "\x1b"], ["Enter", "\r"], ["Tab", "\t"], ["Backspace", "\x7f"], ["an arrow", "\x1b[A"], ["an arrow in a program", "\x1bOA"], ["F5", "\x1b[15~"], ["Shift+Tab", "\x1b[Z"], ["Ctrl+arrow", "\x1b[1;5C"], ["Alt+b", "\x1bb"], ["an empty paste", "\x1b[200~\x1b[201~"]])("does not keep %s alone", (_name, key) => {
+    const n = opened(); n.type(key); expect(n.view ?? null).toBeNull(); expect(n.events).toEqual(["unsent"]);
+  });
+
+  it.each([["a stop key behind its text, with its name", ["make deploy", "\x03"], { characters: 12, key: "Ctrl-C" }], ["the lines of a paste", ["one\rtwo\rthree"], { lines: 3 }], ["a marked paste", ["\x1b[200~a paste\x1b[201~"], {}]])("keeps %s", (_name, keys, view) => {
+    const n = opened(); n.type(...keys); expect(n.view).toMatchObject({ state: "waiting", ...view }); expect(router.heldText("n")).toBe(keys.join(""));
+  });
+
+  it("forgets it after five minutes, and drops it with a notice when the session is left", () => {
+    const n = opened(); n.type("ls"); vi.advanceTimersByTime(FORGET_MS + 1); expect(n.view).toBeNull(); expect(n.events).toEqual([{ dropped: 2 }]);
+    n.type("pw"); expect(n.view).toMatchObject({ characters: 2 }); n.hide(); vi.advanceTimersByTime(1); expect(router.heldText("n")).toBe(""); expect(router.getInputNotice("n")).toBeTruthy();
+  });
+
+  it("refuses as before while a computer is only silent", () => {
+    const n = opened(), next = connection(); router.add("b", next.api); n.attach(); router.setSilent("b", true); n.type("ls"); expect(n.view ?? null).toBeNull();
+  });
 });

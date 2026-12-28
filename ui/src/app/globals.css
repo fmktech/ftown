@@ -394,7 +394,18 @@ body {
   background: color-mix(in srgb, var(--accent) 28%, transparent);
 }
 
-/* Mobile control buttons */
+/* Mobile control buttons. A word fits into its key: gap (4px), border and a little room are not for letters, and a letter is 0.6 em wide. Not on the whole bar: the hidden input in it must stay where it is. */
+.mobile-key-row { container-type: inline-size; }
+.mobile-ctrl-btn {
+  position: relative;
+  font-size: 13px;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+@supports (width: 1cqw) {
+  .mobile-ctrl-btn { font-size: min(13px, calc(((100cqw + 4px) / var(--keys, 7) - 7px) / (var(--letters, 1) * 0.61))); }
+}
+.mobile-ctrl-btn::after { content: ""; position: absolute; inset: -3px; }
 .mobile-ctrl-btn:active {
   background: var(--accent-dim) !important;
   color: var(--accent) !important;
@@ -410,6 +421,28 @@ body {
   .touch-control-bar {
     display: flex !important;
   }
+}
+
+/* Touch area of at least 44 px around a button that looks smaller. It takes no room, so the neighbours need enough distance. */
+@media (max-width: 767px), (pointer: coarse) {
+  .touch-area { position: relative; }
+  .touch-area::after { content: ""; position: absolute; top: 50%; left: 50%; width: max(100%, 44px); height: max(100%, 44px); transform: translate(-50%, -50%); }
+  /* The same, where there is room for a button of that size. */
+  .touch-size { min-width: 44px; min-height: 44px; }
+}
+/* Environment variables. Where there is no pointer to put on a row, its Remove is always there. */
+.env-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 8px; }
+.env-row > .env-remove { grid-column: 2; grid-row: 1 / span 2; }
+.env-new { flex-wrap: wrap; }
+.env-new > :first-child { flex-basis: 100%; }
+@media (min-width: 768px) {
+  .env-row { grid-template-columns: 260px minmax(0, 1fr) auto; }
+  .env-row > .env-remove { grid-column: 3; grid-row: 1; }
+  .env-new { flex-wrap: nowrap; }
+  .env-new > :first-child { flex-basis: 0; }
+}
+@media (min-width: 768px) and (hover: hover) and (pointer: fine) {
+  .env-row:not(:hover, :focus-within) .env-remove { opacity: 0; }
 }
 
 /* Session HTML preview */

@@ -22,9 +22,9 @@ function Notice({ text, percent, error, hideAfter, onHide, onCopy, onCancel }: {
       {/* Not read aloud: a screen reader would say every step. */}
       {percent !== undefined && <span aria-hidden="true" className="shrink-0 tabular-nums">{percent} %</span>}
       {/* Keep the keyboard in the terminal: a button that takes the focus would end typing. */}
-      {onCopy && <button type="button" className="btn-accent shrink-0 px-2 py-1" onMouseDown={event => event.preventDefault()} onClick={onCopy}>Copy</button>}
-      {onCancel && <button type="button" className="btn-ghost shrink-0 px-2 py-1" onMouseDown={event => event.preventDefault()} onClick={onCancel}>Cancel</button>}
-      {(onCopy || error) && <button type="button" className="btn-ghost shrink-0 px-1" aria-label="Dismiss" onMouseDown={event => event.preventDefault()} onClick={onHide}>×</button>}
+      {onCopy && <button type="button" className="btn-accent touch-area shrink-0 px-2 py-1" onMouseDown={event => event.preventDefault()} onClick={onCopy}>Copy</button>}
+      {onCancel && <button type="button" className="btn-ghost touch-area shrink-0 px-2 py-1" onMouseDown={event => event.preventDefault()} onClick={onCancel}>Cancel</button>}
+      {(onCopy || error) && <button type="button" className="btn-ghost touch-area shrink-0 px-1" aria-label="Dismiss" onMouseDown={event => event.preventDefault()} onClick={onHide}>×</button>}
     </div>
   );
 }

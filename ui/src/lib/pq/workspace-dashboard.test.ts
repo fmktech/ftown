@@ -193,7 +193,7 @@ it('tries the computers again soon while a newer list is loading, and at once wh
     // A list over a session that is open already counts as well.
     const snapshot = { ...roster, head: 'last', revision: 3 };
     vi.mocked(acceptRosterUpdate).mockResolvedValue({ snapshot } as never);
-    Object.assign(dashboard, { openOwners: () => [{ tunnel: { fetchRoster: async () => 'signed bundle' } }] });
+    Object.assign(dashboard, { openOwners: () => [{ member, terminalGeneration: 1, namesNoList: 1, tunnel: { fetchRoster: async () => 'signed bundle' } }] });
     expect(await dashboard.rosterFromOpenSession(new AbortController().signal)).toBe(snapshot);
     expect(rosterArrived).toHaveBeenCalledExactlyOnceWith(snapshot);
   } finally { dashboard.dispose(); vi.useRealTimers(); dial.mockReset(); vi.mocked(rosterAwaited).mockReturnValue(false); }

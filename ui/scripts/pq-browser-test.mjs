@@ -124,6 +124,17 @@ try {
     && Buffer.from(signed.signature, 'base64url').length === 4627 && nodeVerify(signed.publicKey, message, signed.signature)
     && !nodeVerify(signed.publicKey, randomBytes(64), signed.signature), { backend: created.backend, persisted: created.persisted, keyProtection: signed.keyProtection });
 
+  // 9b: a fresh page whose module does not arrive must not call the stored device invalid.
+  {
+    const p = await page();
+    wasmMissing = true;
+    const missing = await p.evaluate(() => globalThis.__pq.list().then(list => ({ list }), error => ({ error: error.name })));
+    wasmMissing = false;
+    const retry = await call(p, 'list');
+    record('9b wasm 404 with a stored device', (backend === 'native' || missing.error === 'WasmLoadError') && retry.some(d => d.workspaceId === ws.main && d.ok), { missing, retry: retry.length });
+    await p.close();
+  }
+
   // 3
   const exports = await call(p1, 'exportChecks', ws.main);
   const nonExtractable = exports.endpointExtractable === false && exports.endpointPkcs8 && exports.endpointJwk && (backend === 'native'

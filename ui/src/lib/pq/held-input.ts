@@ -17,6 +17,12 @@ const LOOK_MS = 5_000;
 const STOP_KEYS: ReadonlyMap<string, string> = new Map([['\x03', 'Ctrl-C'], ['\x04', 'Ctrl-D'], ['\x1a', 'Ctrl-Z'], ['\x1c', 'Ctrl-\\'], ['\x1b', 'Esc']]);
 export const isStopKey = (data: string) => !!data && [...data].every(key => STOP_KEYS.has(key));
 
+/** Whole key sequences (arrows, function keys, Alt with a key) and the marks around a paste: letters in them are not text. */
+// eslint-disable-next-line no-control-regex
+const KEY_SEQUENCES = /\x1b(?:\[\[?[0-?]*[ -/]*[@-~]|O.|[^])/g;
+// eslint-disable-next-line no-control-regex
+const hasText = (data: string) => /[^\x00-\x1f\x7f-\x9f]/.test(data.replace(KEY_SEQUENCES, ''));
+
 /** What was typed without a gap: nothing typed in between went to the terminal, was lost or did not fit. */
 class Block {
   readonly parts: string[] = [];
@@ -160,11 +166,15 @@ export class HeldInput {
     return true;
   }
 
-  /** `trusting`: see there. False: the input is not held and has to be reported as not sent. */
-  add(data: string, trusting = false): boolean {
+  /**
+   * `trusting`: see there. `away`: the terminal is not connected; text for a screen that nobody has seen yet then waits for the person.
+   * A key alone does not: nobody can say what it would hit. False: the input is not held and has to be reported as not sent.
+   */
+  add(data: string, trusting = false, away = false): boolean {
     this.look();
     if (this.closed || this.full) return false;
-    if (this.phase === 'idle' && this.deps.screen() === null) return false;
+    const unseen = this.phase === 'idle' && this.deps.screen() === null;
+    if (unseen && !(away && hasText(data))) return false;
     if (!this.fits(data.length)) return false;
     this.since = Math.min(this.since, Date.now());
     if (this.phase === 'waiting' && this.sending !== undefined) {
@@ -178,7 +188,7 @@ export class HeldInput {
     if (this.phase === 'idle') {
       this.seen = this.deps.screen();
       this.blocks = [this.create()]; this.apart = this.passed = false;
-      this.phase = this.lost ? 'waiting' : 'holding';
+      this.phase = this.lost || unseen ? 'waiting' : 'holding';
       this.trusting = trusting; this.moved = false;
       if (this.phase === 'holding') this.limit(Date.now() + HOLD_MS);
     }
