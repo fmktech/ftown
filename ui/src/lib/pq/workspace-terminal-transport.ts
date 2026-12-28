@@ -76,6 +76,8 @@ interface Shown {
   before: string | null;
   /** The connection whose screen is drawn. Only then input goes straight on and waiting input can be sent. */
   ready?: TerminalTransportApi;
+  /** Its connection has ended, and the screen of the next one is not drawn yet. */
+  old?: boolean;
   /** The connection that took over in a planned change: nothing was missed, so input goes on over it before its screen is drawn. */
   planned?: TerminalTransportApi;
   /** The screen as last read, and whether something was drawn since: reading it for every key would be too slow. */
@@ -264,6 +266,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
       }),
     );
     if (bridge.reachable) for (const cb of this.reachability) cb(bridgeId, true);
+    for (const shown of this.shown.values()) if (shown.bridgeId === bridgeId && shown.old) shown.terminal.loading?.(true);
     for (const selection of this.selections.values()) {
       if (selection.bridgeId !== bridgeId) continue;
       this.attach(selection, transport);
@@ -305,6 +308,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     this.silent.delete(bridgeId);
     this.unready(bridgeId);
     this.distrust(bridgeId);
+    for (const shown of this.shown.values()) if (shown.bridgeId === bridgeId) shown.old ||= (shown.terminal.screen() ?? shown.before) !== null;
     for (const cleanup of bridge.cleanup) cleanup();
     for (const selection of this.selections.values()) {
       if (selection.bridgeId !== bridgeId) continue;
@@ -394,6 +398,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     }
     const entry = shown;
     this.tell(sessionId, entry);
+    terminal.loading?.(!!entry.old && this.bridges.has(bridgeId));
     this.earlierOf(sessionId, bridgeId)?.tell();
     return () => {
       if (this.shown.get(sessionId) !== entry || entry.terminal !== terminal) return;
@@ -518,6 +523,15 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
         if (!settled) shown.held.refuse(); // no answer from the terminal: the person decides
         this.compare(id, transport);
       }
+    });
+  }
+
+  /** The new screen has come: once it is drawn, it is no longer the old one. */
+  private screenCame(id: string, transport: TerminalTransportApi): void {
+    const shown = this.shown.get(id), terminal = shown?.terminal;
+    if (shown?.old) terminal!.drawn(() => {
+      if (this.shown.get(id) !== shown || shown.terminal !== terminal || this.owner(id) !== transport) return;
+      shown.old = false; terminal.loading?.(false);
     });
   }
 
@@ -757,7 +771,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
         const shown = this.shown.get(sessionId);
         if (shown?.held.view?.state === 'holding' && this.silent.has(bridgeId)) shown.terminal.drawn(() => shown.held.screenChanged());
       },
-      onScreen: data => { if (current()) { handlers.onScreen(data); this.noteOutput(sessionId); this.compare(sessionId, transport); } },
+      onScreen: data => { if (current()) { handlers.onScreen(data); this.noteOutput(sessionId); this.screenCame(sessionId, transport); this.compare(sessionId, transport); } },
       onInputEvent: event => this.fromConnection(sessionId, event),
       writer: this.writer(sessionId),
       inputPending: () => this.inputPending(sessionId),

@@ -129,6 +129,11 @@ const STALLED_BADGE: TransportModeBadgeConfig = {
   color: "var(--status-pending)",
 };
 
+/** A screen that comes sooner after a reconnect is not announced: nothing flickers. */
+const LOADING_AFTER_MS = 500;
+/** A computer that is there but does not send the screen says nothing. Then the person can ask again. */
+const LOADING_LONG_MS = 10_000;
+
 const INPUT_NOTICES = {
   lost: "Your last input may not have arrived",
   unsent: "Not connected: your input was not sent",
@@ -278,6 +283,10 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
   const { subscribe, sendInput, sendResize, mode, fallbackReason, stalled, inputNotice, lostInput, noteUnsentInput, dismissInputNotice } = useTerminal(transport, sessionId, bridgeId, handleOutput, handleScreen, liveTransport);
   const [held, setHeld] = useState<HeldInputView | null>(null);
   const [missed, setMissed] = useState<MissedInputView | null>(null);
+  /** Connected again, and the screen is still the one from before. */
+  const [loading, setLoading] = useState(false);
+  /** How often the person asked for the screen again. */
+  const [asked, setAsked] = useState(0);
   const noteUnsentRef = useRef(noteUnsentInput);
   noteUnsentRef.current = noteUnsentInput;
   const prevSessionIdRef = useRef<string | null>(null);
@@ -301,9 +310,10 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
       drawn: done => { xtermRef.current?.write("", done); },
       heldInput: setHeld,
       missedInput: setMissed,
+      loading: setLoading,
       unsent: notice => noteUnsentRef.current(notice),
     });
-    return () => { hide(); setHeld(null); setMissed(null); };
+    return () => { hide(); setHeld(null); setMissed(null); setLoading(false); };
   }, [liveTransport, sessionId, bridgeId]);
   const ended = !isRunning && !offlineNotice;
   useEffect(() => { if (ended && sessionId) liveTransport?.discardHeld?.(sessionId); }, [ended, liveTransport, sessionId]);
@@ -710,11 +720,23 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
       resizeDisposable.dispose();
       cancelRedraw();
     };
-  }, [transport, connectionNumber, sessionId, bridgeId, subscribe]);
+  }, [transport, connectionNumber, asked, sessionId, bridgeId, subscribe]);
 
   // An offline computer is not attached to, but whoever types must learn that it goes nowhere. So xterm keeps taking input
   // (no disableStdin); sendInputRef drops it.
   const offline = !!offlineNotice;
+  // Dimmed since the computer went away: that goes on without a gap. Otherwise only when it takes longer than a moment.
+  const waits = loading && isRunning && !offline, dimmedRef = useRef(false), [waited, setWaited] = useState<"moment" | "long" | null>(null);
+  if (offline) dimmedRef.current = true;
+  useEffect(() => {
+    setWaited(null);
+    if (!waits) return;
+    const moment = window.setTimeout(() => setWaited("moment"), LOADING_AFTER_MS), long = window.setTimeout(() => setWaited("long"), LOADING_LONG_MS);
+    return () => { window.clearTimeout(moment); window.clearTimeout(long); };
+  }, [waits, asked]);
+  useEffect(() => { if (!offline && !waits) dimmedRef.current = false; }, [offline, waits]);
+  const late = waits && waited === "long";
+  const cover = offlineNotice ?? (late ? "The screen has not come yet" : waits && (waited || dimmedRef.current) ? "Loading the screen" : null);
   useEffect(() => {
     if (!offline) return;
     const typed = xtermRef.current?.onData((data) => sendInputRef.current(data));
@@ -878,17 +900,19 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
         )}
       </div>
 
-      {sessionId && offlineNotice && (
+      {sessionId && cover && (
         <div
           role="status"
-          data-terminal-offline=""
+          data-terminal-offline={offline ? "" : undefined}
           className="flex items-center justify-center px-4 text-center"
           style={{ position: "absolute", inset: 0, background: "color-mix(in srgb, var(--bg-base, #000) 70%, transparent)", zIndex: 5, pointerEvents: "none" }}
         >
           <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
-            <p>{offlineNotice}</p>
-            {waiting && <p className="mt-2">{waiting === "asked" ? "Trying again soon." : "The connection broke several times, so ftown waits before it tries again."}</p>}
-            {waiting === "long" && onHurry && <button type="button" className="btn-ghost mt-2 min-h-11 px-4" style={{ pointerEvents: "auto" }}
+            <p>{cover}</p>
+            {late && <button type="button" className="btn-ghost mt-2 min-h-11 px-4" style={{ pointerEvents: "auto" }}
+              onMouseDown={event => event.preventDefault()} onClick={() => { dimmedRef.current = true; setAsked(count => count + 1); }}>Load again</button>}
+            {offline && waiting && <p className="mt-2">{waiting === "asked" ? "Trying again soon." : "The connection broke several times, so ftown waits before it tries again."}</p>}
+            {offline && waiting === "long" && onHurry && <button type="button" className="btn-ghost mt-2 min-h-11 px-4" style={{ pointerEvents: "auto" }}
               onMouseDown={event => event.preventDefault()} onClick={onHurry}>Try now</button>}
           </div>
         </div>
