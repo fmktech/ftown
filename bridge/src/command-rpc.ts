@@ -46,6 +46,7 @@ import type { UpdateEffects } from './update-effects.js';
 import { validFileId, validPreviewId, validRevision } from './session-preview.js';
 import { PREVIEW_CHUNK_BYTES, PREVIEW_MAX_WAIT_MS } from './protocol/session-preview.js';
 import type { DirectAddress } from './direct-transport/contract.js';
+import type { WorkspaceVersion } from './workspace/pq/member-list-mark.js';
 import { SESSION_IMAGE_MAX_PER_PASTE, SESSION_IMAGE_UNIT_BYTES, pastedImagePaths, type BridgeClipboardInfo, type CancelSessionImagePayload, type SessionImageErrorCode, type UploadSessionImagePayload } from './protocol/session-images.js';
 import { SessionImageError, type SessionImages } from './session-images.js';
 import type { ModelRoutingService } from './quota/routing-service.js';
@@ -107,6 +108,8 @@ export interface CommandRpcDeps extends BoardCommandDeps {
   updates?: BridgeUpdateCoordinator;
   /** Where browsers can reach this bridge without signaling; null while the fixed-address listener is off. */
   directAddress?: () => DirectAddress | null;
+  /** The member list this computer serves now. Null without a workspace, or when its lease is over. */
+  memberListMark?: () => WorkspaceVersion | null;
   /** What the workspace page of this device needs to connect to the fixed port. */
   localTicket?: (deviceId: string) => string | null;
   loopbackPort?: number;
@@ -479,6 +482,13 @@ export function createCommandHandler(deps: CommandRpcDeps): (command: Command, v
           const address = deps.directAddress?.() ?? null;
           const localTicket = address && verified.principal.endpoint ? deps.localTicket?.(verified.principal.endpoint.id) : null;
           response = { requestId: command.requestId, success: true, data: { bridgeId, address, ...(deps.loopbackPort && { localPort: deps.loopbackPort }), ...(localTicket && { localTicket }) } };
+          break;
+        }
+        case 'get_member_list_mark': {
+          const payload = command.payload as Record<string, unknown>;
+          if (!verified || payloadBridgeId !== bridgeId || Object.keys(payload).some(key => key !== 'bridgeId')) throw new Error('approval_required');
+          const mark = deps.memberListMark?.() ?? null;
+          response = mark ? { requestId: command.requestId, success: true, data: { bridgeId, mark } } : { requestId: command.requestId, success: false, error: 'No member list' };
           break;
         }
         case 'get_bridge_update':

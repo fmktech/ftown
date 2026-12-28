@@ -347,6 +347,26 @@ test('get_direct_address answers an authenticated request for this bridge with w
   assert.equal(classifyCommand('get_direct_address', { bridgeId: 'bridge' }).permission, 'read');
 });
 
+test('get_member_list_mark names the list of this computer to an authenticated request, and refuses without one', async () => {
+  const responses: CommandResponse[] = [];
+  let mark: { generation: number; revision: number; head: string; leaseUntil: number; leaseOrder?: number } | null = { generation: 1, revision: 4, head: 'h'.repeat(43), leaseUntil: 9, leaseOrder: 7 };
+  const handler = createCommandHandler({ bridgeId: 'bridge', memberListMark: () => mark,
+    sessionController: {} as SessionController, publishCommandResponse: async response => { responses.push(response); } });
+  const ask = async (payload: Record<string, unknown>, verified = true) => {
+    await handler({ type: 'get_member_list_mark', requestId: 'r', payload } as never, verified ? { envelope: { messageId: 'r' }, principal: {},
+      application: { route: { kind: 'command', requestId: 'r', command: 'get_member_list_mark', sessionId: null }, data: { payload } } } as unknown as VerifiedApplication : undefined);
+    return responses.splice(0);
+  };
+  assert.deepEqual(await ask({ bridgeId: 'bridge' }), [{ requestId: 'r', success: true, data: { bridgeId: 'bridge', mark } }]);
+  mark = { ...mark, revision: 5 };
+  assert.deepEqual((await ask({ bridgeId: 'bridge' }))[0].data, { bridgeId: 'bridge', mark });
+  assert.equal((await ask({ bridgeId: 'bridge' }, false))[0].success, false);
+  assert.equal((await ask({ bridgeId: 'bridge', extra: 1 }))[0].success, false);
+  assert.deepEqual(await ask({ bridgeId: 'other' }), []);
+  mark = null;
+  assert.deepEqual(await ask({ bridgeId: 'bridge' }), [{ requestId: 'r', success: false, error: 'No member list' }]);
+});
+
 test('get_direct_address gives the ticket for the fixed port to the device that asks, and none without a port or a ticket', async () => {
   const responses: CommandResponse[] = [], asked: string[] = [];
   let address: { port: number; fingerprint: string; addresses: string[] } | null = { port: 47001, fingerprint: 'AA:BB', addresses: [] };
