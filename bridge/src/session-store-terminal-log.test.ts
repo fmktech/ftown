@@ -155,3 +155,68 @@ test('clearing the log flushes pending output first so it cannot reappear', asyn
   await f.store.clearTerminalLog('s1');
   assert.equal(await f.store.loadTerminalLog('s1'), '');
 });
+
+test('the end of the log is exactly the end of the whole log, wherever the cut falls', async (t) => {
+  const f = await fixture(t);
+  const store = new SessionStore(f.dir);
+  const texts: Record<string, Buffer> = {
+    ascii: Buffer.from('0123456789abcdefghij'),
+    lines: Buffer.from('│ step 1 ─ done\r\n│ step 2 ─ done\r\n'),
+    emoji: Buffer.from('a🙂b🙂🙂c🙂🙂🙂'),
+    accents: Buffer.from('é─🙂ü│x'.repeat(5)),
+    colours: Buffer.from('\x1b[38;5;12mblue\x1b[0m \x1b[1;31mred\x1b[0m\n'.repeat(3)),
+    // Bytes that are no UTF-8: a lone start, lone continuations, a sequence cut short.
+    broken: Buffer.concat([Buffer.from('ab'), Buffer.from([0xf0, 0x9f, 0x80, 0x80, 0x80, 0x80, 0x80, 0xe2, 0x94, 0x41, 0xc3]), Buffer.from('─z'), Buffer.from([0xf0, 0x9f, 0x99])]),
+  };
+  for (const [name, bytes] of Object.entries(texts)) {
+    await fs.mkdir(join(f.dir, 'sessions', name), { recursive: true });
+    await fs.writeFile(f.logPath(name), bytes);
+    const whole = bytes.toString('utf-8');
+    assert.equal(await store.loadTerminalLog(name), whole);
+    for (let chars = 1; chars <= whole.length + 2; chars++) {
+      assert.equal(await store.loadTerminalTail(name, chars), whole.slice(-chars), `${name}, last ${chars}`);
+    }
+  }
+});
+
+test('the end of a long log is read without the rest', async (t) => {
+  const f = await fixture(t);
+  const store = new SessionStore(f.dir);
+  await fs.mkdir(join(f.dir, 'sessions', 's1'), { recursive: true });
+  await fs.writeFile(f.logPath('s1'), Buffer.concat([Buffer.alloc(5_000_000, 'x'), Buffer.from('│ the end\n')]));
+  const whole = t.mock.method(fs, 'readFile');
+  const open = fs.open;
+  let bytes = 0;
+  t.mock.method(fs, 'open', async (...args: Parameters<typeof fs.open>) => {
+    const handle = await open(...args);
+    const read = handle.read.bind(handle) as (...a: unknown[]) => Promise<{ bytesRead: number }>;
+    handle.read = (async (...a: unknown[]) => { const r = await read(...a); bytes += r.bytesRead; return r; }) as typeof handle.read;
+    return handle;
+  });
+  syncBuiltinESMExports();
+
+  assert.equal(await store.loadTerminalTail('s1', 100), `${'x'.repeat(90)}│ the end\n`);
+  assert.equal(whole.mock.callCount(), 0);
+  assert.ok(bytes > 0 && bytes <= 303, `${bytes} bytes read`);
+});
+
+test('the end of the log contains pending output, follows a trim and a clear, and a missing log is empty', async (t) => {
+  const f = await fixture(t);
+  await f.store.appendTerminalData('s1', 'on disk\n');
+  let pending = 'still buffered\n';
+  f.store.setPendingTerminalFlush((sessionId) => {
+    if (!pending) return;
+    const data = pending;
+    pending = '';
+    void f.store.appendTerminalData(sessionId, data);
+  });
+  assert.equal(await f.store.loadTerminalTail('s1', 18), 'sk\nstill buffered\n');
+
+  for (let i = 0; i < 12; i++) await f.store.appendTerminalData('s1', `${String(i).padEnd(19, 'z')}\n`);
+  assert.match(await fs.readFile(f.logPath('s1'), 'utf-8'), /^\[ftown\] terminal\.log truncated/);
+  assert.equal(await f.store.loadTerminalTail('s1', 40), `${'10'.padEnd(19, 'z')}\n${'11'.padEnd(19, 'z')}\n`);
+
+  await f.store.clearTerminalLog('s1');
+  assert.equal(await f.store.loadTerminalTail('s1', 40), '');
+  assert.equal(await f.store.loadTerminalTail('never', 40), '');
+});

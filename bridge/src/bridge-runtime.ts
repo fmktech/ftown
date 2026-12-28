@@ -1101,7 +1101,7 @@ program
       saveSession: (session) => store.saveSession(session),
       publishSession: (session) => centrifugo.publishSessionUpdate(userId, session),
       withSessionWrite: (id, task) => pump.withSessionWrite(id, task),
-      loadTerminalLog: (id) => store.loadTerminalLog(id),
+      loadTerminalTail: (id, chars) => store.loadTerminalTail(id, chars),
       loadActivity: id => attentionStore.waitingActivity(id),
       loadScreen: async (id) => {
         await new Promise<void>(done => terminalManager.whenParsed(id, done));
@@ -1325,7 +1325,7 @@ program
             if (!result.removed) throw new Error(`could not archive session ${id}`);
           },
           plan: coordination.plan,
-          loadTerminalLog: (id) => store.loadTerminalLog(id),
+          loadTerminalTail: (id, chars) => store.loadTerminalTail(id, chars),
           routing: modelRouting,
         }, sessionId, request);
       } finally {

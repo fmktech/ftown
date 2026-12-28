@@ -391,20 +391,21 @@ test('fallback eligibility, diagnostic categories, redaction and local-only ICE'
 });
 
 /** Dials of which each one ends as the test says: how ICE and the connection report it, and whether the channel had opened before. */
-function dials(t: TestContext, ends: { ice?: string[]; opens?: boolean; state?: string }[], answer = description, accepts = (_open: boolean) => true) {
+function dials(t: TestContext, ends: { ice?: string[]; opens?: boolean; channelCloses?: boolean; state?: string }[], answer = description, accepts = (_open: boolean) => true) {
   const pairs: string[] = [], logs: string[] = [], via: string[] = [];
   let now = 1_000_000, used = 0, everOpen = false;
   const hybridTls = { available: false, requireHybrid: false, cert: '', key: '', fingerprint, has: () => false, remember() {},
     independentTrust: { fingerprint: () => undefined, accepts: () => accepts(everOpen), requireAll: false, cert: '', key: '', fingerprint256: fingerprint } };
   const links = new PeerLinks({ bridgeId: 'self', endpointId: 'me', peers: () => [peer], iceServers: [], hybridTls, now: () => now, log: message => logs.push(message),
     execute: async () => { throw new Error('unexpected'); }, factory: () => {
-      const end = ends[used++] ?? {}; let state = (_: string) => {}, ice = (_: string) => {}, opened = () => {}, open = false;
-      const dc: LinkDataChannel = { isOpen: () => open, onOpen(cb) { opened = cb; }, onClosed() {}, onError() {}, onMessage() {}, close() { open = false; }, sendMessage: () => true };
+      const end = ends[used++] ?? {}; let state = (_: string) => {}, ice = (_: string) => {}, opened = () => {}, channelClosed = () => {}, open = false;
+      const dc: LinkDataChannel = { isOpen: () => open, onOpen(cb) { opened = cb; }, onClosed(cb) { channelClosed = cb; }, onError() {}, onMessage() {}, close() { open = false; }, sendMessage: () => true };
       return { createDataChannel: () => dc, gatheringState: () => 'complete', onLocalCandidate() {}, onStateChange(cb) { state = cb; }, onIceStateChange(cb) { ice = cb; }, onDataChannel() {},
         onGatheringStateChange(cb) { queueMicrotask(() => cb('complete')); }, localDescription: () => ({ type: 'offer', sdp: description }), close() {},
         setRemoteDescription() { setImmediate(() => {
           for (const each of end.ice ?? []) ice(each);
           if (end.opens) { open = everOpen = true; opened(); }
+          if (end.channelCloses) channelClosed();
           if (end.state !== '') state(end.state ?? 'failed');
         }); } };
     } });
@@ -427,6 +428,15 @@ test('a connection that breaks after a path was found is dialed once more at onc
   assert.equal(f.used(), 2); assert.equal(new Set(f.pairs).size, 2); assert.equal(f.outcome(), undefined);
 });
 
+test('a connection that closes by itself on a path that was found broke as well, whichever event tells it first', async t => {
+  for (const closes of [{ ...BREAKS, state: 'closed' }, { ...BREAKS, channelCloses: true, state: 'closed' }]) {
+    const f = dials(t, [closes, OPENS]);
+    assert.equal(await f.dial(), true); assert.equal(f.used(), 2);
+    const g = dials(t, [closes, closes, OPENS]);
+    assert.equal(await g.dial(), false); assert.equal(g.used(), 2, 'never a loop'); assert.equal(g.outcome(), 'broken');
+  }
+});
+
 test('when the second one breaks too it counts as one failed attempt, and does not say that there is no path', async t => {
   const f = dials(t, [BREAKS, BREAKS, OPENS], description + 'a=candidate:1 1 UDP 1 192.0.2.1 42 typ srflx\r\n');
   assert.equal(await f.dial(), false);
@@ -446,7 +456,7 @@ test('an attempt has one extra dial, also when it goes on over the hosted way', 
 });
 
 test('without a path, or after a refusal, nothing is dialed again', async t => {
-  for (const [end, outcome] of [[NO_PATH, 'no-path'], [{}, 'no-path'], [{ ice: ['connected'], state: 'closed' }, 'no-path']] as const) {
+  for (const [end, outcome] of [[NO_PATH, 'no-path'], [{}, 'no-path'], [{ state: 'closed' }, 'no-path'], [{ channelCloses: true }, 'no-path']] as const) {
     const f = dials(t, [end as object, OPENS], description + 'a=candidate:1 1 UDP 1 192.0.2.1 42 typ srflx\r\n');
     assert.equal(await f.dial(), false); assert.equal(f.used(), 1); assert.equal(f.outcome(), outcome);
   }

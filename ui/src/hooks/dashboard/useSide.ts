@@ -1,0 +1,175 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import type { MobileControlBarHandle } from "@/components/MobileControlBar";
+import { inboxItemKey, isWithParent, useKeptDrafts, type InboxEntry } from "@/components/SessionInbox";
+import { childSessionsOf } from "@/components/SessionOverview";
+import type { TerminalHandle } from "@/components/Terminal";
+import type { usePreviewDismissal } from "@/hooks/usePreviewDismissal";
+import { parsePullRequestUrl } from "@/lib/pull-request-url";
+import { isPreviewDescriptor } from "@/lib/session-preview";
+import { getSessionRelaunchLabel } from "@/lib/session-relaunch";
+import type { Session } from "@/types";
+
+export type SideTab = "sessions" | "terminal" | "overview" | "preview" | "review";
+
+export function reviewIdentityFor(session: Session | null | undefined): string {
+  return session && parsePullRequestUrl(session.pullRequestUrl) ? JSON.stringify([session.bridgeId, session.id, session.pullRequestUrl, session.pullRequestReviewGeneration]) : "";
+}
+
+/** What one open agent keeps: its phone tab, the opened child item and its terminal. */
+export function useSideState() {
+  /** Child attention item opened in the manager's side pane; mirrored to `?attention=` URL state. `front` is false while the owner looks at the manager's own item or a file. */
+  const [openAttention, setOpenAttention] = useState<{ id: string; front: boolean } | null>(null);
+  const openAttentionId = openAttention?.id ?? null;
+  const [{ state: openAttentionPane, itemId: paneItemId }, setPane] = useState<{ state: "shown" | "behind" | null; itemId: string | null }>({ state: null, itemId: null });
+  const setOpenAttentionPane = useCallback((state: "shown" | "behind" | null, itemId: string | null) => setPane({ state, itemId }), []);
+  const [mobileTab, setMobileTab] = useState<SideTab>("sessions");
+  const terminalRef = useRef<TerminalHandle>(null);
+  const mobileControlRef = useRef<MobileControlBarHandle>(null);
+
+  const scheduleTerminalRenderAdjustment = useCallback(() => {
+    const refit = () => terminalRef.current?.refit();
+    const frame = window.requestAnimationFrame(refit);
+    const timers = [
+      window.setTimeout(refit, 80),
+      window.setTimeout(refit, 250),
+    ];
+
+    return () => {
+      window.cancelAnimationFrame(frame);
+      for (const timer of timers) window.clearTimeout(timer);
+    };
+  }, []);
+
+  return { openAttention, setOpenAttention, openAttentionId, openAttentionPane, paneItemId, setOpenAttentionPane, mobileTab, setMobileTab, terminalRef, mobileControlRef, scheduleTerminalRenderAdjustment };
+}
+
+/** What stands beside the terminal of one open agent: the waiting item, the preview, the review and, on a phone, which of them is on screen. */
+export function useSide({ side, sessionId, session, sessions, inbox, inboxRef, inboxOpen, isDesktop, describeClosed, previewDismissal }: {
+  side: ReturnType<typeof useSideState>;
+  /** Known before `session`: a new agent is chosen before it is in the list. */
+  sessionId: string | null; session: Session | null; sessions: Session[]; inbox: InboxEntry[]; inboxRef: RefObject<InboxEntry[]>;
+  inboxOpen: boolean; isDesktop: boolean; describeClosed: (entry: InboxEntry) => InboxEntry | null;
+  /** One for the page: it writes all closed previews at once. */
+  previewDismissal: ReturnType<typeof usePreviewDismissal>;
+}) {
+  const { openAttentionPane, setOpenAttention, mobileTab, setMobileTab, terminalRef, scheduleTerminalRenderAdjustment } = side;
+  const { isDismissed, setPreviewDismissed } = previewDismissal;
+  const selectedWaitingEntry = session ? inbox.find(e => e.session.id === session.id && !isWithParent(e.notice)) ?? null : null;
+  // The pane shows one item: a closed one with typed text stays in it before the next item takes the place.
+  const { kept: keptWaiting, onDraft: onWaitingDraft } = useKeptDrafts(selectedWaitingEntry ? [selectedWaitingEntry] : [], describeClosed);
+  const paneEntry = keptWaiting.find(entry => entry.session.id === session?.id && entry.session.bridgeId === session.bridgeId) ?? selectedWaitingEntry;
+  // A preview is shown unless the owner closed this exact revision; a new or changed preview shows again.
+  const selectedPreviewKey = session ? `${session.bridgeId}:${session.id}` : "";
+  const selectedPreviewDescriptor = session?.preview && isPreviewDescriptor(session.preview) ? session.preview : null;
+  const previewOpen = !!selectedPreviewDescriptor && !isDismissed(selectedPreviewKey, selectedPreviewDescriptor);
+  const reviewIdentity = reviewIdentityFor(session);
+  const [reviewChoice, setReviewChoice] = useState<{ identity: string; activation: number }>({ identity: "", activation: 0 });
+  const reviewOpen = !!reviewIdentity && reviewChoice.identity === reviewIdentity;
+  const setOpenAttentionFront = useCallback((front: boolean) => setOpenAttention(current => current && current.front !== front ? { ...current, front } : current), []);
+  const openReview = useCallback(() => { if (!reviewIdentity) return; if (openAttentionPane === null) setOpenAttentionFront(false); setReviewChoice(previous => ({ identity: reviewIdentity, activation: previous.activation + 1 })); setMobileTab("review"); }, [reviewIdentity, openAttentionPane, setOpenAttentionFront]);
+  // The waiting item of the selected session is shown in the side pane unless the owner hid exactly that item.
+  // The marker carries the item key, so a new item is shown again, also when it waits behind a closed one with typed text; selecting a session clears it.
+  const [attentionHidden, setAttentionHidden] = useState<string | null>(null);
+  const [sessionActivation, setSessionActivation] = useState(0);
+  const attentionMarker = session && paneEntry ? `${session.bridgeId}:${session.id}|${inboxItemKey(paneEntry)}${paneEntry.closed && selectedWaitingEntry ? `|${inboxItemKey(selectedWaitingEntry)}` : ""}` : null;
+  const attentionShown = attentionMarker !== null && !inboxOpen && attentionHidden !== attentionMarker;
+  // The phone's preview tab is the one side-pane tab: it exists for an open preview, a shown item or an opened child item. When the view behind
+  // the selected tab goes away, SessionWorkspace asks for the fallback tab through onMobileTab; nothing here second-guesses it.
+  const sidePaneOpen = previewOpen || attentionShown || openAttentionPane !== null;
+  // The Overview tab exists while the selected session manages children; it shows the same manager view the desktop does.
+  const selectedHasChildren = useMemo(() => !!session && childSessionsOf(session, sessions).length > 0, [session, sessions]);
+  const moveFocusAfterHideRef = useRef(false);
+  const showAttention = useCallback(() => setAttentionHidden(null), []);
+  const hideAttention = useCallback((moveFocus: boolean) => {
+    if (!attentionMarker) return;
+    moveFocusAfterHideRef.current = moveFocus;
+    setAttentionHidden(attentionMarker);
+  }, [attentionMarker]);
+  // After Close or Escape focus goes to the terminal when it is on screen beside a desktop pane. Otherwise (a phone, or a
+  // compact pane that fell back to the preview) it goes to the tab that is now selected: focusing a hidden terminal does
+  // nothing, and on a phone it would raise the keyboard. The tab may only be selected one render later, so this waits for it.
+  useEffect(() => {
+    if (!moveFocusAfterHideRef.current) return;
+    const terminalPanel = document.getElementById("session-terminal-panel");
+    if (isDesktop && terminalPanel && !terminalPanel.hidden) { moveFocusAfterHideRef.current = false; terminalRef.current?.focus(); return; }
+    const tab = document.querySelector<HTMLElement>(`[role="tablist"][aria-label="${isDesktop ? "Session view" : "Workspace navigation"}"] [role="tab"][aria-selected="true"]`);
+    if (tab) { moveFocusAfterHideRef.current = false; tab.focus(); }
+  });
+  const closeReview = useCallback(() => {
+    setReviewChoice(previous => ({ ...previous, identity: "" }));
+    requestAnimationFrame(() => { const opener = Array.from(document.querySelectorAll<HTMLButtonElement>('[aria-label="Review pull request"]')).find(element => element.getClientRects().length); opener?.focus(); });
+  }, []);
+  useEffect(() => { setReviewChoice(previous => previous.identity && previous.identity !== reviewIdentity ? { ...previous, identity: "" } : previous); }, [reviewIdentity]);
+  // Offer the first preview during a session visit. Once the user chooses a tab, publishing or
+  // re-registering a preview should only update what's available in the tab bar.
+  const canAutoSelectPreview = useRef(true);
+  useEffect(() => { canAutoSelectPreview.current = true; }, [selectedPreviewKey]);
+  useEffect(() => {
+    if (isDesktop || !previewOpen || !canAutoSelectPreview.current) return;
+    canAutoSelectPreview.current = false;
+    setMobileTab(current => current === "terminal" || current === "overview" ? "preview" : current);
+  }, [selectedPreviewKey, previewOpen, isDesktop]);
+  const setPreviewOpen = useCallback((open: boolean) => {
+    if (!selectedPreviewDescriptor) return;
+    setPreviewDismissed(selectedPreviewKey, selectedPreviewDescriptor, !open);
+    if (open) setMobileTab(current => current === "sessions" ? current : "preview");
+  }, [selectedPreviewDescriptor, selectedPreviewKey, setPreviewDismissed]);
+  const refitTerminal = useCallback(() => { terminalRef.current?.refit(); }, []);
+  const sessionRelaunchLabel = session && !session.loopId
+    ? getSessionRelaunchLabel(session.status)
+    : null;
+
+  useEffect(() => {
+    if (!sessionId) return undefined;
+    return scheduleTerminalRenderAdjustment();
+  }, [sessionId, scheduleTerminalRenderAdjustment]);
+
+  const [copySheetText, setCopySheetText] = useState<string | null>(null);
+  useEffect(() => { setCopySheetText(null); }, [sessionId]);
+  const handleMobilePaste = useCallback((text: string) => terminalRef.current?.paste(text), []);
+  const hostPasteAvailable = session?.shellType === "claude" || session?.shellType === "zai";
+  const handleHostPaste = useCallback(() => terminalRef.current?.sendInput("\x16"), []);
+  const handleMobileSelectText = useCallback(() => {
+    const active = document.activeElement;
+    if (active instanceof HTMLElement) active.blur();
+    setCopySheetText(terminalRef.current?.getText({ maxLines: 2000 }) ?? "");
+  }, []);
+  const handleCopySheetClose = useCallback(() => setCopySheetText(null), []);
+
+  // A newly shown item (new item, re-shown item, Inbox page closed) moves a phone from the terminal or the
+  // manager Overview to the side-pane tab. It never leaves the Workspace list or the PR review; entering a
+  // session is handled by enter.
+  const shownAttention = attentionShown ? attentionMarker : null;
+  const previousShownAttention = useRef<string | null>(null);
+  useEffect(() => {
+    const previous = previousShownAttention.current;
+    previousShownAttention.current = shownAttention;
+    if (shownAttention && shownAttention !== previous && !isDesktop && (mobileTab === "terminal" || mobileTab === "overview")) setMobileTab("preview");
+  }, [shownAttention, isDesktop, mobileTab]);
+
+  const clearHiddenAttention = useCallback(() => { setSessionActivation(count => count + 1); setAttentionHidden(null); }, []);
+  /** Opens the side for another agent, or for none. */
+  const enter = useCallback((id: string | null) => {
+    setOpenAttention(null);
+    clearHiddenAttention();
+    if (id) {
+      const session = sessions.find(item => item.id === id);
+      const key = session ? `${session.bridgeId}:${session.id}` : "";
+      // Entering a session lands on its side pane when there is something in it: the waiting item first, else an open preview.
+      const waiting = inboxRef.current.some(entry => entry.session.id === id && !isWithParent(entry.notice));
+      const previewShown = !!session?.preview && isPreviewDescriptor(session.preview) && !isDismissed(key, session.preview);
+      setMobileTab(waiting || previewShown ? "preview" : "terminal");
+    }
+  }, [sessions, isDismissed, inboxRef, setOpenAttention, setMobileTab, clearHiddenAttention]);
+  const startReview = useCallback((identity: string) => {
+    setReviewChoice(previous => ({ identity, activation: previous.activation + 1 }));
+    setMobileTab("review");
+  }, [setMobileTab]);
+  const focusAfterMove = useCallback(() => { moveFocusAfterHideRef.current = true; }, []);
+  /** From now on a new preview only changes what the tabs offer. */
+  const userChoseTab = useCallback(() => { canAutoSelectPreview.current = false; }, []);
+
+  return { selectedWaitingEntry, paneEntry, onWaitingDraft, selectedPreviewDescriptor, previewOpen, setPreviewOpen, reviewIdentity, reviewOpen, reviewActivation: reviewChoice.activation, setOpenAttentionFront, openReview, closeReview, startReview,
+    sessionActivation, attentionMarker, attentionShown, showAttention, hideAttention, clearHiddenAttention, enter, sidePaneOpen, selectedHasChildren, focusAfterMove, userChoseTab, refitTerminal, sessionRelaunchLabel,
+    copySheetText, handleMobilePaste, hostPasteAvailable, handleHostPaste, handleMobileSelectText, handleCopySheetClose };
+}

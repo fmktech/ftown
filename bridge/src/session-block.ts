@@ -56,7 +56,8 @@ export interface SessionFailureDeps {
   saveSession(session: Session): Promise<void>;
   publishSession(session: Session): Promise<void>;
   withSessionWrite(id: string, task: () => Promise<void>): Promise<void>;
-  loadTerminalLog?(id: string): Promise<string>;
+  /** The last `chars` characters of the terminal log. */
+  loadTerminalTail?(id: string, chars: number): Promise<string>;
   /** `waiting`: something asks for an answer. */
   loadActivity?(id: string): Promise<Activity & { waiting?: boolean }>;
   /** The screen as a viewer sees it. */
@@ -381,8 +382,10 @@ export class SessionFailureMonitor {
       const session = await this.deps.loadSession(sessionId);
       if (!session) return;
       let log = '';
-      if (this.deps.loadTerminalLog) {
-        try { log = await this.deps.loadTerminalLog(sessionId); } catch { log = ''; }
+      // This runs at every pause of every agent. New output is judged alone, so the log is read only for an end, or when nothing is new.
+      const needsLog = event.kind !== 'output' || !(this.observed.has(sessionId) || this.buffers.get(sessionId));
+      if (needsLog && this.deps.loadTerminalTail) {
+        try { log = await this.deps.loadTerminalTail(sessionId, RING_CHARS); } catch { log = ''; }
       }
       const pending = this.buffers.get(sessionId) ?? '';
       // Once classified, old terminal history cannot classify a recovered or
