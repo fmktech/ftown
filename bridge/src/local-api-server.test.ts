@@ -658,6 +658,8 @@ describe('LocalApiServer explicit session attention and PR metadata', () => {
     const f = await sessionToolsFixture(t);
     const blocked = async () => (await api(f.port, f.token, 'GET', '/api/sessions?boardAttention=1')).data.sessions[0].boardBlocked;
     assert.equal(await blocked(), false);
+    await f.attention.record(f.sample.id, 'Notification', { notification_type: 'agent_needs_input', title: 'Work complete', message: 'The tests pass and the branch is pushed.' });
+    assert.equal(await blocked(), false, 'a note about finished work waits for nobody');
     const notice = await f.attention.record(f.sample.id, 'Notification', { notification_type: 'agent_needs_input', message: 'Which branch?' });
     assert.ok(notice);
     assert.equal(await blocked(), true);
