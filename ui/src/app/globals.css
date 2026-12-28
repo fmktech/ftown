@@ -431,9 +431,12 @@ body {
   .touch-size { min-width: 44px; min-height: 44px; }
   .touch-height { min-height: 44px; }
   .project-head { padding-block: 0; }
+  /* Several boards: the name of the project gets a line of its own. */
+  .project-head:not([data-boards="0"], [data-boards="1"]) { flex-wrap: wrap; justify-content: flex-end; }
+  .project-head:not([data-boards="0"], [data-boards="1"]) > :first-child { flex: 1 0 100%; }
   /* The small arrow before a session with children: up to the middle of the icon beside it, the rest of the row opens the session. */
   .session-children-toggle { position: relative; }
-  .session-children-toggle::after { content: ""; position: absolute; inset: -18px -12px -17px; }
+  .session-children-toggle::after { content: ""; position: absolute; inset: -9px -12px -26px; }
 }
 /* Environment variables. Where there is no pointer to put on a row, its Remove is always there. */
 .env-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 8px; }

@@ -38,3 +38,19 @@ it("on the board everything that can be tapped is 44 px high on phones and touch
   expect(touch).toMatch(/\.ticket-select, \.ticket-start, \.ticket-parent, [^{]*\.ticket-sessions \.btn-ghost \{ min-height: 44px; \}/);
   for (const rule of [".ticket-board-compose .ticket-primary::after {", ".ticket-card-title {", ".ticket-parent + div .ticket-card-title {", ".ticket-sessions summary {"]) expect(touch, rule).toContain(rule);
 });
+
+it.each([1, 2])("with %i boards of one project the buttons + and … keep their place, only the names of boards get shorter", count => {
+  const projects = ["studio", "build"].slice(0, count).map(bridgeId => ({ id: bridgeId, bridgeId, name: "Webshop" }));
+  render(<SessionList sessions={[]} selectedSessionId={null} onSelectSession={vi.fn()} onAddSession={vi.fn()} bridgeIdentities={new Map([["studio", { number: 1, name: "mac-studio" }], ["build", { number: 2, name: "linux-build-server-frankfurt-02" }]])}
+    boards={{ projects, homes: [], open: vi.fn(), create: vi.fn(), change: vi.fn() }} />);
+  const more = screen.getByRole("button", { name: "More actions for Webshop" }), add = screen.getByRole("button", { name: "Add session to Webshop" }), boards = screen.getAllByRole("button", { name: /^Open board for Webshop/ });
+  expect(boards).toHaveLength(count);
+  for (const fixed of [more, add]) expect(fixed.classList.contains("shrink-0")).toBe(true);
+  for (const board of boards) expect(board.classList.contains("truncate")).toBe(count > 1);
+  expect(more.parentElement!.classList.contains("shrink-0")).toBe(count === 1);
+  expect(more.closest(".project-head")!.getAttribute("data-boards")).toBe(String(count));
+});
+it("the arrow before children takes no tap of the row above", () => {
+  const css = readFileSync("src/app/globals.css", "utf8");
+  expect(css).toContain(".session-children-toggle::after { content: \"\"; position: absolute; inset: -9px -12px -26px; }");
+});

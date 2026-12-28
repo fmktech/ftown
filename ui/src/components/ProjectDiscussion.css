@@ -209,3 +209,8 @@
   .discussion-thread-list button { gap: 9px; padding: 10px; }
   .discussion-toolbar { row-gap: 10px; }
 }
+
+@media (pointer: coarse) {
+  :is(.project-discussion, .discussion-dialog) :is(.btn-accent, .btn-ghost, .btn-danger), .discussion-channel { min-height: 44px; }
+  .project-discussion .discussion-icon-button { width: 44px; }
+}

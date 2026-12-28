@@ -1193,7 +1193,7 @@ export function SessionList({
         const hosted = boards?.projects.filter(board => board.name === project) ?? [];
         return (
         <section key={project} aria-label={project || "No project"}>
-          {!collapsed && <div className={`project-head flex items-center justify-between px-2 py-1 ${dragOverKey === `project:${project}` ? "outline outline-[var(--accent)] -outline-offset-1" : ""}`}
+          {!collapsed && <div data-boards={hosted.length} className={`project-head flex items-center justify-between px-2 py-1 ${dragOverKey === `project:${project}` ? "outline outline-[var(--accent)] -outline-offset-1" : ""}`}
             onDragOver={event => {
               const drag = dragRef.current;
               if (drag?.kind === "project" && drag.id !== project) {
@@ -1238,15 +1238,15 @@ export function SessionList({
                 if (next.has(project)) next.delete(project); else next.add(project);
                 return next;
               })}><span aria-hidden="true">{collapsedProjects.has(project) ? "▸ " : "▾ "}</span>{project || "No project"}</button>
-            <div className="flex shrink-0 items-center gap-1">
+            <div className={`flex items-center gap-1 ${hosted.length > 1 ? "min-w-0" : "shrink-0"}`}>
               {project && boards && (hosted.length ? hosted.map(board =>
-                <button key={board.bridgeId + board.id} data-project-board="" aria-pressed={boards.activeProjectId === board.id} type="button" className="btn-ghost touch-size" aria-label={`Open board for ${project} on ${bridgeIdentities?.get(board.bridgeId)?.name || board.bridgeId}`}
+                <button key={board.bridgeId + board.id} data-project-board="" aria-pressed={boards.activeProjectId === board.id} type="button" className={`btn-ghost touch-size ${hosted.length > 1 ? "min-w-0 truncate" : ""}`} aria-label={`Open board for ${project} on ${bridgeIdentities?.get(board.bridgeId)?.name || board.bridgeId}`}
                   onClick={() => boards.open(board)}>Board{hosted.length > 1 ? " · " + (bridgeIdentities?.get(board.bridgeId)?.name || board.bridgeId) : ""}</button>
               ) : <button className="btn-ghost touch-size" type="button" aria-label={`Set up board for ${project}`}
                 onClick={() => { setAdopting(project); setNewProject(project); setMoveError(null); }}>Board</button>)}
-              {project && <button type="button" className="btn-ghost touch-size px-2" disabled={!onAddSession}
+              {project && <button type="button" className="btn-ghost touch-size shrink-0 px-2" disabled={!onAddSession}
                 aria-label={`Add session to ${project}`} onClick={() => onAddSession?.(project)}>+</button>}
-              <button type="button" className="btn-ghost touch-size px-2" aria-haspopup="menu" aria-expanded={projectMenu?.project === project}
+              <button type="button" className="btn-ghost touch-size shrink-0 px-2" aria-haspopup="menu" aria-expanded={projectMenu?.project === project}
                 aria-label={`More actions for ${project || "No project"}`}
                 onClick={event => setProjectMenu({ project, anchor: event.currentTarget })}>…</button>
               {projectMenu?.project === project && <ProjectMenu anchor={projectMenu.anchor} onClose={closeProjectMenu}
