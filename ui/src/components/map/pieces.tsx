@@ -1,0 +1,79 @@
+import { parsePullRequestUrl } from "@/lib/pull-request-url";
+import type { Session, ShellType } from "@/types";
+import { harnessLabel } from "../HarnessIcon";
+import { usePullRequestStatus } from "../PullRequestStatusProvider";
+import { Icon, Mark, type IconName } from "./icons";
+import type { MapActions, MapComputer, MapTile, TileState } from "./types";
+
+/* What a tile of the map and a row of the phone list have in common. */
+
+/** Deep, and quick where nothing changed: the model is built anew with every news, the page's own objects mostly stay. */
+export function same(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== "object" || typeof b !== "object" || !a || !b || Array.isArray(a) !== Array.isArray(b)) return false;
+  const one = a as Record<string, unknown>, two = b as Record<string, unknown>;
+  // Both change all the time while an agent works, and neither is shown.
+  const keys = (of: object) => Object.keys(of).filter(key => key !== "usage" && key !== "updatedAt");
+  const left = keys(one);
+  return left.length === keys(two).length && left.every(key => key in two && same(one[key], two[key]));
+}
+
+const WORDS: Record<TileState, [one: string, many: string]> = {
+  asks: ["asks you", "ask you"], stuck: ["stuck", "stuck"], failed: ["failed", "failed"], review: ["to review", "to review"], working: ["working", "working"], handed: ["with its manager", "with their manager"],
+  starting: ["starting", "starting"], idle: ["idle", "idle"], done: ["done", "done"], offline: ["offline", "offline"],
+};
+export const stateWord = (state: TileState, count: number) => WORDS[state][count === 1 ? 0 : 1];
+export const isBad = (state: TileState) => state === "stuck" || state === "failed";
+export const workersOf = (count: number) => `${count} ${count === 1 ? "worker" : "workers"}`;
+
+const SIGNS: Record<ShellType, string> = {
+  claude: "CC", cursor: "Cu", codex: "Cx", shell: "$_", zai: "Z", kimi: "Ki", opencode: "Oc", deepseek: "Ds", fireworks: "Fw", grok: "Gk", pi: "Pi", omp: "Om", "kimi-code": "Kc", muse: "Mu", antigravity: "Ag",
+};
+/** Two letters for the agent program. */
+export function AgentSign({ session }: { session: Session }) {
+  const name = `${harnessLabel(session.shellType)}${session.model && session.shellType !== "shell" ? `, ${session.model}` : ""}`;
+  return <span className="m2-sign" role="img" aria-label={name} title={name}>{(session.shellType && SIGNS[session.shellType]) ?? "?"}</span>;
+}
+
+export function StateLine({ tile }: { tile: MapTile }) {
+  // "working" and ", 3 of 5" apart: from far away one of the two is enough, or only the mark.
+  const text = tile.stateText, [word, extra, rest = ""] = tile.state === "handed" ? ["with ", "its ", "manager"] : [text.split(/, | until /)[0], /(, | until ).*/.exec(text)?.[0] ?? ""];
+  return <span className={`m2-state${isBad(tile.state) ? " m2-bad" : ""}${tile.state === "stuck" && extra ? " m2-timed" : ""}`} title={text}><Mark state={tile.state} /><b><i>{word}</i><em>{extra}</em>{rest}</b></span>;
+}
+
+/** What the workers do who are folded away. */
+export function Summary({ below }: { below: MapTile["below"] }) {
+  return <span className={`m2-sum${below.length > 3 ? " m2-sum-many" : ""}`}>{below.map(({ state, count }) => <span key={state} className={isBad(state) ? "m2-bad" : undefined} title={`${count} ${stateWord(state, count)}`}><Mark state={state} /><b>{count}</b> <em>{state === "handed" ? "with manager" : stateWord(state, count)}</em></span>)}</span>;
+}
+
+const PATHS: Record<MapComputer["path"], [icon: IconName, text: string]> = { local: ["computer", "connected"], direct: ["direct", "connected directly"], relay: ["relay", "connected through the relay"], offline: ["off", "offline"] };
+export function ComputerSign({ computer, actions }: { computer: MapComputer; actions: MapActions }) {
+  const [icon, how] = PATHS[computer.path], seen = computer.path === "offline" && computer.lastSeen !== undefined ? `, last seen ${lastSeen(computer.lastSeen)}` : "";
+  const text = `${computer.name}: ${how}${seen}`;
+  return <button type="button" className={`m2-computer${computer.path === "offline" ? " m2-bad" : ""}`} aria-label={`Computer ${text}`} title={text} onClick={actions.openComputers}><Icon name={icon} /><span>{computer.name}</span></button>;
+}
+function lastSeen(at: number): string {
+  const day = new Date(at), today = new Date().toDateString() === day.toDateString();
+  return day.toLocaleString(undefined, today ? { hour: "2-digit", minute: "2-digit" } : { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+}
+
+const CHECKS = { in_progress: ["clock", "checks are running"], passed: ["check", "checks passed"], failed: ["close", "a check failed"], merged: ["check", "merged"], closed: ["close", "closed"] } as const;
+export function PullRequestSign({ session, actions }: { session: Session; actions: MapActions }) {
+  const pr = parsePullRequestUrl(session.pullRequestUrl), status = usePullRequestStatus(pr?.url ?? "");
+  if (!pr) return null;
+  const [icon, text] = status && status.state !== "unknown" ? CHECKS[status.state] : [];
+  const name = `Pull request ${pr.number}${text ? `, ${status!.stale ? "last known: " : ""}${text}` : ""}`;
+  return <button type="button" className={`m2-pr m2-pr-${status?.state ?? "unknown"}`} aria-label={name} title={name} onClick={() => actions.openReview(session.id)}><Icon name="pr" small />{pr.number}{icon && <Icon name={icon} small />}</button>;
+}
+
+/** Shows or folds the workers of a manager. */
+export function FoldButton({ tile, actions }: { tile: MapTile; actions: MapActions }) {
+  const count = tile.children.length;
+  if (!count) return null;
+  const name = `${tile.unfolded ? "Fold" : "Show"} the ${workersOf(count)} of ${tile.name}`;
+  return <button type="button" className="m2-fold" aria-expanded={tile.unfolded} aria-label={name} title={`${tile.unfolded ? "Fold" : "Show"} ${workersOf(count)} (W)`} onClick={() => actions.toggleWorkers(tile.session.id)}><Icon name={tile.unfolded ? "fold" : "team"} /><b>{count}</b></button>;
+}
+
+export function ProjectPicture({ name }: { name: string }) {
+  return <span className="m2-picture" aria-hidden="true">{name ? [...name][0].toUpperCase() : "·"}</span>;
+}

@@ -1,0 +1,69 @@
+/* The bars over the map. */
+.m2 .m2-top { position: absolute; z-index: 30; inset: 14px 18px auto; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; pointer-events: none; }
+.m2 .m2-top > .m2-bar { pointer-events: auto; }
+.m2 .m2-top > .m2-bar:last-child { margin-left: auto; }
+.m2 .m2-bar { display: flex; align-items: center; gap: 3px; padding: 4px; border: 3px solid var(--m2-border); border-radius: 18px; background: var(--m2-card); box-shadow: 0 5px 0 var(--m2-shadow); }
+.m2 .m2-bar .m2-button { min-width: 46px; height: 46px; font-weight: 700; font-size: 14px; }
+.m2 .m2-brand { padding: 0 8px 0 2px; font-weight: 800; font-size: 18px; letter-spacing: -.02em; }
+.m2 .m2-bar .m2-away { padding: 0 10px; color: var(--m2-red); font-variant-numeric: tabular-nums; }
+.m2 .m2-inbox { position: relative; }
+.m2 .m2-news { position: absolute; right: 8px; top: 9px; width: 10px; height: 10px; border-radius: 50%; background: var(--m2-green); border: 2px solid var(--m2-card); }
+.m2 .m2-count { display: flex; align-items: center; gap: 7px; height: 46px; padding: 0 13px; border-radius: 12px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.m2 .m2-count.m2-question { background: var(--m2-ask); color: var(--m2-on-ask); }
+.m2 .m2-count.m2-review { background: var(--m2-review); color: var(--m2-on-review); }
+.m2 .m2-count.m2-stuck { background: var(--m2-stuck); color: var(--m2-on-stuck); }
+.m2 .m2-count:hover { box-shadow: inset 0 0 0 2px currentColor; }
+.m2 .m2-tools { position: absolute; z-index: 30; left: 50%; bottom: calc(18px + env(safe-area-inset-bottom)); transform: translateX(-50%); }
+.m2 .m2-bar .m2-new { gap: 0; background: var(--m2-ink); color: var(--m2-card); padding: 0 8px; }
+.m2 .m2-bar .m2-new:hover { background: var(--m2-muted); }
+/* The phone shows a list: no zoom, and what is needed often is near the thumb. */
+@media (max-width: 760px) {
+  .m2 .m2-top { inset: 8px 8px auto; }
+  .m2 .m2-bar { padding: 3px; border-radius: 16px; }
+  .m2 .m2-bar .m2-button { min-width: 44px; height: 44px; }
+  .m2 .m2-count { height: 44px; min-width: 44px; padding: 0 7px; gap: 5px; justify-content: center; }
+  .m2 .m2-bar .m2-wide, .m2 .m2-brand, .m2 .m2-away span { display: none; }
+  .m2 .m2-bar .m2-away { padding: 0; }
+  .m2 .m2-tools { left: auto; right: 10px; bottom: calc(10px + env(safe-area-inset-bottom)); transform: none; }
+}
+/* Small phones: both bars stay in one line, also with three large counts and a computer away. */
+@media (max-width: 400px) { .m2 .m2-top { gap: 4px; } .m2 .m2-bar { gap: 2px; } .m2 .m2-count { padding: 0 4px; gap: 3px; } }
+@media (max-width: 389px) { .m2 .m2-count { flex-direction: column; gap: 0; padding: 0 2px; font-size: 14px; line-height: 16px; } }
+
+/* Panels: the menu at the left, the inbox at the right, on the phone the whole window. */
+.m2 .m2-panel { position: absolute; z-index: 40; top: 14px; bottom: 14px; width: min(400px, calc(100% - 28px)); display: flex; flex-direction: column; overflow: hidden; border: 3px solid var(--m2-border); border-radius: 20px; background: var(--m2-card); box-shadow: 0 10px 40px var(--m2-shadow); }
+.m2 .m2-panel:focus { outline: none; }
+.m2 .m2-at-left { left: 14px; } .m2 .m2-at-right { right: 14px; width: min(440px, calc(100% - 28px)); }
+.m2 .m2-panel > header { display: flex; align-items: center; gap: 10px; padding: 8px 8px 8px 18px; border-bottom: 2px solid var(--m2-line); }
+.m2 .m2-panel > header h2 { flex: 1; margin: 0; font-size: 20px; font-weight: 700; letter-spacing: -.01em; }
+.m2 .m2-panel > header .m2-button { min-width: 44px; height: 44px; }
+.m2 .m2-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 8px 10px calc(16px + env(safe-area-inset-bottom)); }
+.m2 .m2-body > ul { list-style: none; margin: 0; padding: 0; }
+.m2 .m2-body > h3 { margin: 18px 12px 4px; font-size: 14px; font-weight: 700; color: var(--m2-muted); }
+.m2 .m2-entry { display: flex; align-items: center; gap: 14px; width: 100%; min-height: 52px; padding: 7px 12px; border-radius: 12px; }
+.m2 .m2-entry:hover { background: var(--m2-hover); }
+.m2 .m2-entry > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.m2 .m2-entry b { display: block; font-weight: 600; }
+.m2 .m2-entry small { display: block; font-size: 14px; color: var(--m2-muted); }
+.m2 .m2-switch > i { flex: none; width: 46px; height: 26px; border: 3px solid var(--m2-muted); border-radius: 13px; position: relative; }
+.m2 .m2-switch > i::after { content: ""; position: absolute; left: 3px; top: 3px; width: 14px; height: 14px; border-radius: 50%; background: var(--m2-muted); transition: left .15s; }
+.m2 .m2-switch[aria-checked="true"] > i { background: var(--m2-green); border-color: var(--m2-green); }
+.m2 .m2-switch[aria-checked="true"] > i::after { left: 23px; background: var(--m2-card); }
+.m2 .m2-body .m2-last { margin-top: 14px; padding-top: 8px; border-top: 2px solid var(--m2-line); }
+/* Parts of today's page inside the map: they take their colours from these variables. */
+.m2 .m2-today {
+  --bg-void: var(--m2-card); --bg-base: var(--m2-card); --bg-surface: var(--m2-card); --bg-elevated: var(--m2-hover); --bg-overlay: var(--m2-card); --bg-hover: var(--m2-hover);
+  --border-subtle: var(--m2-line); --border-muted: var(--m2-line); --border-default: var(--m2-line); --border-strong: var(--m2-muted);
+  --text-primary: var(--m2-ink); --text-secondary: var(--m2-ink); --text-muted: var(--m2-muted); --text-faint: var(--m2-muted);
+  --accent: var(--m2-green); --accent-bright: var(--m2-green); --accent-dim: var(--m2-line); --accent-glow: transparent;
+  --status-pending: var(--m2-ink); --status-error: var(--m2-red); --status-running: var(--m2-green); --status-done: var(--m2-muted);
+  padding: 0 12px;
+}
+.m2 .m2-today .btn-ghost, .m2 .m2-today .btn-accent { font: 600 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; letter-spacing: 0; border-radius: 10px; }
+.m2 .m2-today .btn-ghost { border: 2px solid var(--m2-line); color: var(--m2-ink); }
+/* The panel has its own title and its own way out. The heading stays for the focus and for screen readers. */
+.m2 .m2-inbox-today { padding: 0; }
+.m2 .m2-inbox-today section > div { padding: 4px; max-width: none; }
+.m2 .m2-inbox-today section > div > div:first-child { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); margin: 0; }
+.m2 .m2-inbox-today section > div > div:first-child button { visibility: hidden; }
+@media (max-width: 760px) { .m2 .m2-panel, .m2 .m2-at-left, .m2 .m2-at-right { inset: 0; width: auto; border: 0; border-radius: 0; } }
