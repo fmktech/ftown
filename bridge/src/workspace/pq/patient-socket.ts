@@ -20,6 +20,13 @@ export interface RelaySocket {
 export type RelaySocketClass = new (url: string, protocols?: string | string[]) => RelaySocket;
 /** The socket is open: `open` tells the library, which logs in at once. `tripMs`: about how long one trip there and back takes. */
 export type SocketReady = (tripMs: number, open: () => void) => void;
+export interface PatientOptions {
+  onReady?: SocketReady;
+  /** Somebody looks at what this one connects: the next socket that opens is for it, whoever asked before. Read when one opens. */
+  first?(): boolean;
+  /** `true`: this try waits for a socket that is still opening. `false`: it got one, or that has failed. */
+  onWaiting?(waiting: boolean): void;
+}
 /** TCP, TLS and the WebSocket. */
 const TRIPS_TO_OPEN = 3;
 const CONNECTING = 0, OPEN = 1, CLOSING = 2, CLOSED = 3;
@@ -105,13 +112,14 @@ class Waiting {
   private opened(line: Line): void {
     if (!line.open) line.tookMs = Date.now() - line.at;
     line.open = true;
-    const caller = this.wants.shift();
+    const caller = this.wants.find(one => one.first) ?? this.wants[0];
     if (!caller) {
       clearTimeout(line.timer);
       line.timer = later(() => this.drop(line), UNUSED_SOCKET_MS);
       this.trim(Math.max(1, this.needed)); // one that was dialled before anybody asked stays
       return;
     }
+    this.wants = this.wants.filter(other => other !== caller);
     this.remove(line);
     this.trim();
     caller.take(line.socket, line.tookMs / TRIPS_TO_OPEN);
@@ -162,7 +170,9 @@ class PatientSocket implements RelaySocket {
   onopen: Handler = null; onclose: Handler = null; onerror: Handler = null; onmessage: Handler = null;
   private type?: string;
   private socket?: RelaySocket;
-  constructor(private readonly group: Waiting, private readonly onReady?: SocketReady) { group.want(this); }
+  constructor(private readonly group: Waiting, private readonly options: PatientOptions) { group.want(this); options.onWaiting?.(true); }
+
+  get first(): boolean { return this.options.first?.() === true; }
 
   get binaryType(): string { return this.socket?.binaryType ?? this.type ?? 'blob'; }
   set binaryType(type: string) { this.type = type; if (this.socket) this.socket.binaryType = type; }
@@ -175,10 +185,11 @@ class PatientSocket implements RelaySocket {
     socket.onerror = event => this.onerror?.(event);
     socket.onclose = event => { this.readyState = CLOSED; this.onclose?.(event); };
     this.readyState = OPEN;
+    this.options.onWaiting?.(false);
     const open = () => { this.onopen?.({ type: 'open' }); };
-    if (this.onReady) this.onReady(tripMs, open); else open();
+    if (this.options.onReady) this.options.onReady(tripMs, open); else open();
   }
-  lost(event: unknown): void { this.readyState = CLOSED; this.onclose?.(event); }
+  lost(event: unknown): void { this.readyState = CLOSED; this.options.onWaiting?.(false); this.onclose?.(event); }
   send(data: string | Uint8Array): void {
     if (!this.socket) throw new Error('The connection to the relay is not open yet');
     this.socket.send(data);
@@ -193,10 +204,10 @@ class PatientSocket implements RelaySocket {
 }
 
 /** The WebSocket class for the relay library, over the one that really dials. */
-export function patientSockets(dialer: RelaySocketClass, onReady?: SocketReady): RelaySocketClass {
+export function patientSockets(dialer: RelaySocketClass, options: PatientOptions = {}): RelaySocketClass {
   return function (url: string, protocols?: string | string[]) {
     // Only the plain socket of the relay client can be shared between tries.
-    return protocols === undefined ? new PatientSocket(waiting(dialer, url), onReady) : new dialer(url, protocols);
+    return protocols === undefined ? new PatientSocket(waiting(dialer, url), options) : new dialer(url, protocols);
   } as unknown as RelaySocketClass;
 }
 

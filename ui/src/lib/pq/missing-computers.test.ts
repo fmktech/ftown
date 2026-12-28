@@ -7,7 +7,7 @@ import type { StoredDevice } from './device-store';
 import { LOCAL_WAYS_STORAGE_KEY, parseLocalWay, rememberLocalWay } from './local-dial';
 import { noteSeen } from './seen-computers';
 import { openDeviceSession, type DeviceConnection } from './workspace-connection';
-import { FRONT_AGAIN_MS, WorkspaceDashboard } from './workspace-dashboard';
+import { FRONT_AGAIN_MS, SHOWN_FIRST_MS, WorkspaceDashboard } from './workspace-dashboard';
 
 const web = vi.hoisted(() => ({ silent: false, trouble: false, reach: new Set<() => void>(), back: new Set<() => void>() }));
 vi.mock('./web-reach', () => ({ askWeb: async () => {}, suspectOutage() {}, webSilent: () => web.silent, webTrouble: () => web.trouble,
@@ -201,4 +201,46 @@ it('a try that the page itself holds back is no answer: the refusal before it st
 it('stops looking at the tabs when the dashboard ends', async () => {
   tabs.connected = 5; fails(turnedAway); await open(['laptop']); await wait(3); expect(tabs.looks).toBeGreaterThan(0);
   dashboard.dispose(); tabs.looks = 0; await wait(10); expect(tabs.looks).toBe(0);
+});
+
+const screen = { screen: () => null, drawn() {}, heldInput() {}, unsent() {} };
+/** All computers are asked again at the same moment; for each the milliseconds until it was dialled. */
+async function allAgain(meanwhile = () => {}) {
+  tries = []; started = Date.now(); emit(web.back); await vi.advanceTimersByTimeAsync(SHOWN_FIRST_MS / 2);
+  meanwhile(); await vi.advanceTimersByTimeAsync(1_000);
+  return Object.fromEntries(tries.map(({ name, at }) => [name, at - started]));
+}
+
+it.each([['laptop'], ['server'], ['desk']])('the computer whose terminal is on the page is asked first, wherever it stands in the list (%s)', async name => {
+  const others = ['laptop', 'server', 'desk'].filter(other => other !== name);
+  await open(['laptop', 'server', 'desk']); await wait(300);
+  dashboard.terminals.showTerminal('one', name, screen); await wait(20);
+  const at = await allAgain();
+  expect(tries[0].name).toBe(name); expect(at[name]).toBe(0); expect(others.map(other => at[other])).toEqual([SHOWN_FIRST_MS, SHOWN_FIRST_MS]);
+});
+
+it('with no terminal on the page, or after it was left, all are asked at once', async () => {
+  await open(['laptop', 'server']); await wait(300);
+  expect(await allAgain()).toEqual({ laptop: 0, server: 0 });
+  const leave = dashboard.terminals.showTerminal('one', 'server', screen); await wait(1); leave(); await wait(300);
+  expect(await allAgain()).toEqual({ laptop: 0, server: 0 });
+});
+
+it('the others do not wait for an answer of the shown one, and not longer when another terminal is opened meanwhile', async () => {
+  await open(['laptop', 'server', 'desk']); await wait(300);
+  const leave = dashboard.terminals.showTerminal('one', 'laptop', screen); await wait(20);
+  dial.mockImplementation(async (_device, member) => { tries.push({ name: member.bridgeId!, at: Date.now(), reach: 'any' }); return new Promise(() => {}); });
+  expect(await allAgain(() => { leave(); dashboard.terminals.showTerminal('two', 'server', screen); })).toEqual({ laptop: 0, server: SHOWN_FIRST_MS, desk: SHOWN_FIRST_MS });
+});
+
+it('one that is given up before its turn is not dialled', async () => {
+  await open(['laptop', 'server']); await wait(300);
+  dashboard.terminals.showTerminal('one', 'laptop', screen); await wait(20);
+  expect(await allAgain(() => dashboard.dispose())).toEqual({ laptop: 0 });
+});
+
+it('without internet nobody waits', async () => {
+  await open(['laptop', 'server']); await wait(300);
+  dashboard.terminals.showTerminal('one', 'laptop', screen); await wait(20); web.silent = true;
+  expect(await allAgain()).toEqual({ laptop: 0, server: 0 });
 });

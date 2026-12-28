@@ -61,7 +61,7 @@ function makeHarness(overrides: Partial<Pick<TerminalOutputDeps, 'store' | 'term
       appendTerminalData: async (_sessionId, data) => { h.appended.push(data); },
       loadSession: async () => null,
       saveSession: async () => undefined,
-      loadTerminalLog: async () => h.appended.join(''),
+      loadTerminalTail: async () => h.appended.join(''),
       setPendingTerminalFlush: () => undefined,
     },
     terminalManager: overrides.terminalManager ?? new TerminalManager(),
@@ -231,7 +231,7 @@ test('stop detaches the runner and persists every pending buffer before resolvin
       }),
       loadSession: async () => null,
       saveSession: async () => undefined,
-      loadTerminalLog: async () => '',
+      loadTerminalTail: async () => '',
       setPendingTerminalFlush: () => undefined,
     },
   });

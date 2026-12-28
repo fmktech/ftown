@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { AttentionStore } from './attention-store.js';
 import { SessionFailureMonitor } from './session-block.js';
+import { SessionStore } from './session-store.js';
 import type { Session } from './types.js';
 import { AUTOMATION_REMOVED_MESSAGE } from './wire-types.js';
 
@@ -131,7 +132,7 @@ test('a restart after durable mail append retries with the same transition key a
   const h = harness();
   h.sessions.set('parent', session({ id: 'parent' }));
   h.sessions.set('child', session({ id: 'child', parentSessionId: 'parent' }));
-  h.deps.loadTerminalLog = async () => 'Usage limit reached\nresets at 9:00 PM\n';
+  h.deps.loadTerminalTail = async () => 'Usage limit reached\nresets at 9:00 PM\n';
 
   const save = h.deps.saveSession;
   let crashAfterSend = true;
@@ -307,7 +308,7 @@ test('automation retirement is not a harness failure', async () => {
 test('fresh healthy output clears a recorded auth block without rescanning old log', async () => {
   const h = harness();
   h.sessions.set('child', session({ id: 'child', shellType: 'claude' }));
-  h.deps.loadTerminalLog = async () => 'Please run /login\n';
+  h.deps.loadTerminalTail = async () => 'Please run /login\n';
   h.monitor.observe('child', 'Please run /login\n');
   await h.monitor.flush('child');
   assert.equal(h.sessions.get('child')?.block?.reason, 'auth');
@@ -551,3 +552,78 @@ test('the notice of a block closes when a turn ends well, and never hides the ne
   assert.equal((await store.readItem('solo', second.id)).resolution, 'replied');
 });
 
+
+test('new output is judged without reading the terminal log', async () => {
+  const h = harness();
+  h.sessions.set('child', session({ id: 'child', shellType: 'claude' }));
+  let reads = 0;
+  h.deps.loadTerminalTail = async () => { reads++; return ''; };
+  for (let i = 0; i < 5; i++) {
+    h.monitor.observe('child', `step ${i}\n`);
+    await h.monitor.flush('child');
+  }
+  h.monitor.observe('child', 'Please run /login\n');
+  await h.monitor.flush('child');
+  await h.monitor.flush('child');
+  assert.equal(h.sessions.get('child')?.block?.reason, 'auth');
+  assert.equal(reads, 0);
+});
+
+test('an end is judged by the end of a long log exactly as by the whole log', async () => {
+  const limit = 'Usage limit reached\nresets at 9:00 PM\n', size = 16_384;
+  // Colour codes alone, as from a program that redraws: they fill the log, and the last words stay the last words.
+  const filler = (n: number) => '\x1b[0m'.repeat(Math.ceil(n / 4)).slice(-n);
+  const logs: Record<string, string> = {
+    'at the very end': filler(50_000) + limit,
+    'just inside': filler(50_000) + limit + filler(size - limit.length),
+    'cut in its line': filler(50_000) + limit + filler(size - limit.length + 7),
+    'just outside': filler(50_000) + limit + filler(size),
+    'colour code across the cut': `${filler(50_000)}\x1b[38;5;12m${limit}${filler(size - limit.length - 4)}`,
+    'shorter than the part': `one line\n${limit}`,
+    'login near the end': `${filler(50_000)}\n\x1b[31mPlease run /login\x1b[0m\n`,
+    'nothing to see': '│ work ─ done\n'.repeat(4000),
+  };
+  const dir = mkdtempSync(join(tmpdir(), 'ftown-block-tail-'));
+  try {
+    const store = new SessionStore(dir);
+    const judge = async (log: string, load: (id: string, chars: number) => Promise<string>, kind: 'completed' | 'error') => {
+      const h = harness();
+      h.sessions.set('child', session({ id: 'child', shellType: 'claude', status: kind }));
+      h.deps.loadTerminalTail = load;
+      await h.monitor.settle('child', { kind, message: 'Process exited with code 1' });
+      return { child: h.sessions.get('child'), attention: h.attention };
+    };
+    const seen = new Set<string | undefined>();
+    for (const [name, log] of Object.entries(logs)) {
+      await store.clearTerminalLog('child');
+      await store.appendTerminalData('child', log);
+      for (const kind of ['completed', 'error'] as const) {
+        const expected = await judge(log, async () => log, kind);
+        assert.deepEqual(await judge(log, (id, chars) => store.loadTerminalTail(id, chars), kind), expected, `${name}, ${kind}`);
+        seen.add(expected.child?.block?.reason);
+      }
+    }
+    const last = async (log: string) => (await judge(log, async () => log, 'error')).child?.block?.reason;
+    assert.deepEqual([await last(logs['just inside']), await last(logs['just outside'])], ['usage_limit', 'crashed'], 'the place of the cut decides');
+    assert.ok(seen.has('usage_limit') && seen.has('auth') && seen.size >= 3, `the logs differ in what they show: ${[...seen]}`);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('an end after output that was already judged reads the log', async () => {
+  const h = harness();
+  h.sessions.set('child', session({ id: 'child', shellType: 'claude' }));
+  h.deps.loadTerminalTail = async () => 'Usage limit reached\nresets at 9:00 PM\n';
+  h.monitor.observe('child', 'work\n');
+  await h.monitor.flush('child');
+  h.sessions.get('child')!.status = 'error';
+  await h.monitor.settle('child', { kind: 'error', message: 'Process exited with code 1' });
+  assert.equal(h.sessions.get('child')?.block?.reason, 'usage_limit');
+});
+
+test('output that arrives while the log is read at an end is judged too', async () => {
+  const h = harness();
+  h.sessions.set('child', session({ id: 'child', shellType: 'claude', status: 'error' }));
+  h.deps.loadTerminalTail = async () => { h.monitor.observe('child', 'Usage limit reached\nresets at 9:00 PM\n'); return 'work\n'; };
+  await h.monitor.settle('child', { kind: 'error', message: 'Process exited with code 1' });
+  assert.equal(h.sessions.get('child')?.block?.reason, 'usage_limit');
+});

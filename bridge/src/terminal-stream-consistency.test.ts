@@ -276,7 +276,7 @@ async function makeWorld(cols: number, rows: number): Promise<World> {
       appendTerminalData: async () => undefined,
       loadSession: async () => null,
       saveSession: async () => undefined,
-      loadTerminalLog: async () => '',
+      loadTerminalTail: async () => '',
       setPendingTerminalFlush: () => undefined,
     },
     terminalManager,

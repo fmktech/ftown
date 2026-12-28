@@ -285,7 +285,7 @@ class PeerLink {
   rawOpened = false;
   /** A path to the peer was found. */
   private pathFound = false;
-  /** The connection failed on a path that was found, before the raw data channel opened. */
+  /** The connection ended by itself on a path that was found, before the raw data channel opened. */
   broken = false;
   private closed = false;
   private resolveClosed!: () => void;
@@ -332,8 +332,7 @@ class PeerLink {
         clearTimeout(this.disconnectTimer);
         this.disconnectTimer = undefined;
       } else if (state === 'failed' || state === 'closed') {
-        this.broken = state === 'failed' && this.pathFound && !this.rawOpened;
-        this.close('WebRTC ' + state);
+        this.lost('WebRTC ' + state);
       }
     });
     this.openTimer = setTimeout(() => { if (!this.opened) this.close(); }, owner.timings.openMs);
@@ -406,7 +405,7 @@ class PeerLink {
         this.close('message handling failed');
       }
     });
-    dc.onClosed(() => this.close('channel closed'));
+    dc.onClosed(() => this.lost('channel closed'));
     dc.onError(reason => {
       if (encrypted && !this.opened) {
         if (reason === 'Peer TLS certificate verification failed') this.refused = true;
@@ -512,6 +511,16 @@ class PeerLink {
     pending.stopListening?.();
     this.pending.delete(messageId);
     return pending;
+  }
+
+  /**
+   * The connection ended without this side closing it. A refusal of the secure link travels over the raw channel, so it comes after that
+   * opened. The other side may still have closed on purpose; then it refuses the second offer.
+   */
+  private lost(reason: string): void {
+    if (this.closed) return;
+    this.broken = this.pathFound && !this.rawOpened;
+    this.close(reason);
   }
 
   close(reason = 'link validation failed'): void {
@@ -1058,8 +1067,8 @@ export class PeerLinks {
     if (!user && previous && !networkBypass && previous.until > now) return Promise.resolve(false);
     if (networkBypass) this.networkBypassAt.set(peer.bridgeId, now);
     if (user) this.userAttempts.set(peer.bridgeId, now);
-    // libdatachannel breaks about one connection in 10,000 during its handshake (0.24.6; paullouisageneau/libdatachannel#1657), and a lost
-    // network can do it too. The path was fine, so an attempt dials once more for that at once, instead of after the pause.
+    // libdatachannel 0.24.6 breaks about one connection in 10,000 while it is being set up (paullouisageneau/libdatachannel#1657 and #1672),
+    // and a lost network can do it too. The path was fine, so an attempt dials once more for that at once, instead of after the pause.
     let extra = true;
     const dial = async (by: PeerLinkSignal) => {
       const first = await this.dial(peer, by, options.publicIce !== false);

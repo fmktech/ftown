@@ -19,14 +19,14 @@ import { askWeb, suspectOutage, webSilent } from './web-reach';
 import { loadPageWasm, type FtownTls } from './wasm';
 
 async function openRelay(wasm: FtownTls, workspaceId: string, namespace: string, id: string, secret: string, target: string, signal: AbortSignal,
-  dialEarly?: typeof earlySocket, late?: () => void) {
+  dialEarly?: typeof earlySocket, late?: () => void, first?: () => boolean) {
   signal.throwIfAborted();
   const peer = relayAddress(wasm, workspaceId, target);
   let mux: RelayStreamMux | undefined;
   let connected = false;
   const early = dialEarly?.();
   const relay = new RelayClient({ brokerOrigin: location.origin, fetch: (input, init) => fetch(input, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, signal]) : signal }), peers: [peer],
-    identity: { namespace, peer: relayAddress(wasm, workspaceId, id), secret }, onState(state) {
+    identity: { namespace, peer: relayAddress(wasm, workspaceId, id), secret }, first, onState(state) {
       if (state === 'connected') connected = true;
       if (connected && state !== 'connected') mux?.disconnect();
     } });
@@ -162,7 +162,7 @@ export type Reach = 'any' | 'relay' | 'local';
  * signed lease in the roster. `soon`: a stored lease that lasts a while will do; the renewal can come later.
  */
 async function verifiedDeviceLink(device: StoredDevice, target: WorkspaceMember, signal: AbortSignal,
-  renew: false | 'now' | 'soon' = false, greeted?: () => void, reach: Reach = 'any') {
+  renew: false | 'now' | 'soon' = false, greeted?: () => void, reach: Reach = 'any', first?: () => boolean) {
   const wasm = await loadPageWasm();
   const { workspaceId } = device;
   const roster = await loadRoster(workspaceId, wasm);
@@ -186,7 +186,7 @@ async function verifiedDeviceLink(device: StoredDevice, target: WorkspaceMember,
   let relayFailed = () => {};
   const noRelay = new Promise<void>(resolve => { relayFailed = resolve; });
   const relay: Way = { ended: () => relayFailed(), open: attempt => dialWhileGrantPublishes(
-    () => openRelay(wasm, workspaceId, namespace, device.endpoint.endpoint.id, device.relaySecret, bridge.id, attempt, earlySocket, relayFailed), attempt, roster.leaseUntil) };
+    () => openRelay(wasm, workspaceId, namespace, device.endpoint.endpoint.id, device.relaySecret, bridge.id, attempt, earlySocket, relayFailed, first), attempt, roster.leaseUntil) };
   const near = reach === 'relay' ? null : localWay(bridge.id);
   if (!near && reach !== 'relay') noteLocalTry(bridge.id, 'no-address');
   let direct = false;
@@ -248,8 +248,9 @@ async function resumed(device: StoredDevice, link: Awaited<ReturnType<typeof ver
   } catch (error) { await link.close(); throw error; }
 }
 
-export async function openDeviceSession(device: StoredDevice, target: WorkspaceMember, signal: AbortSignal, reach: Reach = 'any') {
-  return resumed(device, await verifiedDeviceLink(device, target, signal, false, undefined, reach));
+/** `first`: somebody looks at a terminal of this computer, so of several that connect it goes first. */
+export async function openDeviceSession(device: StoredDevice, target: WorkspaceMember, signal: AbortSignal, reach: Reach = 'any', first?: () => boolean) {
+  return resumed(device, await verifiedDeviceLink(device, target, signal, false, undefined, reach, first));
 }
 
 /** A session that is open already, for whoever goes on with it. Its controller ends it. */

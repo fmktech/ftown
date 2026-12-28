@@ -467,4 +467,35 @@ export class SessionStore {
     return readFile(filePath, 'utf-8');
   }
 
+  /**
+   * The last `chars` characters of the terminal log, exactly `(await loadTerminalLog(id)).slice(-chars)`, without reading the rest: a log
+   * can be 128 MB, and in memory up to three times that.
+   */
+  async loadTerminalTail(sessionId: string, chars: number): Promise<string> {
+    this.flushPendingTerminalData?.(sessionId);
+    await this.writeLocks.get(sessionId);
+    let file;
+    try {
+      file = await open(this.terminalLogPath(sessionId), 'r');
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return '';
+      throw err;
+    }
+    try {
+      // A character takes at most 3 bytes in the file (an emoji: 4 bytes, 2 characters). The 3 more keep one that is cut in two out of the
+      // result.
+      const { size } = await file.stat(), start = Math.max(0, size - 3 * chars - 3);
+      const buffer = Buffer.alloc(size - start);
+      let length = 0;
+      while (length < buffer.length) {
+        const { bytesRead } = await file.read(buffer, length, buffer.length - length, start + length);
+        if (!bytesRead) break;
+        length += bytesRead;
+      }
+      return buffer.toString('utf-8', 0, length).slice(-chars);
+    } finally {
+      await file.close();
+    }
+  }
+
 }

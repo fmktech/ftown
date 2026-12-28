@@ -31,6 +31,8 @@ export interface RelayClientOptions {
   websocket?: unknown;
   /** 'offline' followed by 'online' ends the socket and connects anew at once, with the same tokens and subscriptions. */
   networkEvents?: EventTarget;
+  /** Somebody looks at what this client connects: of the sockets that are opening it gets the first one. Asked again each time. */
+  first?(): boolean;
   onChannelLost?(peer: string): void;
   onState?(state: RelayState, detail?: { code?: number; reason?: string }): void;
 }
@@ -102,6 +104,8 @@ export interface RelayChannel {
 /** The library's own limit for each answer of the relay. A dead relay is noticed by it, so it stays for everything but logins and new channels. */
 const LIBRARY_ANSWER_MS = 5_000;
 const FAR_ANSWER_MAX_MS = 12_000;
+/** The library's own pauses between two tries, and those of a client that goes first while its socket is still opening. Such a try dials nothing by itself. */
+const PAUSES = { minReconnectDelay: 500, maxReconnectDelay: 20_000 }, SHORT_PAUSES = { minReconnectDelay: 100, maxReconnectDelay: 300 };
 
 /** Where each broker's relay was the last time, for each way to dial. */
 const relayAddresses = new WeakMap<RelaySocketClass, Map<string, string>>();
@@ -231,10 +235,14 @@ export class RelayClient {
         }
         throw new UnauthorizedError('Relay authorization expired');
       },
-      ...(this.dialer ? { websocket: patientSockets(this.dialer, (tripMs, open) => {
+      ...PAUSES,
+      ...(this.dialer ? { websocket: patientSockets(this.dialer, { first: () => this.options.first?.() === true, onWaiting: waiting => {
+        // The library reads them at the end of each try. Out of its pause this client would miss the socket that opens meanwhile.
+        Object.assign((centrifuge as unknown as { _config: object })._config, waiting && this.options.first?.() ? SHORT_PAUSES : PAUSES);
+      }, onReady: (tripMs, open) => {
         this.answerWithinMs = Math.min(FAR_ANSWER_MAX_MS, Math.max(LIBRARY_ANSWER_MS, 2 * tripMs + 1_000));
         this.withMoreTime(centrifuge, open);
-      }) } : {}),
+      } }) } : {}),
       ...(this.options.networkEvents ? { networkEventTarget: this.options.networkEvents } : {}),
     });
     this.centrifuge = centrifuge;
