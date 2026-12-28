@@ -253,18 +253,18 @@ const GREETING_MS = 12_000;
 
 /**
  * Ask the writer first. If unavailable, replicas may know different revisions.
- * Resolves to false when there was a computer to ask and none answered.
+ * Resolves to false when there was a computer to ask and none answered, to 'refused' when at least one of those turned this page away.
  * `enter`: the first computer that answers is offered as an open session, so that nobody has to connect to it a second time.
  * `loading`: a newer roster has been named and is loaded first.
  * Whoever takes it returns true. Without a session the computer answered, but would not go on. The writer is asked first, as before.
  */
 export async function refreshDeviceRoster(device: StoredDevice, signal: AbortSignal, publish: (view: WorkspaceSnapshot, respondingBridgeId: string) => void,
-  enter?: (bridgeId: string, opened?: OpenedSession) => boolean, loading?: () => void, reach: Reach = 'any'): Promise<boolean> {
+  enter?: (bridgeId: string, opened?: OpenedSession) => boolean, loading?: () => void, reach: Reach = 'any'): Promise<boolean | 'refused'> {
   const cached = await loadRoster(device.workspaceId, await loadPageWasm());
   if (!cached || signal.aborted) return true;
   const bridges = cached.members.filter(m => m.role === 'bridge' && m.rendezvousGrantDigest);
   bridges.sort((a, b) => Number(b.id === cached.writerId) - Number(a.id === cached.writerId));
-  let answered = !bridges.length;
+  let answered = !bridges.length, refused = false;
   for (const bridge of bridges) {
     signal.throwIfAborted();
     const controller = new AbortController(), attempt = controller.signal;
@@ -293,10 +293,11 @@ export async function refreshDeviceRoster(device: StoredDevice, signal: AbortSig
       } finally { if (!taken) await link.close(); }
     } catch (error) {
       if (error instanceof RosterQuarantinedError || error instanceof InactiveWorkspaceDevice || signal.aborted) throw error;
+      if (error instanceof Error && error.message === 'Session refused: unknown') refused = true;
       // An offline or lagging replica does not invalidate the cached roster.
     } finally { clearTimeout(silent); signal.removeEventListener('abort', end); }
   }
-  return answered;
+  return answered || (refused && 'refused');
 }
 
 export type DeviceConnection = Awaited<ReturnType<typeof openDeviceSession>>;

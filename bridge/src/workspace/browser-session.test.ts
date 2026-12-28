@@ -643,7 +643,7 @@ test('a place: the wait ends before the page gives up, and closing the computer 
   for (let i = 0; i < 4; i++) { const p = await page(f); await p.session.unlock(unlockWith(f.pk)); pages.push(p); }
   // Each has much output on its way, so its silence proves nothing yet.
   for (const p of pages) { const socket = await p.session.openSocket('one'); p.end(); void socket; }
-  for (const holder of f.server.places['options'].of(f.a.id)) holder.life.sent(500_000);
+  for (const holder of f.server.places('relay')['options'].of(f.a.id)) holder.life.sent(500_000);
   const fifth = connect(f).session; const refused = assert.rejects(fifth, /refused: unknown/);
   await waitUntil(() => pages.every(p => p.state.asked > 0)); f.pass(18_000); await refused;
   assert.equal(pages.some(p => p.ended), false);
@@ -675,7 +675,7 @@ test('a place: what was sent to a page counts, so its silence behind much output
   for (let i = 0; i < 4; i++) pages.push(await page(f));
   await pages[0].session.unlock(unlockWith(f.pk));
   const socket = await pages[0].session.openSocket('one'); let got = 0; socket.onMessage(() => { got++; });
-  await socket.send('x'.repeat(100_000)); await waitUntil(() => got === 1 && f.server.places['options'].of(f.a.id)[0].queued === 0); pages[0].end();
+  await socket.send('x'.repeat(100_000)); await waitUntil(() => got === 1 && f.server.places('relay')['options'].of(f.a.id)[0].queued === 0); pages[0].end();
   const fifth = connect(f).session, refused = assert.rejects(fifth, /refused: unknown/);
   await waitUntil(() => pages[0].state.asked > 0);
   f.pass(12_000); await sleep(20); assert.equal(pages[0].ended, false); f.pass(6_000); await refused;
@@ -686,6 +686,86 @@ test('a place: the wait has a time of its own, longer than the one for the hello
   for (let i = 0; i < 4; i++) { const p = await page(f); p.end(); pages.push(p); }
   const fifth = connect(f).session; await waitUntil(() => pages.every(p => p.state.asked > 0));
   await sleep(1_600); f.pass(10_000); await fifth;
+});
+
+test('four pages that each hold the relay and a direct connection all get in, a fifth does not', async () => {
+  const f = fixture(), got: string[] = [];
+  for (const tab of [1, 2, 3, 4, 5]) for (const kind of ['relay', 'direct'] as const) {
+    got.push(`${tab} ${kind}: ${await connect(f, { kind }).session.then(() => 'in', error => String(error.message))}`);
+  }
+  assert.deepEqual(got, [1, 2, 3, 4].flatMap(tab => [`${tab} relay: in`, `${tab} direct: in`]).concat('5 relay: Session refused: unknown', '5 direct: Session refused: unknown'));
+});
+
+/** Four unlocked pages of one device, each with both ways. */
+async function fourPages(f: Fixture) {
+  const relay = [await page(f)], direct = [];
+  await relay[0].session.unlock(unlockWith(f.pk));
+  for (let n = 0; n < 4; n++) { if (n) relay.push(await page(f)); direct.push(await page(f, { kind: 'direct' })); }
+  return { relay, direct };
+}
+
+for (const [way, other] of [['relay', 'direct'], ['direct', 'relay']] as const) {
+  test(`a place (${way}): silent sessions of the other way are neither asked nor let go`, async () => {
+    const f = fixture(), pages = await fourPages(f);
+    for (const p of pages[other]) p.end();
+    await assert.rejects(connect(f, { kind: way }).session, /refused: unknown/);
+    f.pass(60_000);
+    await assert.rejects(connect(f, { kind: way }).session, /refused: unknown/);
+    assert.deepEqual(pages[other].map(p => [p.state.asked, p.ended]), Array(4).fill([0, false]));
+    assert.equal(f.server.sessions(f.a.id), 8);
+  });
+
+  test(`a place (${way}): one that becomes free is taken at once, one of the other way is not`, async () => {
+    const f = fixture(), pages = await fourPages(f);
+    for (const p of pages[way]) p.end();
+    const next = connect(f, { kind: way }).session, state = await settled(next);
+    await waitUntil(() => pages[way].every(p => p.state.asked > 0));
+    pages[other][0].session.close();
+    await waitUntil(() => f.server.sessions(f.a.id) === 7);
+    await pages[other][1].session.ping();
+    assert.equal(state.result, 'waits');
+    pages[way][0].session.close();
+    await next;
+    assert.equal(f.server.sessions(f.a.id), 7);
+    assert.equal(pages[way].slice(1).some(p => p.ended), false);
+  });
+}
+
+test('a place: all relay sessions of four pages die at once; the pages come back and their direct sessions work without a gap', async () => {
+  const f = fixture(), pages = await fourPages(f);
+  const socket = await pages.direct[0].session.openSocket('one'), got: string[] = []; socket.onMessage(data => got.push(data));
+  for (const p of pages.relay) p.end();
+  const back = [1, 2, 3, 4].map(() => connect(f).session);
+  const waiting = await Promise.all(back.map(settled));
+  await waitUntil(() => pages.relay.every(p => p.state.asked > 0));
+  await socket.send('a'); await waitUntil(() => got.length === 1);
+  f.pass(10_000);
+  await Promise.all(back);
+  assert.deepEqual(waiting.map(w => w.result), Array(4).fill('taken'));
+  await socket.send('b'); await waitUntil(() => got.length === 2); assert.deepEqual(got, ['echo:a', 'echo:b']);
+  assert.deepEqual([pages.relay.filter(p => p.ended).length, pages.direct.filter(p => p.ended).length], [4, 0]);
+});
+
+test('a place: two new sessions at the same time, one of each way, each take one of their own way', async () => {
+  const f = fixture(), pages = await fourPages(f);
+  for (const p of [pages.relay[0], pages.direct[0]]) p.end();
+  const both = [connect(f).session, connect(f, { kind: 'direct' }).session];
+  await waitUntil(() => pages.relay[0].state.asked > 0 && pages.direct[0].state.asked > 0);
+  await Promise.all([...pages.relay, ...pages.direct].filter(p => !p.state.gone).map(p => p.session.ping()));
+  f.pass(10_000);
+  await Promise.all(both);
+  assert.deepEqual([pages.relay, pages.direct].map(way => way.map(p => p.ended)), Array(2).fill([true, false, false, false]));
+  assert.deepEqual([pages.relay[0].state.asked, pages.direct[0].state.asked], [1, 1]);
+});
+
+test('a place: removing the device ends its sessions of both ways and both waits', async () => {
+  const f = fixture(), pages = await fourPages(f), all = [...pages.relay, ...pages.direct];
+  for (const p of all) p.end();
+  const waits = [connect(f).session, connect(f, { kind: 'direct' }).session].map(session => assert.rejects(session));
+  await waitUntil(() => all.every(p => p.state.asked > 0));
+  f.snap = { ...f.snap, revoked: [f.a.id] } as WorkspaceSnapshot; f.fire();
+  await Promise.all(waits);
+  assert.equal(f.server.sessions(f.a.id), 0); assert.equal(f.calls.rpc.length, 0);
 });
 
 test('a place for a direct connection: the silent one is let go for a later offer', async () => {
@@ -996,14 +1076,24 @@ test('local: one time limit up to the proof, after it the place is free again', 
   await assert.rejects(connect(f, { ...knock(f), signer: async m => { await sleep(300); return new Uint8Array(sign(null, m, f.a.privateKey)); } }).session);
 });
 
-test('local: a proven session leaves its place to the next one and counts among the four of its device', async () => {
+test('local: a proven session leaves its place to the next one and counts among the four direct ones of its device', async () => {
   const f = fixture(), pages = [];
-  // Three pages of one device, without internet: each has only this way.
+  // Three pages of one device, without internet: each has only this way. A fourth was offered its direct connection.
   for (let n = 0; n < 3; n++) pages.push(await page(f, knock(f)));
-  pages.push(await page(f));
+  pages.push(await page(f, { kind: 'direct' }));
   assert.equal(f.server.sessions(f.a.id), 4);
   await assert.rejects(connect(f, knock(f)).session, /refused: unknown/);
+  await assert.rejects(connect(f, { kind: 'direct' }).session, /refused: unknown/);
+  await connect(f).session;
   assert.equal(pages.some(p => p.ended), false);
+});
+
+test('local: with the internet back, a page without a relay session gets one beside three pages that hold both', async () => {
+  const f = fixture(), near = await page(f, knock(f));
+  await near.session.unlock(unlockWith(f.pk));
+  for (let n = 0; n < 3; n++) { await page(f); await page(f, { kind: 'direct' }); }
+  await connect(f).session; await near.session.ping();
+  assert.equal(f.server.sessions(f.a.id), 8);
 });
 
 test('local: standing sessions over the fixed port have a limit of their own, and the relay is not affected by it', async () => {

@@ -4,6 +4,7 @@ import { lastLocalTry, localTryText, nobodyNearbyText, onLocalTry } from '@/lib/
 import { useWebSilent } from '@/hooks/useWebSilent';
 import { askWeb, onWebBack, onWebReach, webSilent, webTrouble } from '@/lib/pq/web-reach';
 import { seenLately } from '@/lib/pq/seen-computers';
+import { connectedTabs, holdTab } from '@/lib/pq/open-tabs';
 import { connectionProblem } from '@/lib/pq/connection-problem';
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { CopyStartDetails, Opening, ReloadButton } from '@/components/StartGuard';
@@ -25,6 +26,10 @@ import { enableWorkspaceShell, offlineShellEnabled, removeWorkspaceShell } from 
 const button = 'btn-accent min-h-11 px-4';
 const REFRESH_TIMEOUT_MS = 45_000;
 const REFRESH_RETRY_DELAYS_MS = [2_000, 5_000, 15_000];
+/** Computers of older versions let two tabs in, others more. With so many connected ones a refusal has this reason. */
+const MANY_TABS = 2;
+/** While this tab waits for another one to be closed. The question stays inside the browser. */
+const TABS_LOOK_MS = 1_000;
 /** After those, while a newer roster is known and still missing. */
 const AWAITED_ROSTER_RETRY_MS = 30_000;
 // While a bridge session is open the roster is fetched over it, with no hosted request.
@@ -34,12 +39,15 @@ export const ROSTER_SESSION_REFRESH_MS = 5 * 60_000;
 export const ROSTER_BROKER_REFRESH_MS = 20 * 60_000;
 export const pairStorageKey = () => 'ftown.workspace.pair.v1.' + appContext();
 
+const TooManyTabs = () => <p role="status">ftown is open in too many tabs of this browser. Close one, and this one opens by itself.</p>;
+
 /** Says for each computer how far the way over the own network came: the only help when the page cannot get in. */
-function NoComputerAnswered({ computers }: { computers: { id: string; label: string }[] }) {
+function NoComputerAnswered({ computers, tooManyTabs }: { computers: { id: string; label: string }[]; tooManyTabs: boolean }) {
   const silent = useWebSilent();
   const [, again] = useState(0);
   useEffect(() => { void askWeb(); return onLocalTry(() => again(n => n + 1)); }, []);
   const tries = computers.flatMap(({ id, label }) => { const last = lastLocalTry(id); return last ? [{ id, label, last }] : []; });
+  if (tooManyTabs && !silent) return <TooManyTabs />;
   return <>
     <p role="status">{silent ? nobodyNearbyText(tries.map(({ last }) => last)) : 'No computer answered. Check the connection and that ftown is running there.'}</p>
     {tries.length > 0 && <details><summary>Connection details</summary>{tries.map(({ id, label, last }) => <p key={id} className="text-sm">{label}. {localTryText(last)}</p>)}</details>}
@@ -93,6 +101,23 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
     handedOver.current?.controller.abort(); handedOver.current = undefined;
     setSelection(null); setDashboard(null); setBusy(false);
   }, []);
+  /** How many connected tabs there were when the computers refused this one for that reason. */
+  const [tooManyTabs, setTooManyTabs] = useState(0);
+  const tryAgain = useRef(() => {});
+  const connectedTo = dashboard && device?.workspaceId;
+  useEffect(() => connectedTo ? holdTab(connectedTo) : undefined, [connectedTo]);
+  const workspaceId = device?.workspaceId, waitsForTab = (reach === 'trying' || reach === 'silent') && tooManyTabs > 0;
+  useEffect(() => {
+    if (!waitsForTab || !workspaceId) return;
+    let before = tooManyTabs;
+    const timer = setInterval(async () => {
+      if (document.hidden) return;
+      const now = await connectedTabs(workspaceId), closed = now < before;
+      before = now;
+      if (closed) tryAgain.current();
+    }, TABS_LOOK_MS);
+    return () => clearInterval(timer);
+  }, [waitsForTab, tooManyTabs, workspaceId]);
   const leave = useCallback(() => { reset(); setError(''); setReach(''); }, [reset]);
   useEffect(() => () => { current.current?.abort(); active.current?.dispose(); handedOver.current?.controller.abort(); }, []);
   useEffect(() => {
@@ -193,7 +218,8 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
           setSelection(member);
           return true;
         } : undefined, () => { if (!signal.aborted && !active.current) setReach('listing'); }, way);
-        if (answered === false && !active.current) throw new Error('No computer answered');
+        if (way === 'any') { const tabs = answered === 'refused' ? await connectedTabs(device.workspaceId) : 0; if (!signal.aborted) setTooManyTabs(tabs >= MANY_TABS ? tabs : 0); }
+        if ((answered === false || answered === 'refused') && !active.current) throw new Error('No computer answered');
         failures = 0; gaveUp = false;
         setWarning(''); setReach('');
       } catch (cause) {
@@ -224,6 +250,7 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
       frontAt = Date.now(); localLooks = 0;
       beginAnew(webTrouble() || (known.current.some(seenLately)));
     };
+    tryAgain.current = () => beginAnew(true);
     const stops = [onWebBack(() => beginAnew(true)), onWebReach(() => { if (!refreshing) lookNearby(); })];
     void refresh();
     const timer = window.setInterval(onEvent, ROSTER_SESSION_REFRESH_MS);
@@ -358,10 +385,10 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
           entryAttempt.current = null;
           const state = await loadRoster(d.workspaceId, await loadPageWasm()); if (!signal.aborted) { setDevice(d); setRoster(state); }
         })}>{d.label} · {d.workspaceId.slice(0, 8)}</button>)}
-        {reach === 'trying' && !selection && !error && <Opening>Connecting to your computers…</Opening>}
+        {reach === 'trying' && !selection && !error && (tooManyTabs > 0 ? <TooManyTabs /> : <Opening>Connecting to your computers…</Opening>)}
         {reach === 'listing' && !selection && !error && <Opening>Loading the list of your computers…</Opening>}
         {reach === 'silent' && !selection && !error && <>
-          <NoComputerAnswered computers={roster ? workspaceBridges(roster) : []} />
+          <NoComputerAnswered computers={roster ? workspaceBridges(roster) : []} tooManyTabs={tooManyTabs > 0} />
           <ReloadButton />
         </>}
         {reach === 'offline' && !selection && !error && <p role="status">This device is offline. ftown connects when the network is back.</p>}
