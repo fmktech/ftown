@@ -96,6 +96,31 @@ describe('GitWorktrees.create', () => {
     assert.equal(existsSync(wt2.path), true);
   });
 
+  it('keeps what a base like HEAD means in the folder it was asked for: the branch, or the commit when there is none', async (t) => {
+    const { repoDir, worktrees } = await createRepoFixture(t);
+    await git(repoDir, 'branch', 'feat/parent');
+    const parent = join(repoDir, '.claude', 'worktrees', 'parent');
+    await git(repoDir, 'worktree', 'add', parent, 'feat/parent');
+    await git(parent, 'commit', '--allow-empty', '-m', 'Only in the parent');
+    const tip = await git(parent, 'rev-parse', 'HEAD');
+    let n = 0;
+    const made = async (base: string) => {
+      const wt = await worktrees.create({ fromDir: parent, name: `child ${++n}`, base });
+      return [wt.base, await git(wt.path, 'rev-parse', 'HEAD')];
+    };
+
+    // The main folder is on another branch: its HEAD must not be taken.
+    assert.deepEqual(await made('HEAD'), ['feat/parent', tip]);
+    assert.deepEqual(await made('@'), ['feat/parent', tip]);
+    const before = await git(parent, 'rev-parse', 'HEAD~1');
+    assert.deepEqual(await made('HEAD~1'), [before, before]);
+    await git(parent, 'checkout', '--detach');
+    assert.deepEqual(await made('HEAD'), [tip, tip]);
+    // A name that means the same in every folder stays as it was written.
+    assert.deepEqual(await made('refs/heads/main'), ['refs/heads/main', before]);
+    assert.deepEqual(await made('origin/main'), ['origin/main', before]);
+  });
+
   it('rejects bad branch (including @{-1}), nonexistent base, detached HEAD without --base, non-repo directory, and path/branch collisions', async (t) => {
     const { root, repoDir, worktrees } = await createRepoFixture(t);
 
@@ -489,6 +514,54 @@ describe('GitWorktrees.status, decide, and remove', () => {
       assert.deepEqual(worktrees.decide(await worktrees.status(wt)), { action: 'remove', deleteBranch: true });
     });
   }
+
+  for (const base of ['HEAD', '@', 'HEAD~0']) {
+    it(`does not call a worktree merged because "${base}" was noted as its base`, async (t) => {
+      t.mock.method(console, 'warn', () => {});
+      const { repoDir, worktrees } = await createRepoFixture(t);
+      await git(repoDir, 'remote', 'set-head', 'origin', 'main');
+      // As older versions noted it. Inside the worktree this name is the worktree's own branch.
+      const wt = { ...await worktrees.create({ fromDir: repoDir, name: 'noted', base: 'main' }), base };
+      await git(wt.path, 'commit', '--allow-empty', '-m', 'Work');
+
+      const open = await worktrees.status(wt);
+      assert.equal(open.base, 'refs/remotes/origin/main');
+      assert.deepEqual(worktrees.decide(open), { action: 'retain', reason: '1 unmerged commit' });
+
+      await git(repoDir, 'remote', 'set-head', 'origin', '--delete');
+      await assert.rejects(worktrees.status(wt), (err: unknown) => err instanceof WorktreeError
+        && err.message === `The base was noted as '${base}', which names no branch, and the default branch of origin is not known here`);
+
+      await git(repoDir, 'remote', 'set-head', 'origin', 'main');
+      await git(repoDir, 'merge', '--ff-only', wt.branch);
+      await git(repoDir, 'push', 'origin', 'main');
+      const merged = await worktrees.status(wt);
+      assert.deepEqual(worktrees.decide(merged), { action: 'remove', deleteBranch: true });
+      await worktrees.remove(wt, { force: false, deleteBranch: true });
+      await assert.rejects(git(repoDir, 'show-ref', '--verify', `refs/heads/${wt.branch}`));
+    });
+  }
+
+  it('does not delete the branch because the main folder has it checked out as HEAD', async (t) => {
+    t.mock.method(console, 'warn', () => {});
+    const { repoDir, worktrees } = await createRepoFixture(t);
+    await git(repoDir, 'remote', 'set-head', 'origin', 'main');
+    const wt = { ...await worktrees.create({ fromDir: repoDir, name: 'noted', base: 'main' }), base: 'HEAD' };
+    await git(wt.path, 'commit', '--allow-empty', '-m', 'Work');
+    await git(repoDir, 'merge', '--ff-only', wt.branch);
+    await worktrees.remove(wt, { force: true, deleteBranch: true });
+    assert.ok(await git(repoDir, 'show-ref', '--verify', `refs/heads/${wt.branch}`));
+  });
+
+  it('a branch whose name only looks like HEAD is an ordinary base', async (t) => {
+    const { repoDir, worktrees } = await createRepoFixture(t);
+    for (const [n, base] of ['HEAD-fix', 'feat/HEAD', '@home'].entries()) {
+      await git(repoDir, 'branch', base);
+      const wt = await worktrees.create({ fromDir: repoDir, name: `plain ${n}`, base });
+      assert.equal(wt.base, base);
+      assert.equal((await worktrees.status(wt)).base, base);
+    }
+  });
 
   it('does not take a local branch for the default branch of origin', async (t) => {
     const { repoDir, worktrees, wt } = await baseGone(t);
