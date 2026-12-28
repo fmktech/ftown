@@ -3,6 +3,7 @@ import type { AttentionAnswerEntry } from "../../../../bridge/src/attention-prom
 import type { AttentionAnswerSubmitResult } from "../AttentionAnswerForm";
 import { InboxItemBody, inboxItemKey, isWithParent, useKeptDrafts, type DescribeClosed, type InboxEntry } from "../SessionInbox";
 import { Icon, Mark } from "./icons";
+import "./bars.css";
 import "./stage.css";
 
 const SHOW_RESULT_MS = 6_000;
@@ -67,7 +68,7 @@ export function AnswerBand({ sessionId, entries, look, describeClosed, onDismiss
       onBlur={event => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) hadFocus.current = false; }}
       onKeyDown={event => { if (open && event.key === "Escape" && !event.nativeEvent.isComposing) { event.stopPropagation(); fold(); } }}>
       {said && <p className="m2-band-result" role="status">{said}</p>}
-      <div ref={panel} id={panelId} className="m2-band-panel" hidden={!open} onInput={() => requestAnimationFrame(showSend)}
+      <div ref={panel} id={panelId} className="m2-band-panel m2-today" hidden={!open} onInput={() => requestAnimationFrame(showSend)}
         onFocus={event => { hadFocus.current = true; if (event.target.tagName === "TEXTAREA") setWriting(itemKey); showSend(); }}>
         <InboxItemBody key={itemKey} layout="card" hideOpenSession entry={entry} onDraft={onDraft} onOpenSession={fold}
           onDismiss={item => own(onDismiss(item))} onReply={(item, message) => own(onReply(item, message))}

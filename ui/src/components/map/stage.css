@@ -45,16 +45,16 @@
 .m2 .m2-band :focus-visible { outline-color: currentColor; outline-offset: -3px; }
 .m2 .m2-band .m2-band-open { border: 2px solid currentColor; }
 .m2 .m2-band-result { margin: 0; padding: 8px 14px; background: var(--m2-review); color: var(--m2-on-review); font-size: 14px; overflow-wrap: anywhere; }
-/* The answer form is today's page's: its colours are given the map's here. */
-.m2 .m2-band-panel {
-  --text-primary: var(--m2-ink); --text-secondary: var(--m2-ink); --text-muted: var(--m2-muted); --bg-base: var(--m2-card); --bg-surface: var(--m2-card); --bg-elevated: var(--m2-hover); --bg-hover: var(--m2-hover);
-  --bg-void: var(--m2-card); --border-muted: var(--m2-muted); --border-strong: var(--m2-ink); --status-error: var(--m2-red); --status-pending: var(--m2-red); --accent: var(--m2-blue); --accent-bright: var(--m2-blue); --accent-glow: transparent; --font-mono: system-ui, -apple-system, "Segoe UI", sans-serif;
+/* The answer form looks as in a note: bars.css has the rules for parts of today's page. `div` puts the ones here above them. */
+.m2 div.m2-band-panel {
   position: absolute; left: 0; right: 0; bottom: 100%; max-height: min(60vh, 420px, 100dvh - 160px); overflow-y: auto; overscroll-behavior: contain; padding: 12px 14px; background: var(--m2-card); color: var(--m2-ink); border-top: 3px solid var(--m2-ask); box-shadow: 0 -8px 24px var(--m2-shadow);
 }
-.m2 .m2-band-panel[hidden] { display: none; }
+.m2 div.m2-band-panel[hidden] { display: none; }
+.m2 .m2-band-panel legend { font-size: 16px; line-height: 1.4; margin-bottom: 8px; }
+/* Below 16 px an iPhone makes the page larger as soon as somebody writes. */
+@media (max-width: 760px) { .m2 .m2-band-panel textarea, .m2 .m2-band-panel input { font-size: 16px; } }
 /* From the first letter of an answer until the form closes the keys for the terminal give their room. Not by the focus: the button that sends would move away under the finger. */
 @media (pointer: coarse) { .m2.m2-band-host[data-writing] ~ .touch-control-bar .mobile-key-row { display: none; } }
-.m2 .m2-band-panel .btn-accent, .m2 .m2-band-panel .btn-ghost { font-size: 14px; }
 /* The inbox over a terminal: the terminal keeps its size and stays in reach beside it. */
 .m2.m2-over-terminal { position: fixed; inset: 0; z-index: 40; background: none; pointer-events: none; }
 .m2.m2-over-terminal > * { pointer-events: auto; }
