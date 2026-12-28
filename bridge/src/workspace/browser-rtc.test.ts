@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { after, test, type TestContext } from 'node:test';
-import { cleanup, initLogger, PeerConnection, type DataChannel } from 'node-datachannel';
+import { cleanup, PeerConnection, type DataChannel } from 'node-datachannel';
 import { BROWSER_SESSION_CHANNEL, createBrowserRtcAnswerer, carryLocal, validBrowserSdp } from './browser-rtc.js';
 import type { SessionContext } from './browser-session.js';
 import type { ByteCarrier } from './pq/carrier.js';
+import { listenForLibraryFault, noteLibraryFault, openDespiteLibraryFault } from '../library-fault.test.js';
 import { waitUntil } from '../wait-until.test.js';
 
 // node-datachannel's cleanup() dereferences every DataChannel wrapper whose native close callback has not run; one that
@@ -12,11 +13,7 @@ import { waitUntil } from '../wait-until.test.js';
 const channelsUntilCleanup: DataChannel[][] = [];
 after(() => { cleanup(); channelsUntilCleanup.length = 0; });
 
-// libdatachannel 0.24.6 (node-datachannel 0.33.7) breaks about one connection in 10,000 on a busy machine: the first message of the DTLS
-// handshake can arrive before the offering side has set its MTU (paullouisageneau/libdatachannel#1657, fixed in 0.24.7). For a browser
-// session the browser makes the offer, in these tests the library does. To be removed with a node-datachannel that contains the fix.
-let handshakeFaults = 0;
-initLogger('Error', (_level, message) => { if (message.includes('Handshake failed: fatal I/O error')) handshakeFaults++; });
+listenForLibraryFault();
 
 const session = (memberId: string): SessionContext => ({ memberId, accountId: 'account', carrier: 'relay', sessionId: 'session' });
 
@@ -51,28 +48,25 @@ function answerer(t: TestContext, limits = {}, makeRoom?: (memberId: string) => 
 
 /** Connects a device and waits for its carrier. Only the known fault of the library is answered with a new attempt; every other failure is one of the test. */
 async function connect(t: TestContext, { rtc, carriers }: ReturnType<typeof answerer>, member = 'member-a', applied: (peer: Awaited<ReturnType<typeof device>>, attempt: number) => void = () => {}) {
-  for (let attempt = 1; ; attempt++) {
-    const faults = handshakeFaults, before = carriers.length, peer = await device(t);
+  return openDespiteLibraryFault(async attempt => {
+    const before = carriers.length, peer = await device(t);
     const answer = await rtc.acceptOffer(session(member), `offer-${attempt}`, peer.offer);
     assert.ok(answer);
     peer.pc.setRemoteDescription(answer.sdp, 'answer');
     applied(peer, attempt);
     await waitUntil(() => carriers.length > before || ['failed', 'closed'].includes(peer.pc.state()));
     if (carriers.length > before) return { ...peer, dc: peer.dcs[0], answer, ...carriers[before] };
-    // The library's message and its state take different ways to this thread.
-    await new Promise(resolve => setImmediate(() => setImmediate(resolve)));
-    assert.ok(handshakeFaults > faults, 'the connection failed, and not by the known fault of the library');
-    assert.ok(attempt < 3, 'the known fault of the library three times in a row');
     rtc.closeMember(member);
-  }
+    return undefined;
+  });
 }
 
 test('a connection that the library broke is opened again, any other failure is not hidden', async t => {
   const own = answerer(t);
-  const { carrier } = await connect(t, own, 'member-a', (peer, attempt) => { if (attempt === 1) { peer.pc.close(); handshakeFaults++; } });
+  const { carrier } = await connect(t, own, 'member-a', (peer, attempt) => { if (attempt === 1) { peer.pc.close(); noteLibraryFault(); } });
   assert.equal(own.carriers.length, 1); assert.equal(own.carriers[0].carrier, carrier); assert.equal(own.rtc.size(), 1);
   await assert.rejects(connect(t, own, 'member-b', peer => peer.pc.close()), /not by the known fault/);
-  await assert.rejects(connect(t, own, 'member-c', peer => { peer.pc.close(); handshakeFaults++; }), /three times in a row/);
+  await assert.rejects(connect(t, own, 'member-c', peer => { peer.pc.close(); noteLibraryFault(); }), /three times in a row/);
 });
 
 test('offer, answer and a ByteCarrier that round-trips bytes both ways', async t => {
