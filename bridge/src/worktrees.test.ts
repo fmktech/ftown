@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -179,6 +179,7 @@ describe('GitWorktrees.status, decide, and remove', () => {
       ahead: 0,
       unpushed: null,
       mergedIntoBase: true,
+      notInBranch: 0,
     });
 
     // Ignored file does NOT make status dirty
@@ -233,6 +234,7 @@ describe('GitWorktrees.status, decide, and remove', () => {
       ahead: 0,
       unpushed: null as number | null,
       mergedIntoBase: true,
+      notInBranch: 0,
     };
 
     // 1. Missing worktree -> retain
@@ -245,6 +247,12 @@ describe('GitWorktrees.status, decide, and remove', () => {
     assert.deepEqual(worktrees.decide({ ...baseStatus, dirty: true, mergedIntoBase: true }), {
       action: 'retain',
       reason: 'uncommitted changes',
+    });
+
+    // Commits that no branch has -> retain, even if the branch is merged or pushed
+    assert.deepEqual(worktrees.decide({ ...baseStatus, unpushed: 0, notInBranch: 2 }), {
+      action: 'retain',
+      reason: '2 commits that are in no branch',
     });
 
     // 3. Clean + mergedIntoBase -> remove + deleteBranch: true
@@ -366,5 +374,143 @@ describe('GitWorktrees.status, decide, and remove', () => {
     assert.ok(warnMock.mock.calls.length > warnsBefore, 'warns when skipping deletion of unmerged branch');
     const branchRef = await git(repoDir, 'show-ref', '--verify', `refs/heads/${wtUnmerged.branch}`);
     assert.ok(branchRef.includes(wtUnmerged.branch), 'unmerged branch must remain in refs/heads');
+  });
+
+  /** A worktree with one commit whose base branch is then deleted. `origin` knows its default branch, as after a clone. */
+  async function baseGone(t: Parameters<typeof createRepoFixture>[0], base = 'feat/base') {
+    const fixture = await createRepoFixture(t);
+    const { repoDir, worktrees } = fixture;
+    await git(repoDir, 'remote', 'set-head', 'origin', 'main');
+    await git(repoDir, 'branch', base);
+    const wt = await worktrees.create({ fromDir: repoDir, name: 'left-over', base });
+    await writeFile(join(wt.path, 'work.txt'), 'done\n');
+    await git(wt.path, 'add', 'work.txt');
+    await git(wt.path, 'commit', '-m', 'Work');
+    await git(repoDir, 'branch', '-D', base);
+    return { ...fixture, wt };
+  }
+
+  it('compares with the default branch of origin when the base branch is gone, and removes what is merged there', async (t) => {
+    const { repoDir, worktrees, wt } = await baseGone(t);
+    await git(repoDir, 'merge', '--ff-only', wt.branch);
+    await git(repoDir, 'push', 'origin', 'main');
+
+    const status = await worktrees.status(wt);
+    assert.deepEqual(status, {
+      path: wt.path, branch: wt.branch, base: 'refs/remotes/origin/main',
+      exists: true, dirty: false, ahead: 0, unpushed: null, mergedIntoBase: true, notInBranch: 0,
+    });
+    const decision = worktrees.decide(status);
+    assert.deepEqual(decision, { action: 'remove', deleteBranch: true });
+    await worktrees.remove(wt, { force: false, deleteBranch: true });
+    assert.equal(existsSync(wt.path), false);
+    await assert.rejects(git(repoDir, 'show-ref', '--verify', `refs/heads/${wt.branch}`));
+  });
+
+  it('keeps a worktree whose base is gone while its commits are not in the default branch of origin, also when a local branch has them', async (t) => {
+    t.mock.method(console, 'warn', () => {});
+    const { repoDir, worktrees, wt } = await baseGone(t);
+    // Only the local main has the work. Origin does not, so nothing proves that it is merged.
+    await git(repoDir, 'merge', '--ff-only', wt.branch);
+
+    const status = await worktrees.status(wt);
+    assert.equal(status.mergedIntoBase, false);
+    assert.equal(status.ahead, 1);
+    assert.deepEqual(worktrees.decide(status), { action: 'retain', reason: '1 unmerged commit' });
+    await worktrees.remove(wt, { force: true, deleteBranch: true });
+    assert.ok(await git(repoDir, 'show-ref', '--verify', `refs/heads/${wt.branch}`), 'the branch stays');
+  });
+
+  it('says why when the base is gone and origin has no known default branch', async (t) => {
+    const { repoDir, worktrees, wt } = await baseGone(t);
+    const isPlain = (err: unknown) => err instanceof WorktreeError && err.code === 'git_failed'
+      && err.message === "The base branch 'feat/base' is gone, and the default branch of origin is not known here";
+    await git(repoDir, 'remote', 'set-head', 'origin', '--delete');
+    await assert.rejects(worktrees.status(wt), isPlain);
+    // The name is known, but the branch behind it is not here.
+    await git(repoDir, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/old-main');
+    await assert.rejects(worktrees.status(wt), isPlain);
+    assert.equal(existsSync(wt.path), true);
+  });
+
+  it('does not take a base branch that git cannot read for one that is gone', async (t) => {
+    const { repoDir, worktrees } = await createRepoFixture(t);
+    await git(repoDir, 'remote', 'set-head', 'origin', 'main');
+    const wt = await worktrees.create({ fromDir: repoDir, name: 'damaged-base' });
+    await git(repoDir, 'checkout', '-b', 'feat/damaged');
+    await git(repoDir, 'commit', '--allow-empty', '-m', 'Base');
+    const id = await git(repoDir, 'rev-parse', 'HEAD');
+    await git(repoDir, 'checkout', 'main');
+    const file = join(repoDir, '.git', 'objects', id.slice(0, 2), id.slice(2));
+    await chmod(file, 0o644);
+    await writeFile(file, 'damaged');
+    // Compared with origin's default branch, this untouched worktree would be merged and removed.
+    await assert.rejects(
+      worktrees.status({ ...wt, base: 'feat/damaged' }),
+      (err: unknown) => err instanceof WorktreeError && err.code === 'git_failed',
+    );
+  });
+
+  it('compares with the base branch as long as it exists, not with the default branch of origin', async (t) => {
+    const { repoDir, worktrees } = await createRepoFixture(t);
+    await git(repoDir, 'remote', 'set-head', 'origin', 'main');
+    await git(repoDir, 'branch', 'feat/base');
+    const wt = await worktrees.create({ fromDir: repoDir, name: 'on-base', base: 'feat/base' });
+    await git(wt.path, 'commit', '--allow-empty', '-m', 'Work');
+    await git(repoDir, 'push', 'origin', `${wt.branch}:main`);
+
+    const status = await worktrees.status(wt);
+    assert.equal(status.base, 'feat/base');
+    assert.equal(status.mergedIntoBase, false);
+    assert.equal(status.ahead, 1);
+  });
+
+  for (const gone of [false, true]) {
+    it(`keeps a worktree with commits that are in no branch, although its own branch is merged (base ${gone ? 'gone' : 'there'})`, async (t) => {
+      const { repoDir, worktrees } = await createRepoFixture(t);
+      await git(repoDir, 'remote', 'set-head', 'origin', 'main');
+      await git(repoDir, 'branch', 'feat/base');
+      const wt = await worktrees.create({ fromDir: repoDir, name: 'detached', base: 'feat/base' });
+      await git(wt.path, 'commit', '--allow-empty', '-m', 'Work');
+      await git(repoDir, 'push', 'origin', `${wt.branch}:main`);
+      await git(repoDir, 'branch', '-f', 'feat/base', wt.branch);
+      if (gone) await git(repoDir, 'branch', '-D', 'feat/base');
+
+      await git(wt.path, 'checkout', '--detach');
+      assert.deepEqual(worktrees.decide(await worktrees.status(wt)), { action: 'remove', deleteBranch: true }, 'detached, but on a merged commit');
+
+      await git(wt.path, 'commit', '--allow-empty', '-m', 'Only here');
+      const status = await worktrees.status(wt);
+      assert.equal(status.notInBranch, 1);
+      assert.deepEqual(worktrees.decide(status), { action: 'retain', reason: '1 commit that is in no branch' });
+
+      // A branch holds it now, so removing the folder loses nothing.
+      await git(wt.path, 'branch', 'other');
+      assert.deepEqual(worktrees.decide(await worktrees.status(wt)), { action: 'remove', deleteBranch: true });
+    });
+  }
+
+  it('does not take a local branch for the default branch of origin', async (t) => {
+    const { repoDir, worktrees, wt } = await baseGone(t);
+    await git(repoDir, 'merge', '--ff-only', wt.branch);
+    await git(repoDir, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/heads/main');
+    await assert.rejects(worktrees.status(wt), /default branch of origin is not known here/);
+  });
+
+  it('counts a branch whose copy on origin was deleted as never pushed: removed when merged, else kept', async (t) => {
+    const { repoDir, worktrees } = await createRepoFixture(t);
+    const wt = await worktrees.create({ fromDir: repoDir, name: 'remote-gone' });
+    await git(wt.path, 'commit', '--allow-empty', '-m', 'Work');
+    await git(wt.path, 'push', '-u', 'origin', wt.branch);
+    await git(repoDir, 'push', 'origin', '--delete', wt.branch);
+
+    const open = await worktrees.status(wt);
+    assert.equal(open.unpushed, null);
+    assert.deepEqual(worktrees.decide(open), { action: 'retain', reason: '1 unmerged commit' });
+
+    await git(repoDir, 'merge', '--ff-only', wt.branch);
+    const merged = await worktrees.status(wt);
+    assert.equal(merged.unpushed, null);
+    assert.deepEqual(worktrees.decide(merged), { action: 'remove', deleteBranch: true });
   });
 });

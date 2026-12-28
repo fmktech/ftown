@@ -349,6 +349,7 @@ describe('SessionController.remove', () => {
       ahead: 0,
       unpushed: 0,
       mergedIntoBase: true,
+      notInBranch: 0,
       ...overrides,
     };
   }
