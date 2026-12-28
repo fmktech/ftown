@@ -202,34 +202,79 @@ it('while a newer computer is silent or was just lost, an older one sends nothin
   const d = await open(['Old', 'Air'], { Old: refuses, Air: () => new Error('Workspace session unavailable') });
   expect(await d.dashboard.rosterFromOpenSession(signal())).toBe('later'); expect(d.fetched).toEqual([]);
   d.dashboard.dispose();
-  // As seen on a slow line: only the older one is open yet when the round comes.
-  const lost = await open(['Old'], { Old: refuses });
-  const air = { member: lost.members[0], online: false, controller: new AbortController(), path: 'Reconnecting', terminalGeneration: 1, lostAt: Date.now() };
-  (lost.dashboard as unknown as { owners: Map<string, unknown> }).owners.set('Air', air);
-  expect(await lost.dashboard.rosterFromOpenSession(signal())).toBe('later'); expect(lost.fetched).toEqual([]);
-  // It stays away: it is probably switched off.
-  air.lostAt = Date.now() - 121_000;
-  expect(await lost.dashboard.rosterFromOpenSession(signal())).toBe(lost.later); expect(lost.fetched).toEqual(['Old']);
-  // One that is known to be older is not waited for.
-  Object.assign(air, { lostAt: Date.now(), namesNoList: 1 });
-  expect(await lost.dashboard.rosterFromOpenSession(signal())).toBe(lost.later);
-  (lost.dashboard as unknown as { owners: Map<string, unknown> }).owners.delete('Air');
-  lost.dashboard.dispose();
 });
 
-it('beside a terminal on a line where the list takes long, older computers send it every half hour only, or when the lease ends soon', async () => {
+/** What the dashboard itself does when connections come and go. */
+type Inside = { owners: Map<string, unknown>; detach(id: string): void; };
+
+it('while a newer computer was just lost, an older one sends nothing for now, also when the newer one was given up', async () => {
+  vi.useFakeTimers();
+  const d = await open(['Old'], { Old: refuses }), inside = d.dashboard as unknown as Inside;
+  const lose = () => {
+    inside.owners.set('Air', { member: d.members[0], online: true, controller: new AbortController(), path: 'Reconnecting', terminalGeneration: 1 });
+    inside.detach('Air');
+  };
+  lose();
+  expect(await round(d.dashboard, 0)).toBe('later'); expect(d.fetched).toEqual([]);
+  // It stays away: it is probably switched off.
+  await vi.advanceTimersByTimeAsync(121_000);
+  expect(await round(d.dashboard, 0)).toBe(d.later); expect(d.fetched).toEqual(['Old']);
+  d.dashboard.dispose();
+});
+
+it('while a newer computer is being connected for the first time, an older one sends nothing for now', async () => {
   vi.useFakeTimers();
   const d = await open(['Old'], { Old: refuses });
-  vi.spyOn(d.dashboard.terminals, 'used', 'get').mockReturnValue(true);
-  let takes = 28_000;
-  d.owners[0].tunnel.fetchRoster.mockImplementation(async () => { d.fetched.push('Old'); await new Promise(done => setTimeout(done, takes)); return 'list'; });
-  expect(await round(d.dashboard, 28_000)).toBe(d.later); expect(d.fetched).toHaveLength(1);
-  for (let i = 0; i < 5; i++) { await vi.advanceTimersByTimeAsync(5 * 60_000); expect(await round(d.dashboard, 0)).toBe(d.dashboard.getRoster()); }
-  expect(d.fetched).toHaveLength(1);
-  takes = 300;
-  await vi.advanceTimersByTimeAsync(5 * 60_000); expect(await round(d.dashboard, 300)).toBe(d.later); expect(d.fetched).toHaveLength(2);
-  // The line is quick again: as before.
-  await vi.advanceTimersByTimeAsync(5 * 60_000); await round(d.dashboard, 300); expect(d.fetched).toHaveLength(3);
+  Object.assign(d.members[0], { rendezvousGrantDigest: 'g' });
+  const attempt = () => { const controller = new AbortController(); expect(d.dashboard.reserveConnection(d.members[0], controller)).toBe(true); return controller; };
+  const first = attempt();
+  expect(await round(d.dashboard, 0)).toBe('later'); expect(d.fetched).toEqual([]);
+  // Further attempts do not make it wait longer.
+  await vi.advanceTimersByTimeAsync(121_000); first.abort(); attempt();
+  expect(await round(d.dashboard, 0)).toBe(d.later); expect(d.fetched).toEqual(['Old']);
+  d.dashboard.dispose();
+});
+
+it('does not wait for a lost computer that is known to be older', async () => {
+  const d = await open(['Old', 'Mini'], { Old: refuses, Mini: refuses }), inside = d.dashboard as unknown as Inside;
+  expect(await d.dashboard.rosterFromOpenSession(signal())).toBe(d.later);
+  inside.owners.set('Mini', d.owners[1]); inside.detach('Mini'); d.owners.splice(1);
+  expect(await d.dashboard.rosterFromOpenSession(signal())).toBe(d.later); expect(d.fetched).toEqual(['Old', 'Old']);
+  d.dashboard.dispose();
+});
+
+it('with older computers only, each round of five minutes fetches the list, also when it takes long', async () => {
+  vi.useFakeTimers();
+  const d = await open(['Old'], { Old: refuses });
+  d.owners[0].tunnel.fetchRoster.mockImplementation(async () => { d.fetched.push('Old'); await new Promise(done => setTimeout(done, 28_000)); return 'list'; });
+  for (let i = 1; i < 4; i++) { expect(await round(d.dashboard, 28_000)).toBe(d.later); expect(d.fetched).toHaveLength(i); await vi.advanceTimersByTimeAsync(5 * 60_000); }
+  d.dashboard.dispose();
+});
+
+it('a slow list and a question that is lost each time: every fourth round fetches', async () => {
+  vi.useFakeTimers();
+  const d = await open(['Air'], { Air: () => new Error('Workspace session unavailable') });
+  d.owners[0].tunnel.fetchRoster.mockImplementation(async () => { d.fetched.push('Air'); await new Promise(done => setTimeout(done, 28_000)); return 'list'; });
+  const seen = [];
+  for (let i = 0; i < 8; i++) { seen.push(await round(d.dashboard, 28_000) === 'later' ? 'later' : 'list'); await vi.advanceTimersByTimeAsync(60_000); }
+  expect(seen).toEqual(['later', 'later', 'later', 'list', 'later', 'later', 'later', 'list']); expect(d.fetched).toHaveLength(2);
+  d.dashboard.dispose();
+});
+
+it('takes the list from an older computer when the one that names a newer list cannot send it', async () => {
+  const d = await open(['Air', 'Old'], { Air: () => named(d.roster, { revision: 5, head: OTHER }), Old: refuses });
+  d.owners[0].tunnel.fetchRoster.mockRejectedValue(new Error('Workspace session unavailable'));
+  expect(await d.dashboard.rosterFromOpenSession(signal())).toBe(d.later); expect(d.fetched).toEqual(['Old']);
+  d.dashboard.dispose();
+});
+
+it('a list that came slowly and is not valid does not hold the next one back', async () => {
+  vi.useFakeTimers();
+  const d = await open(['Old'], { Old: refuses });
+  d.owners[0].tunnel.fetchRoster.mockImplementation(async () => { d.fetched.push('Old'); await new Promise(done => setTimeout(done, 6_000)); return 'list'; });
+  vi.mocked(acceptRosterUpdate).mockRejectedValueOnce(new Error('not valid'));
+  expect(await round(d.dashboard, 6_000)).toBeNull();
+  expect(await round(d.dashboard, 6_000)).toBe(d.later); expect(d.fetched).toHaveLength(2);
   d.dashboard.dispose();
 });
 

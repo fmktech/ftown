@@ -284,9 +284,6 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     }
   }
 
-  /** A terminal is on the page. */
-  get used(): boolean { return this.shown.size > 0; }
-
   /** A terminal on the page has no screen yet, and its computer is connected. One whose computer is not may never get one. */
   opening(): boolean { return [...this.shown.values()].some(entry => !entry.ready && this.bridges.has(entry.bridgeId)); }
 
