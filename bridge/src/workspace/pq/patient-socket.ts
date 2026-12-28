@@ -9,6 +9,8 @@ export const SOCKET_OPENS_WITHIN_MS = 30_000;
 export const UNUSED_SOCKET_MS = 20_000;
 /** A try that ran out of time asks again: beside the old socket a fresh one is dialled, in case the line has become good or lost the old one. */
 const FRESH_AFTER_MS = 4_000;
+/** The library's pause between two tries is shorter. A caller in it still needs its socket. */
+const ASKS_AGAIN_WITHIN_MS = 20_000;
 
 type Handler = ((event: any) => void) | null;
 export interface RelaySocket {
@@ -24,10 +26,13 @@ interface Line { socket: RelaySocket; at: number; open: boolean; timer?: ReturnT
 class Waiting {
   private lines: Line[] = [];
   private wants: PatientSocket[] = [];
+  /** Until when each caller that went away without a socket is expected again. */
+  private pausing: number[] = [];
   constructor(private readonly dialer: RelaySocketClass, private readonly url: string) {}
 
   want(caller: PatientSocket): void {
     this.wants.push(caller);
+    this.pausing.shift();
     // Closed or closing, only its event has not come yet.
     for (const line of this.lines) if (line.socket.readyState > OPEN) this.drop(line);
     const open = this.lines.find(line => line.open);
@@ -40,22 +45,34 @@ class Waiting {
       return;
     }
     const newest = this.lines.at(-1);
-    if (this.lines.length < this.wants.length) this.dial();
+    if (this.lines.length < this.needed) this.dial();
     else if (newest && Date.now() - newest.at >= FRESH_AFTER_MS) {
       // The oldest has come furthest and stays. Never more than one beyond those that are needed.
-      if (this.lines.length > this.wants.length) this.drop(newest);
+      if (this.lines.length > this.needed) this.drop(newest);
       this.dial();
     }
   }
 
-  unwant(caller: PatientSocket): void { this.wants = this.wants.filter(other => other !== caller); }
+  unwant(caller: PatientSocket): void {
+    if (!this.wants.includes(caller)) return;
+    this.wants = this.wants.filter(other => other !== caller);
+    this.pausing.push(Date.now() + ASKS_AGAIN_WITHIN_MS);
+  }
+
+  private get needed(): number {
+    this.pausing = this.pausing.filter(until => until > Date.now());
+    return this.wants.length + this.pausing.length;
+  }
 
   /** Before anybody asks for it. */
   prepare(): void { if (!this.lines.length) this.dial(); }
 
-  /** What nobody waits for. */
-  dropUnused(): void { for (const line of this.lines.slice(this.wants.length)) this.drop(line); }
-  dropAll(): void { for (const line of [...this.lines]) this.drop(line); }
+  /** What nobody waits for. With `now`, what nobody waits for in this moment. */
+  dropUnused(now = false): void {
+    if (now) this.pausing = [];
+    this.trim();
+  }
+  dropAll(): void { this.pausing = []; for (const line of [...this.lines]) this.drop(line); }
   get idle(): boolean { return !this.lines.length && !this.wants.length; }
 
   private dial(): void {
@@ -74,18 +91,18 @@ class Waiting {
     if (!caller) {
       clearTimeout(line.timer);
       line.timer = later(() => this.drop(line), UNUSED_SOCKET_MS);
-      this.trim(line);
+      this.trim(Math.max(1, this.needed)); // one that was dialled before anybody asked stays
       return;
     }
     this.remove(line);
-    this.trim(undefined);
+    this.trim();
     caller.take(line.socket);
   }
 
-  /** The line is good enough for this one: what else is still opening for nobody ends. */
-  private trim(kept: Line | undefined): void {
-    const spare = this.lines.filter(line => line !== kept);
-    for (const line of spare.slice(this.wants.length)) this.drop(line);
+  /** Ends what is beyond the number needed. Open ones stay first, then those that have come furthest. */
+  private trim(keep = this.needed): void {
+    const lines = [...this.lines.filter(line => line.open), ...this.lines.filter(line => !line.open)];
+    for (const line of lines.slice(keep)) this.drop(line);
   }
 
   private failed(line: Line, event: unknown): void {
@@ -169,6 +186,6 @@ export function prepareSocket(dialer: RelaySocketClass, url: string): void { wai
 
 /** The network is gone: what is still opening on it leads nowhere. */
 export function dropWaitingSockets(dialer: RelaySocketClass): void { for (const group of all.get(dialer)?.values() ?? []) group.dropAll(); }
-export function dropUnusedSockets(dialer: RelaySocketClass, url?: string): void {
-  for (const [other, group] of all.get(dialer) ?? []) if (url === undefined || other === url) group.dropUnused();
+export function dropUnusedSockets(dialer: RelaySocketClass, url?: string, now = false): void {
+  for (const [other, group] of all.get(dialer) ?? []) if (url === undefined || other === url) group.dropUnused(now);
 }

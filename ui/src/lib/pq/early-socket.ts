@@ -5,7 +5,7 @@ let used = false;
 
 /** Sockets that are still opening for the next try: none stays when the page goes away or nobody looks at it. */
 function watchPage(): void {
-  const drop = () => dropUnusedSockets(WebSocket as unknown as RelaySocketClass);
+  const drop = () => dropUnusedSockets(WebSocket as unknown as RelaySocketClass, undefined, true);
   window.addEventListener('pagehide', drop);
   document.addEventListener('visibilitychange', () => { if (document.hidden) drop(); });
 }

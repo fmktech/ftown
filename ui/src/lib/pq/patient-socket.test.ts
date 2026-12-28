@@ -83,6 +83,18 @@ it('a try that has ended leaves its socket to the next one', async () => {
   expect(next.result.how).toBe('ready'); expect(Socket.all[0].sent).toEqual(['connect', 'subscribe']);
 });
 
+it.each([2_000, 3_000, 4_500])('six computers at %i ms there and back: none is much later than the others', async way => {
+  for (let run = 0; run < 5; run++) {
+    Socket.way = way; Socket.all = []; start = Date.now(); const all = Array.from({ length: 6 }, () => dial()); let most = 0;
+    for (let i = 0; i < 60; i++) { await pass(1_000); most = Math.max(most, alive().length); }
+    expect(all.map(one => one.result.how)).toEqual(Array(6).fill('ready'));
+    const at = all.map(one => one.result.at!); expect(Math.max(...at) - Math.min(...at)).toBeLessThan(2_000);
+    expect(most).toBeLessThanOrEqual(8); expect(alive()).toHaveLength(6);
+    for (const one of all) one.relay.close();
+    await pass(31_000); expect(alive()).toEqual([]);
+  }
+});
+
 it('two computers at the same time get a socket each', async () => {
   Socket.way = 2_500; const a = dial(), b = dial(); await pass(40_000);
   expect([a.result.how, b.result.how]).toEqual(['ready', 'ready']); expect(alive()).toHaveLength(2);
