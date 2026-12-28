@@ -21,13 +21,13 @@ export function HeldInputNotice({ view, text, onSend, onDiscard, onCopy }: {
   // Keep the keyboard in the terminal: a button that takes the focus would end typing.
   // The second click of a double click would act on the next text, which nobody has seen yet.
   const button = (label: string, onClick: () => void, className = "btn-ghost", disabled = false) =>
-    <button type="button" className={`${className} min-h-9 shrink-0 px-2 py-1`} disabled={disabled} onMouseDown={event => event.preventDefault()} onClick={event => { if (event.detail < 2) onClick(); }}>{label}</button>;
+    <button type="button" className={`${className} touch-area min-h-9 shrink-0 px-2 py-1`} disabled={disabled} onMouseDown={event => event.preventDefault()} onClick={event => { if (event.detail < 2) onClick(); }}>{label}</button>;
   return (
     <div data-testid="held-input" onClick={event => event.stopPropagation()} className="absolute bottom-3 left-3 z-10 max-w-[min(420px,calc(100%_-_24px))] rounded-md px-3 py-2 text-xs shadow-lg"
       style={{ background: "var(--bg-elevated)", border: "1px solid var(--border-muted)", color: "var(--text-primary)" }}>
       <p role="status">{waiting ? `${count} not sent${more}` : `${count} not ${view.state === "unconfirmed" ? "confirmed" : "sent"} yet`}</p>
       {waiting && open && <pre className="mt-2 max-h-32 overflow-auto whitespace-pre-wrap" style={{ overflowWrap: "anywhere" }}>{readable(text())}</pre>}
-      <div className="mt-1 flex flex-wrap gap-1">
+      <div className="mt-1 flex flex-wrap gap-x-1 gap-y-2">
         {waiting && button("Send", () => { setOpen(false); onSend(); }, "btn-accent", !view.canSend)}
         {waiting && button(open ? "Hide" : "Show", () => setOpen(!open))}
         {waiting && button("Copy", () => onCopy(text()))}

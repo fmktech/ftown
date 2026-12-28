@@ -867,6 +867,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
           onSend={() => liveTransport.sendHeld?.(sessionId)} onDiscard={() => liveTransport.discardHeld?.(sessionId)} onCopy={text => void copyFromTerminal(text)} />}
         {scrolledUp && (
           <button
+            className="touch-area"
             onClick={() => {
               const term = xtermRef.current;
               if (term) {
@@ -878,7 +879,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
               position: "absolute",
               bottom: 12,
               right: 12,
-              zIndex: 10,
+              zIndex: 12, // above the scrollbar of xterm (11), which would take its right edge
               width: 36,
               height: 36,
               borderRadius: "50%",
