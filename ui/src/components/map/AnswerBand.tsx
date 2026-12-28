@@ -35,12 +35,13 @@ export function AnswerBand({ sessionId, entries, look, describeClosed, onDismiss
   useEffect(() => { if (!result) return; const timer = setTimeout(() => setResult(null), SHOW_RESULT_MS); return () => clearTimeout(timer); }, [result]);
   const at = Math.max(0, all.findIndex(entry => inboxItemKey(entry) === chosen)), entry = all[at], open = !!entry && openFor === sessionId;
   const itemKey = entry && inboxItemKey(entry);
-  // An answered item takes the focus with it.
-  useEffect(() => {
-    if (!hadFocus.current || panel.current?.contains(document.activeElement)) return;
+  // An answered item takes the focus with it. Only then: its button already loses the focus while it is sending.
+  const terminal = useRef(onTerminal); terminal.current = onTerminal;
+  useEffect(() => () => {
+    if (!hadFocus.current) return;
     hadFocus.current = false;
-    if (document.activeElement === document.body) { if (toggle.current) toggle.current.focus(); else onTerminal(); }
-  });
+    setTimeout(() => { if (document.activeElement !== document.body) return; if (toggle.current) toggle.current.focus(); else terminal.current(); });
+  }, [itemKey]);
   // A phone's keyboard leaves little room: the button that sends stays in view while somebody writes.
   const showSend = () => { if (document.activeElement?.tagName === "TEXTAREA" && panel.current?.contains(document.activeElement)) panel.current.querySelector("[type=submit]")?.scrollIntoView?.({ block: "nearest" }); };
   useEffect(() => {
@@ -56,6 +57,7 @@ export function AnswerBand({ sessionId, entries, look, describeClosed, onDismiss
   const fold = () => { hadFocus.current = false; setOpenFor(null); setWriting(null); onTerminal(); };
   return (
     <section className="m2 m2-band-host" data-look={look} data-writing={(open && writing === itemKey) || undefined} aria-label={question ? "Open question" : "Open message"}
+      onBlur={event => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) hadFocus.current = false; }}
       onKeyDown={event => { if (open && event.key === "Escape" && !event.nativeEvent.isComposing) { event.stopPropagation(); fold(); } }}>
       {said && <p className="m2-band-result" role="status">{said}</p>}
       <div ref={panel} id={panelId} className="m2-band-panel" hidden={!open} onInput={() => requestAnimationFrame(showSend)}

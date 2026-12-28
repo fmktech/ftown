@@ -29,8 +29,20 @@ it("sends the chosen answer for this item and says what became of it", async () 
   vi.useFakeTimers(); const s = show(); s.press("Answer"); expect(panel().hidden).toBe(false);
   fireEvent.click(screen.getByRole("radio", { name: "80 mm" })); const send = screen.getByRole("button", { name: "Send answer" }); send.focus(); await act(async () => { fireEvent.click(send); });
   expect(s.onAnswer).toHaveBeenCalledTimes(1); const [item, answers] = s.onAnswer.mock.calls[0] as unknown as [InboxEntry, Array<{ selected: number[] }>]; expect(item).toBe(paper); expect(answers[0].selected).toEqual([1]);
-  s.again({ entries: [] }); expect(screen.getByRole("status").textContent).toBe("Answer delivered to s1."); expect(s.onTerminal).toHaveBeenCalledTimes(1);
+  s.again({ entries: [] }); expect(screen.getByRole("status").textContent).toBe("Answer delivered to s1."); act(() => { vi.advanceTimersByTime(1); }); expect(s.onTerminal).toHaveBeenCalledTimes(1);
   act(() => { vi.advanceTimersByTime(6_000); }); expect(s.container.querySelector(".m2")).toBeNull();
+});
+
+it("gives the keyboard back to the terminal after sending, also when the button loses the focus while it sends", async () => {
+  let arrived!: () => void; const s = show([paper, other]), wait = { onAnswer: vi.fn(() => new Promise<{ ok: true; message: string }>(done => { arrived = () => done({ ok: true, message: "Sent." }); })) }; s.again({ entries: [paper], ...wait }); s.press("Answer");
+  fireEvent.click(screen.getByRole("radio", { name: "80 mm" })); const send = screen.getByRole("button", { name: "Send answer" }); send.focus(); act(() => send.blur()); fireEvent.click(send);
+  s.again({ entries: [paper], ...wait, look: "dark" }); expect(document.activeElement).toBe(document.body); expect(s.onTerminal).not.toHaveBeenCalled();
+  await act(async () => arrived()); s.again({ entries: [] }); await waitFor(() => expect(s.onTerminal).toHaveBeenCalledTimes(1));
+});
+
+it("does not take the keyboard from somebody who went on elsewhere", async () => {
+  const s = show(); s.press("Answer"); screen.getByRole("radio", { name: "80 mm" }).focus(); const terminal = screen.getByRole("textbox", { name: "Terminal" }); terminal.focus();
+  s.again({ entries: [] }); await new Promise(done => setTimeout(done)); expect(document.activeElement).toBe(terminal); expect(s.onTerminal).not.toHaveBeenCalled();
 });
 
 it("closes with Escape, gives the keyboard back to the terminal and keeps what was typed", () => {
