@@ -25,7 +25,7 @@ import { useSessionClipboard } from "@/hooks/useSessionClipboard";
 import { CopyModeSetting } from "./TerminalClipboardNotices";
 import { CopyStartDetails } from "./StartGuard";
 import { useBridges } from "@/hooks/useBridges";
-import { deriveOfflineBridges, offlineNotice, reachableBridgeIds } from "@/lib/session-reachability";
+import { deriveOfflineBridges, offlineLabel, offlineNotice, reachableBridgeIds } from "@/lib/session-reachability";
 import { sessionLineage } from "@/lib/session-lineage";
 import { supportsNestedSessionsAndProjectMoves, useBridgeUpdates } from "@/hooks/useBridgeUpdates";
 import { BridgeUpdatesDialog } from "./BridgeUpdatesDialog";
@@ -677,7 +677,9 @@ PY`;
     onPreview: () => { setPreviewOpen(true); setOpenAttentionFront(false); if (attentionShown) hideAttention(false); }, onStop: handleStopSession, onRelaunch: handleRelaunchSession, hasReview: !!reviewIdentity, onReview: openReview, hasWaiting: attentionMarker !== null && !inboxOpen && !attentionShown, onWaiting: () => { setOpenAttentionFront(false); showAttention(); }, offline: offlineBridges.has(selectedSession.bridgeId) };
   const sessionHeaderActions = selectedSession && sessionActionProps ? <><SessionAccountBadge account={selectedSession.account} /><SessionHeaderActions {...sessionActionProps} /></> : null;
   const phoneSessionBar = !isDesktop && selectedSession && sessionActionProps ? {
-    status: sessionRowStatus(selectedSession, sessionActivity.get(selectedSession.id), selectedOfflineBridge).icon,
+    // The name needs the room: only the dot here, the word stands behind the name.
+    status: selectedOfflineBridge ? <StatusDot kind="disconnected" pulse={false} title={offlineLabel(selectedOfflineBridge)} />
+      : sessionRowStatus(selectedSession, sessionActivity.get(selectedSession.id)).icon,
     menu: (details: string[]) => <SessionBarMenu key={selectedSession.id} {...sessionActionProps}
       details={selectedSession.account && selectedSession.account !== "default" ? [...details, `Account: ${selectedSession.account}`] : details} />,
   } : undefined;
