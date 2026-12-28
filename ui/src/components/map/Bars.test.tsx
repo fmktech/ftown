@@ -69,7 +69,7 @@ describe("the bars of the map", () => {
 
   it("says how many wait in hidden projects, and shows them", () => {
     const { onShowHidden } = show({ waiting: { question: ids(3), review: [], stuck: [] }, hidden: { projects: ["Kiosk"], sessions: ids(2) } });
-    expect(screen.getByRole("button", { name: /hidden project/ }).textContent).toBe("2 hidden");
+    expect(screen.getByRole("button", { name: /hidden project/ }).textContent).toBe("2 waiting, hidden");
     press("2 waiting agents are in a hidden project. Show them"); expect(onShowHidden).toHaveBeenCalledOnce();
     cleanup(); show(); expect(screen.queryByRole("button", { name: /hidden/ })).toBeNull();
   });

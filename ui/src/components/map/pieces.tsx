@@ -45,7 +45,7 @@ export function StateLine({ tile }: { tile: MapTile }) {
 export const accountOf = ({ account }: Session) => account && account !== "default" ? account : undefined;
 export function AccountSign({ session }: { session: Session }) {
   const account = accountOf(session);
-  return account ? <span className="m2-account" role="img" aria-label={`Account: ${account}`} title={`Account: ${account}`}><Icon name="user" small /></span> : null;
+  return account ? <span className="m2-account" role="img" aria-label={`Account: ${account}`} title={`Account: ${account}`}><Icon name="key" small /><span>{account}</span></span> : null;
 }
 
 /** What the workers do who are folded away. */

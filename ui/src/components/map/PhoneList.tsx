@@ -20,7 +20,7 @@ const Row = memo(function Row({ tile, actions, onOpenNote }: RowProps) {
   return <>
     <div className={`m2-row m2-is-${tile.state}`}>
       <button type="button" className="m2-row-open" data-open="" aria-label={`${name}, ${tile.stateText}${children.length ? `, ${workersOf(children.length)}` : ""}${computer ? `, ${computerText(computer)}` : ""}${account ? `, account ${account}` : ""}. Open`} onClick={() => actions.openAgent(session.id)}>
-        <b>{name}</b><StateLine tile={tile} />{computer && <ComputerName computer={computer} />}{account && <span className="m2-row-computer"><Icon name="user" small /><span>{account}</span></span>}{folded ? <Summary below={below} /> : sentence && <span className="m2-row-sentence">{sentence}</span>}
+        <b>{name}</b><StateLine tile={tile} />{computer && <ComputerName computer={computer} />}{account && <span className="m2-row-computer"><Icon name="key" small /><span>{account}</span></span>}{folded ? <Summary below={below} /> : sentence && <span className="m2-row-sentence">{sentence}</span>}
       </button>
       <PullRequestSign session={session} actions={actions} />
       <FoldButton tile={tile} actions={actions} />

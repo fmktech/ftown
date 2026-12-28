@@ -219,7 +219,7 @@ describe("a computer's line that is not sure", () => {
 });
 it("shows the account on a tile only when it is not the usual one", () => {
   const with_ = (account?: string) => { const tile = tileOf("t3"); show({ ...tile, session: { ...tile.session, account } }); };
-  with_("studio"); expect(screen.getByRole("img", { name: "Account: studio" }).title).toBe("Account: studio"); cleanup();
+  with_("studio"); const sign = screen.getByRole("img", { name: "Account: studio" }); expect(sign.title).toBe("Account: studio"); expect(sign.textContent).toBe("studio"); expect(sign.previousElementSibling!.className).toBe("m2-computer"); cleanup();
   for (const none of ["default", undefined]) { with_(none); expect(screen.queryByRole("img", { name: /^Account/ })).toBeNull(); cleanup(); }
 });
 it("compares deeply, and leaves out what no tile shows", () => {

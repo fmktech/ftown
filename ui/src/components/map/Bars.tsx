@@ -39,7 +39,7 @@ export function Bars({ waiting, news, online, computers, actions, onNext, hidden
           return <button key={kind} type="button" className={`m2-count m2-${kind}`} aria-label={name} title={name} onClick={() => onNext(kind)}><Mark state={mark} />{count > 99 ? "99+" : count}</button>;
         })}
         {/* On a phone it is a line of the list: there is no room here. */}
-        {hidden.sessions.length > 0 && <button type="button" className="m2-count m2-wide" aria-label={`${hiddenWords(hidden)}. ${hidden.sessions.length === 1 ? "Show it" : "Show them"}`} title={hiddenWords(hidden)} onClick={onShowHidden}>{hidden.sessions.length} hidden</button>}
+        {hidden.sessions.length > 0 && <button type="button" className="m2-count m2-wide" aria-label={`${hiddenWords(hidden)}. ${hidden.sessions.length === 1 ? "Show it" : "Show them"}`} title={hiddenWords(hidden)} onClick={onShowHidden}>{hidden.sessions.length} waiting, hidden</button>}
       </div>
     </div>
     <div className="m2-bar m2-tools" role="group" aria-label="Tools">
