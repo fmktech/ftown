@@ -68,7 +68,9 @@ export function MapPage({ model, actions, look, hidden = false, phone, menu, onA
     const frame = requestAnimationFrame(() => { if (idle()) surface.current?.focus(); });
     const lost = (event: globalThis.KeyboardEvent) => {
       if (event.defaultPrevented || event.target !== document.body || !idle()) return;
-      surface.current?.focus();
+      // With a panel open they may be the rest of a sentence whose field has just closed or was switched off: no letter is a command then.
+      const panel = document.querySelector<HTMLElement>(".m2 .m2-panel");
+      if (panel) panel.focus({ preventScroll: true }); else surface.current?.focus();
       const again = new globalThis.KeyboardEvent("keydown", { key: event.key, code: event.code, shiftKey: event.shiftKey, ctrlKey: event.ctrlKey, metaKey: event.metaKey, altKey: event.altKey, bubbles: true, cancelable: true });
       if (document.activeElement !== document.body && !document.activeElement!.dispatchEvent(again)) event.preventDefault();
     };

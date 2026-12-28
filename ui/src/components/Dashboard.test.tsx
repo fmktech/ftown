@@ -2797,6 +2797,15 @@ describe("the map as the page: nobody loses the way", () => {
       state.sessions = [session("child", "Worker", { projectName: "Lantern" })]; await draw(page);
       expect(covered()).toBe(true); expect(field.isConnected).toBe(true); expect(document.activeElement).toBe(field); expect(screen.getByText("Boss is no longer in the list.")).toBeTruthy();
     });
+    it("letters after the field in the inbox was switched off open nothing", async () => {
+      useLayout("wide"); state.activity = new Map([["boss", question("boss", "att-1", "Which port?")]]);
+      const page = await start(), field = typeIn(await openInbox()), panel = screen.getByRole("dialog", { name: "Inbox" });
+      state.activity = new Map([["boss", question("boss", "att-2", "And which name?")]]); await draw(page);
+      // A real browser takes the focus from a field that is switched off; jsdom does not.
+      const other = document.body.appendChild(document.createElement("button")); act(() => { other.focus(); other.remove(); });
+      for (const key of ["n", "m", "q", "/"]) fireEvent.keyDown(document.activeElement!, { key });
+      expect(screen.getAllByRole("dialog")).toEqual([panel]); expect(document.activeElement).toBe(panel); expect((field as HTMLInputElement).value).toBe("half a sen");
+    });
     it("an agent made meanwhile is offered, also over another terminal", async () => {
       useLayout("wide"); let made = (_: Session) => {}; state.handoffSession.mockImplementationOnce(() => new Promise<Session>(done => { made = done; }));
       state.sessions = [session("boss", "Boss", { block: { reason: "usage_limit", transitionKey: "one", detectedAt: "2026-12-28T13:00:00Z", screenTail: "" } } as unknown as Partial<Session>), session("next", "Next")];
