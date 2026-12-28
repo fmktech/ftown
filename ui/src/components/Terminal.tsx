@@ -37,6 +37,16 @@ export interface TerminalHandle {
   paste: (text: string) => void;
 }
 
+/** What only the terminal knows about its connection, in words for the bar above it. */
+export interface TerminalNow {
+  /** "Direct connection", "Encrypted relay", "Offline". Null before the first connection. */
+  connection: string | null;
+  /** Set when typing does not go through as usual. Not set while the computer is offline: the notice over the terminal says that. */
+  problem: string | null;
+  /** Tokens used, if known. */
+  tokens: string | null;
+}
+
 interface TerminalProps {
   workspacePath?: string;
   transport: TerminalTransportApi | null;
@@ -63,6 +73,8 @@ interface TerminalProps {
   connection?: number;
   /** Set on a phone: the session bar is then one line, and `menu` shows the details that do not fit. */
   phoneBar?: { status: ReactNode; menu: (details: string[]) => ReactNode };
+  /** Takes the place of the whole session bar, `headerActions` and `phoneBar` included. */
+  bar?: (now: TerminalNow) => ReactNode;
   /** Clipboard of the computer the person sits at. Without it, text pastes work and images and copy requests do nothing. */
   clipboard?: SessionClipboard;
 }
@@ -209,7 +221,7 @@ function TransportModeBadge({
   );
 }
 
-export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({ workspacePath, transport: liveTransport, offlineNotice, waiting, onHurry, connection: connectionNumber, sessionId, bridgeId, isRunning, bridgeIdentity, headerActions, sessionName, pullRequestUrl, usage, persistedUsage, onMobileTap, shellType, onInterrupt, clipboard, phoneBar }, ref) {
+export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({ workspacePath, transport: liveTransport, offlineNotice, waiting, onHurry, connection: connectionNumber, sessionId, bridgeId, isRunning, bridgeIdentity, headerActions, bar, sessionName, pullRequestUrl, usage, persistedUsage, onMobileTap, shellType, onInterrupt, clipboard, phoneBar }, ref) {
   // An offline computer is never attached to; clearing the notice restores the transport and the normal attach.
   const transport = offlineNotice ? null : liveTransport;
   const containerRef = useRef<HTMLDivElement>(null);
@@ -782,7 +794,8 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
       className="flex-1 flex flex-col min-h-0"
       style={{ background: "var(--bg-void)", position: "relative" }}
     >
-      {sessionId && phoneBar && (
+      {sessionId && bar?.({ connection: connection || null, problem, tokens })}
+      {sessionId && !bar && phoneBar && (
         // Above the scroll button, which reaches the bar on a very low screen; with its menu open also above the top bar.
         <div data-testid="terminal-header" className="relative z-20 flex h-11 shrink-0 items-center gap-2 pl-3 has-[[aria-expanded=true]]:z-[45]" style={{ borderBottom: "1px solid var(--border-subtle)", background: "var(--bg-surface)" }}>
           <span className="inline-flex shrink-0 items-center justify-center" style={{ minWidth: 14 }}>{phoneBar.status}</span>
@@ -794,7 +807,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
           {phoneBar.menu([sessionName, [bridgeIdentity?.name, connection].filter(Boolean).join(" · "), tokens].filter(line => !!line) as string[])}
         </div>
       )}
-      {sessionId && !phoneBar && (
+      {sessionId && !bar && !phoneBar && (
         <>
           {/* Terminal header */}
           <div

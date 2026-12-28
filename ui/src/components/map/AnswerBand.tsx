@@ -1,0 +1,68 @@
+import { useEffect, useId, useRef, useState } from "react";
+import type { AttentionAnswerEntry } from "../../../../bridge/src/attention-prompt-protocol";
+import type { AttentionAnswerSubmitResult } from "../AttentionAnswerForm";
+import { InboxItemBody, inboxItemKey, isWithParent, useKeptDrafts, type DescribeClosed, type InboxEntry } from "../SessionInbox";
+import { Icon, Mark } from "./icons";
+import "./stage.css";
+
+const SHOW_RESULT_MS = 6_000;
+
+export interface AnswerBandProps {
+  /** The agent in the terminal. */
+  sessionId: string;
+  /** What is open of this agent, most urgent first; also what is first with its manager. */
+  entries: readonly InboxEntry[];
+  look: "light" | "dark";
+  describeClosed?: DescribeClosed;
+  onDismiss: (entry: InboxEntry) => Promise<void>;
+  onReply: (entry: InboxEntry, message: string) => Promise<void>;
+  onAnswer: (entry: InboxEntry, answers: AttentionAnswerEntry[]) => Promise<AttentionAnswerSubmitResult>;
+  /** Puts the keyboard back into the terminal. */
+  onTerminal: () => void;
+}
+
+/**
+ * The open question of the agent in the terminal: one line below it. It opens only when asked, and then lies over the terminal,
+ * so that neither what is typed nor the size of the terminal changes. Shown again for another agent it is one line.
+ */
+export function AnswerBand({ sessionId, entries, look, describeClosed, onDismiss, onReply, onAnswer, onTerminal }: AnswerBandProps) {
+  const { kept, onDraft } = useKeptDrafts(entries, describeClosed);
+  const all = [...entries, ...kept.filter(entry => entry.session.id === sessionId)];
+  const [openFor, setOpenFor] = useState<string | null>(null), [chosen, setChosen] = useState<string | null>(null);
+  const [result, setResult] = useState<{ sessionId: string; message: string } | null>(null);
+  const panelId = useId(), toggle = useRef<HTMLButtonElement>(null), panel = useRef<HTMLDivElement>(null), hadFocus = useRef(false);
+  useEffect(() => { if (!result) return; const timer = setTimeout(() => setResult(null), SHOW_RESULT_MS); return () => clearTimeout(timer); }, [result]);
+  const at = Math.max(0, all.findIndex(entry => inboxItemKey(entry) === chosen)), entry = all[at], open = !!entry && openFor === sessionId;
+  const itemKey = entry && inboxItemKey(entry);
+  // An answered item takes the focus with it.
+  useEffect(() => {
+    if (!hadFocus.current || panel.current?.contains(document.activeElement)) return;
+    hadFocus.current = false;
+    if (document.activeElement === document.body) { if (toggle.current) toggle.current.focus(); else onTerminal(); }
+  });
+  const said = result?.sessionId === sessionId ? result.message : null;
+  if (!entry) return said ? <div className="m2 m2-band-host" data-look={look}><p className="m2-band-result" role="status">{said}</p></div> : null;
+
+  const { notice } = entry, withParent = isWithParent(notice), question = !!notice.prompt;
+  const text = notice.prompt?.questions[0]?.question ?? (notice.message || notice.title);
+  const fold = () => { hadFocus.current = false; setOpenFor(null); onTerminal(); };
+  return (
+    <section className="m2 m2-band-host" data-look={look} aria-label={question ? "Open question" : "Open message"}
+      onKeyDown={event => { if (open && event.key === "Escape" && !event.nativeEvent.isComposing) { event.stopPropagation(); fold(); } }}>
+      {said && <p className="m2-band-result" role="status">{said}</p>}
+      <div ref={panel} id={panelId} className="m2-band-panel" hidden={!open} onFocus={() => { hadFocus.current = true; }}>
+        <InboxItemBody key={itemKey} layout="card" hideOpenSession entry={entry} onDraft={onDraft} onDismiss={onDismiss} onReply={onReply} onOpenSession={fold}
+          onAnswer={async (item, answers) => { const done = await onAnswer(item, answers); if (done.ok) setResult({ sessionId: item.session.id, message: done.message }); return done; }} />
+      </div>
+      <div className="m2-band" data-kind={withParent ? "parent" : question ? "question" : "review"}>
+        {withParent ? <Icon name="up" small /> : <Mark state={question ? "asks" : "review"} />}
+        {/* Open, the panel above says it in full. */}
+        <p className="m2-band-text" title={open ? undefined : text}>{withParent && <b>With its manager{open ? "" : ": "}</b>}{!open && text}</p>
+        {all.length > 1 && <button type="button" className="m2-button" aria-label={`${at + 1} of ${all.length}, show the next one`} title="Show the next one" onClick={() => setChosen(inboxItemKey(all[(at + 1) % all.length]))}>{at + 1} of {all.length}<Icon name="right" small /></button>}
+        <button ref={toggle} type="button" className="m2-button m2-band-open" aria-expanded={open} aria-controls={panelId} onClick={() => open ? fold() : setOpenFor(sessionId)}>
+          {open ? "Close" : question ? "Answer" : "Show"}<Icon name={open ? "down" : "up"} small />
+        </button>
+      </div>
+    </section>
+  );
+}
