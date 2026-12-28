@@ -78,6 +78,7 @@ test('forwarded CLI requests use user discovery', async () => {
 test('recent no-path diagnosis changes only the offline probe label', () => {
   const now = 1_000_000;
   assert.equal(peerReachability({ online: false, lastDial: { outcome: 'no-path', at: now - 1 } }, now), '  reachable, no direct path');
+  assert.equal(peerReachability({ online: false, lastDial: { outcome: 'broken', at: now - 1 } }, now), '  reachable, connection broke');
   assert.equal(peerReachability({ online: false, lastDial: { outcome: 'no-path', at: now - 600_000 } }, now), '  offline');
   assert.equal(peerReachability({ online: false, lastDial: { outcome: 'no-path', at: now + 1_000 } }, now), '  reachable, no direct path', 'the clock was set back');
   assert.equal(peerReachability({ online: false, lastDial: { outcome: 'no-path', at: now + 600_000 } }, now), '  offline');

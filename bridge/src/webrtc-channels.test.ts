@@ -3,10 +3,11 @@ import { execFile } from 'node:child_process';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { cleanup, type DataChannel, PeerConnection } from 'node-datachannel';
+import { cleanup, type DataChannel, initLogger, PeerConnection } from 'node-datachannel';
 import { AddressedListener, type AddressedConnection } from './direct-transport/addressed-listener.js';
 import { ADDRESSED_UFRAG_PREFIX } from './direct-transport/contract.js';
 import { PEER_LINK_LABEL, PeerLinks } from './peer-link.js';
+import { LIBRARY_FAULT, noteLibraryFault, openDespiteLibraryFault } from './library-fault.test.js';
 import type { LedgerBridge } from './security/ledger/protocol.js';
 import { closeChannel, heldChannels, lostChannelCount, retainChannel, retainReceivedChannel } from './webrtc-channels.js';
 import { remoteEnrollmentPeer } from './workspace/remote-enrollment-peer.js';
@@ -169,6 +170,7 @@ const scenarios: Record<string, () => Promise<void>> = {
 
 const self = fileURLToPath(import.meta.url), child = process.argv.indexOf('--drop-channels');
 if (child > 0) {
+  initLogger('Error', (_level, message) => { console.error(message); });
   await scenarios[process.argv[child + 1]]();
   await until(`${heldChannels()} channels are still held`, () => heldChannels() === 0);
   for (let i = 0; i < 10; i++) { (globalThis as unknown as { gc(): void }).gc(); await delay(10); }
@@ -244,12 +246,28 @@ test('a channel that never got a stream is closed itself, and one that waits for
   waiting.tell(); waiting.deliver();
 });
 
+/** Whether a child ended because the library broke its connection. A crash never counts: it is what these tests look for. */
+const brokenByLibrary = (error: { signal?: NodeJS.Signals | null } | null, output: string): boolean => !!error && !error.signal && output.includes(LIBRARY_FAULT);
+
+test('a child that crashed is not started again, whatever the library reported before', () => {
+  const ended = Object.assign(new Error('ended'), { signal: null }), crashed = Object.assign(new Error('crashed'), { signal: 'SIGSEGV' as const });
+  assert.equal(brokenByLibrary(ended, `DTLS recv: ${LIBRARY_FAULT}`), true);
+  assert.equal(brokenByLibrary(crashed, `DTLS recv: ${LIBRARY_FAULT}`), false);
+  assert.equal(brokenByLibrary(ended, 'another error'), false);
+  assert.equal(brokenByLibrary(null, LIBRARY_FAULT), false);
+});
+
 for (const scenario of Object.keys(scenarios)) {
   test(`the native cleanup survives ${scenario}`, async () => {
-    const { error, output } = await new Promise<{ error: Error | null; output: string }>(resolve => {
+    const { error, output } = await openDespiteLibraryFault(() => new Promise<{ error: Error | null; output: string } | undefined>(resolve => {
       execFile(process.execPath, ['--expose-gc', '--import', 'tsx', self, '--drop-channels', scenario], { timeout: 60_000 },
-        (error, stdout, stderr) => resolve({ error, output: stdout + stderr }));
-    });
+        (error, stdout, stderr) => {
+          const output = stdout + stderr;
+          if (!brokenByLibrary(error, output)) return resolve({ error, output });
+          noteLibraryFault();
+          resolve(undefined);
+        });
+    }));
     assert.equal(error, null, output);
     assert.match(output, /cleaned up/);
   });

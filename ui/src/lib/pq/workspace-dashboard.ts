@@ -3,9 +3,9 @@ import { BrokerCooldownError } from '../../../../bridge/src/workspace/pq/broker-
 import type { EnrollmentRequest } from '../../../../bridge/src/workspace/pq/enrollment-rpc';
 import { leaseOrdering, type WorkspaceMember, type WorkspaceSnapshot } from '../../../../bridge/src/workspace/pq/ledger-core';
 import { isWorkspaceVersion } from '../../../../bridge/src/workspace/pq/member-list-mark';
-import { SecurityError } from '@security/crypto';
-import { LocalBrowserClient } from '../local-browser-client';
+import { CommandRefused, LocalBrowserClient } from '../local-browser-client';
 import { SecureEndpointRuntime } from '../secure-endpoint-runtime';
+import type { CommandResponse } from '@/types';
 import { HybridTerminalTransport } from '../direct-transport/hybrid-terminal-transport';
 import { LoopbackPeer } from '../direct-transport/loopback-peer';
 import { CHECKING } from './checking';
@@ -33,13 +33,20 @@ type Owner = {
   waiting?: Waiting;
   online: boolean;
   terminalGeneration: number;
-  /** It refused the question which member list it has: an older one. Stays while this entry does, also over a reconnection. */
-  namesNoList?: boolean;
+  /** The connection (`terminalGeneration`) over which it did not know the question which member list it has. It may be updated before the next one. */
+  namesNoList?: number;
 };
 /** So long the page waits for the few bytes that say which member list a computer has. Nobody waits for it, and a slow line is silent for a while. */
 export const LIST_MARK_WAIT_MS = 20_000;
 /** So many computers may leave that question unanswered in one round, which has to end within 45 s. */
 const SILENT_AT_MOST = 2;
+/** So many rounds in a row may end without a word about the list. Then it is fetched whole, or a removed computer would stay in the page. */
+const PUT_OFF_AT_MOST = 3;
+/** The whole list waits so long for a terminal that is just opening, and otherwise for the next round. */
+const OPENING_WAIT_MS = 3_000;
+const OPENING_LOOK_MS = 100;
+/** One that was lost so lately is probably on its way back, and only it may be able to say in a few bytes that nothing has changed. */
+const BACK_SOON_MS = 120_000;
 /** A connection that answers sooner is not shown as being checked: at every return to the page the line would flicker. */
 export const CHECKING_AFTER_MS = 500;
 /** Without internet, missing computers are looked for in the own network at this pace. After ten tries they are more likely gone. */
@@ -73,8 +80,16 @@ export class WorkspaceDashboard {
   readonly client: WorkspaceMessageClient;
   readonly terminals: WorkspaceTerminalTransport;
   private readonly pending = new Map<string, { member: WorkspaceMember; controller: AbortController; quietly?: boolean }>();
-  /** These did not say which member list they have, nor did another: the next round fetches the list whole, from these last. */
+  /** These did not say which member list they have, nor did another: when the list is fetched whole, then from these last. */
   private silentOwners?: Set<Owner>;
+  /** Rounds in a row that asked and learned nothing, also those that were cut off. */
+  private putOff = 0;
+  /** A computer has named another list, and a terminal was just opening. That waits only once: it may be a removal. */
+  private namedPutOff = false;
+  /** Computers without a connection: since when they are being connected or were lost. */
+  private readonly awaySince = new Map<string, number>();
+  /** Computers that did not know the question when they were last asked. */
+  private readonly older = new Set<string>();
   private readonly lockedMembers = new Map<string, WorkspaceMember>();
   /** Automatic dials that ended locked or failed wait before they are tried again. */
   private readonly autoRetry = new RetryTimes(id => webTrouble() || seenLately(id));
@@ -135,72 +150,124 @@ export class WorkspaceDashboard {
 
   /**
    * Refresh the roster over an already open bridge session instead of dialling the relay broker. Returns null when no
-   * session is open or none answered, so the caller can fall back to the broker path. 'later': the computers are silent
-   * at the moment, and a list of 100 KB or more would only make it worse. The next call fetches it.
-   * The list is large. A computer says first which one it has, and only another one than the stored is fetched.
+   * session is open or none could send it, so the caller can fall back to the broker path. 'later': the caller comes back soon.
+   *
+   * The list is large, 100 KB and more, and everything else on a slow line waits behind it. So each computer says first
+   * which one it has. One that has the stored one ends the round. One that names another sends that. Older computers do not
+   * know the question; they send the list only when nobody else can answer, now or in a moment. After a few rounds without an answer,
+   * or when the lease ends soon, the list is fetched all the same.
    */
   async rosterFromOpenSession(signal: AbortSignal): Promise<WorkspaceSnapshot | 'later' | null> {
     const wasm = await loadPageWasm();
-    const before = this.silentOwners;
-    const ask = !before && !rosterAwaited(this.device.workspaceId) && this.roster.leaseUntil > Date.now() + LEASE_LEFT_MS;
+    const { silentOwners: before } = this;
+    const presses = rosterAwaited(this.device.workspaceId) || this.roster.leaseUntil <= Date.now() + LEASE_LEFT_MS;
+    const ask = !presses && this.putOff < PUT_OFF_AT_MOST;
     this.silentOwners = undefined;
-    const silent = new Set<Owner>();
-    const owners = this.openOwners();
-    if (before) owners.sort((a, b) => Number(before.has(a)) - Number(before.has(b)));
-    for (const owner of owners) {
-      signal.throwIfAborted();
+    if (ask) this.putOff++; else this.putOff = 0;
+    const open = this.openOwners();
+    const fetchFrom = async (owner: Owner): Promise<WorkspaceSnapshot | null> => {
       try {
-        if (ask && !owner.namesNoList) {
-          const kept = await this.storedListIfCurrent(owner, wasm, signal);
-          if (this.closed) return null;
-          if (kept === 'silent') { silent.add(owner); if (silent.size >= SILENT_AT_MOST) break; continue; }
-          if (kept) {
-            rosterArrived(kept);
-            this.updateRoster(kept); // another tab may have stored it
-            return kept;
-          }
-        }
         const bundle = await Promise.race([owner.tunnel!.fetchRoster(), new Promise<never>((_, reject) => {
           signal.addEventListener('abort', () => reject(signal.reason), { once: true });
         })]);
         const { snapshot } = await acceptRosterUpdate(this.device.workspaceId, bundle, wasm);
+        this.putOff = 0; this.namedPutOff = false;
         rosterArrived(snapshot);
-        if (this.closed) return null;
-        this.updateRoster(snapshot);
+        if (!this.closed) this.updateRoster(snapshot);
         return snapshot;
       } catch (error) {
         if (error instanceof RosterQuarantinedError || signal.aborted) throw error;
+        return null;
       }
+    };
+    let from = open;
+    if (ask) {
+      const unsaid = new Set<Owner>();
+      let silent = 0;
+      from = [];
+      for (const owner of open) {
+        signal.throwIfAborted();
+        const kept = owner.namesNoList === owner.terminalGeneration ? 'unknown' : await this.storedListIfCurrent(owner, wasm, signal);
+        if (this.closed) return null;
+        if (kept === 'unknown') { this.older.add(owner.member.bridgeId!); from.push(owner); continue; }
+        if (kept === 'silent' || kept === 'lost') {
+          unsaid.add(owner);
+          if (kept === 'silent' && ++silent >= SILENT_AT_MOST) break;
+          continue;
+        }
+        this.older.delete(owner.member.bridgeId!);
+        if (kept) {
+          this.putOff = 0; this.namedPutOff = false;
+          rosterArrived(kept);
+          this.updateRoster(kept); // another tab may have stored it
+          return kept;
+        }
+        if (!this.namedPutOff && !await this.terminalsOpened(signal)) { this.namedPutOff = true; return 'later'; }
+        const named = await fetchFrom(owner);
+        if (this.closed) return null;
+        if (named) return named;
+      }
+      const backSoon = [...this.awaySince].some(([id, since]) => this.member(id) && !this.older.has(id) && Date.now() - since < BACK_SOON_MS);
+      if (unsaid.size || (from.length && backSoon)) { this.silentOwners = unsaid; return 'later'; }
+    } else if (before) from.sort((a, b) => Number(before.has(a)) - Number(before.has(b)));
+    if (!from.length) return null;
+    if (ask && !await this.terminalsOpened(signal)) return 'later';
+    for (const owner of from) {
+      signal.throwIfAborted();
+      const snapshot = await fetchFrom(owner);
+      if (this.closed) return null;
+      if (snapshot) return snapshot;
     }
-    if (silent.size) { this.silentOwners = silent; return 'later'; }
     return null;
   }
 
+  /** False: one is still opening. The list would share the line with it. */
+  private async terminalsOpened(signal: AbortSignal): Promise<boolean> {
+    for (let waited = 0; this.terminals.opening(); waited += OPENING_LOOK_MS) {
+      if (waited >= OPENING_WAIT_MS) return false;
+      await new Promise(resolve => setTimeout(resolve, OPENING_LOOK_MS));
+      signal.throwIfAborted();
+    }
+    return true;
+  }
+
   /**
-   * The stored list, verified again, if the computer names exactly that one and no newer lease. Null: the list has to be fetched.
+   * The stored list, verified again, if the computer names exactly that one and no newer lease. Null: another one, it has to be fetched.
+   * 'unknown': an older computer. 'lost': the question or its answer did not come through, or the computer refused it for the moment. That says nothing about the list.
    * The answer only spares the download. Members, keys and the lease are those of the signed list.
    */
-  private async storedListIfCurrent(owner: Owner, wasm: Awaited<ReturnType<typeof loadPageWasm>>, signal: AbortSignal): Promise<WorkspaceSnapshot | 'silent' | null> {
-    const waiting = new AbortController(), stop = AbortSignal.any([signal, waiting.signal]);
-    let timer: ReturnType<typeof setTimeout> | undefined;
+  private async storedListIfCurrent(owner: Owner, wasm: Awaited<ReturnType<typeof loadPageWasm>>, signal: AbortSignal): Promise<WorkspaceSnapshot | 'silent' | 'lost' | 'unknown' | null> {
+    const waiting = new AbortController(), stop = AbortSignal.any([signal, waiting.signal]), connection = owner.terminalGeneration;
+    let timer: ReturnType<typeof setTimeout> | undefined, answer: CommandResponse | 'silent';
     try {
-      const answer = await Promise.race([
+      answer = await Promise.race([
         owner.client!.command({ type: 'get_member_list_mark', requestId: crypto.randomUUID(), payload: { bridgeId: owner.member.bridgeId! } }, { signal: stop, deadline: Date.now() + LIST_MARK_WAIT_MS + 5_000 }),
         new Promise<'silent'>((resolve, reject) => {
           timer = setTimeout(() => resolve('silent'), LIST_MARK_WAIT_MS);
           signal.addEventListener('abort', () => reject(signal.reason), { once: true });
         })]);
-      if (answer === 'silent') return answer;
-      if (!answer.success) { owner.namesNoList = true; return null; }
-      const mark = (answer.data as { mark?: unknown } | undefined)?.mark;
-      if (!isWorkspaceVersion(mark)) return null;
+    } catch (error) {
+      if (signal.aborted) throw error;
+      console.debug('No answer which list of computers it has:', owner.member.label, error instanceof CommandRefused ? `refused, ${error.reason ?? 'no reason'}` : error);
+      if (!(error instanceof CommandRefused && error.reason === 'permission_denied')) return 'lost';
+      owner.namesNoList = connection;
+      return 'unknown';
+    } finally { clearTimeout(timer); waiting.abort(); }
+    if (answer === 'silent') return answer;
+    if (!answer.success) {
+      if ((answer.data as { retryable?: unknown } | undefined)?.retryable === true) return 'lost';
+      owner.namesNoList = connection;
+      return 'unknown';
+    }
+    const mark = (answer.data as { mark?: unknown } | undefined)?.mark;
+    if (!isWorkspaceVersion(mark)) return null;
+    try {
       const stored = await acceptStoredRoster(this.device.workspaceId, mark, wasm);
       return stored && leaseOrdering(mark) <= leaseOrdering(stored.snapshot) && stored.snapshot.leaseUntil > Date.now() + LEASE_LEFT_MS ? stored.snapshot : null;
     } catch (error) {
       if (error instanceof RosterQuarantinedError || signal.aborted) throw error;
-      if (error instanceof SecurityError && (error.code === 'permission_denied' || error.code === 'outcome_unknown')) owner.namesNoList = true;
       return null;
-    } finally { clearTimeout(timer); waiting.abort(); }
+    }
   }
 
   refreshRoster() {
@@ -259,6 +326,7 @@ export class WorkspaceDashboard {
     if (!id || this.closed || controller.signal.aborted || !member.rendezvousGrantDigest ||
         !sameEnrollment(this.member(id), member) || this.owners.has(id) || this.pending.has(id)) return false;
     this.pending.set(id, { member, controller, quietly });
+    if (!quietly) this.noteAway(id);
     controller.signal.addEventListener('abort', () => {
       if (this.pending.get(id)?.controller !== controller) return;
       this.pending.delete(id);
@@ -370,6 +438,9 @@ export class WorkspaceDashboard {
     this.lookForMissing();
   }
 
+  /** From the first moment on. A further attempt does not begin the time anew. */
+  private noteAway(id: string) { if (!this.awaySince.has(id)) this.awaySince.set(id, Date.now()); }
+
   private noteSeen() { noteSeen([...this.owners].flatMap(([id, owner]) => owner.online ? [id] : [])); }
 
   private waitForRoster() {
@@ -390,6 +461,7 @@ export class WorkspaceDashboard {
     const owner = this.owners.get(id);
     if (!owner) return;
     this.owners.delete(id);
+    this.noteAway(id);
     owner.controller.abort();
     owner.client?.close();
     this.client.remove(id);
@@ -480,6 +552,7 @@ export class WorkspaceDashboard {
       if (signal.aborted || !owner.client || online === owner.online || (online && owner.path === 'Reconnecting')) return;
       this.noteSeen(); // also the end of a connection counts
       owner.online = online;
+      if (online) this.awaySince.delete(id); else this.noteAway(id);
       this.noteSeen();
       // Not before: one that connects and then fails each time must not begin anew each time.
       if (online) { this.autoRetry.delete(id); this.noteFull(id, false); this.client.add(owner.client); void this.learnLocalWay(id, owner); }
