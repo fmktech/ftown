@@ -55,6 +55,8 @@ export interface RelayStreamOptions {
   /** Called once per stream the other party opens. Without it, inbound streams are refused. */
   accept?(stream: RelayStream): void;
   maxInboundStreams?: number;
+  /** Asked when one more would be too many: ends another stream for it, or says no. */
+  makeRoom?(): boolean;
   /** Close a stream whose open exchange does not complete within this time. */
   openTimeoutMs?: number;
   randomBytes?(length: number): Uint8Array;
@@ -400,7 +402,7 @@ export class RelayStreamMux {
     const stream = new Stream(frame.s, 1, this, this.openTimeoutMs);
     this.remote.set(frame.s, stream);
     stream.receive(frame);
-    if (!this.options.accept || this.remote.size > this.maxInbound) {
+    if (!this.options.accept || (this.remote.size > this.maxInbound && !this.options.makeRoom?.())) {
       stream.fail(new RelayStreamError('The relay channel refused another stream'));
       return;
     }
