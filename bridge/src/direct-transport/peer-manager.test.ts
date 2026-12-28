@@ -22,7 +22,7 @@ import { DirectPeerManager } from './peer-manager.js';
 import { JoinedOutput } from './joined-output.js';
 import { InputWriters } from './input-writers.js';
 import type { DirectDataChannel, DirectPeerConnection, PeerConnectionFactory } from './peer-manager.js';
-import { DIRECT_PROTOCOL_VERSION } from './contract.js';
+import { DIRECT_PROTOCOL_VERSION, PING_INTERVAL_MS } from './contract.js';
 import type { SignalMessage } from './contract.js';
 
 const OUR_BRIDGE_ID = 'bridge';
@@ -668,6 +668,20 @@ describe('DirectPeerManager pairing timeout', async () => {
 
     assert.strictEqual(pc.closed, false);
     assert.strictEqual(manager.hasAttachedPeers('sess-1'), true);
+  });
+});
+
+describe('DirectPeerManager and a page that does not answer pings', async () => {
+  for (const says of [{ kind: 'input', sessionId: 'sess-1', data: 'x' }, { kind: 'ping' }, { kind: 'pong' }]) it(`stays connected while its ${says.kind} arrives, and is let go once nothing comes`, async t => {
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    const { manager, peers } = makeManager(), { pc, dc } = await attachPeer(manager, peers, 'sess-1');
+    for (let i = 0; i < 6; i++) { t.mock.timers.tick(PING_INTERVAL_MS); await dc.receive(says); }
+    assert.strictEqual(pc.closed, false);
+    t.mock.timers.tick(2 * PING_INTERVAL_MS);
+    assert.strictEqual(pc.closed, false);
+    t.mock.timers.tick(PING_INTERVAL_MS);
+    assert.strictEqual(pc.closed, true);
+    manager.closeAll();
   });
 });
 

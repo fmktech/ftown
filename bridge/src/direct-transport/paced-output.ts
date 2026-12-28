@@ -65,7 +65,8 @@ export class PacedOutput {
    * True: it has to; that question is counted as asked. Otherwise call it when it has gone: a ping may follow at once.
    */
   wrote(data: string, carries = false): boolean {
-    if (!this.pace.wrote(sealedBytes(data) + ENVELOPE_BYTES) && !this.pace.slow) return false;
+    // On a slow line each question and its answer take room from the output: one at a time, unless much has been written since.
+    if (!this.pace.wrote(sealedBytes(data) + ENVELOPE_BYTES) && !(this.pace.slow && !this.pace.open)) return false;
     if (!carries) { this.question(); return false; }
     if (this.askIn() <= 0) { this.asked(); return true; }
     this.question(CARRIED_MS);
@@ -113,11 +114,12 @@ export class PacedOutput {
       const next = !slow ? this.little() ?? this.waiting[0] : answered || this.waitingBytes >= most || now - this.waiting[0].at >= HELD_MOST_MS ? this.waiting[0]
         : this.waiting.find(({ sessionId }) => now <= (this.typedUntil.get(sessionId) ?? -Infinity));
       if (!next) {
-        if (this.pace.unanswerable) this.question(); // the answer brings us back here
+        if (this.pace.unanswerable && !(slow && this.pace.open)) this.question(); // the answer brings us back here
         break;
       }
       this.send(next.sessionId, most);
     }
+    if (this.pace.slow && this.pace.unanswerable && !this.pace.open) this.question(); // what was written behind the last one
     this.look();
   }
 

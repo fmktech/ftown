@@ -18,7 +18,7 @@ interface UseTerminalResult {
   stalled: boolean;
   /** The last typed input may be lost, or was certainly not sent; null once later input is confirmed. */
   inputNotice: TerminalInputNotice | null;
-  noteUnsentInput: () => void;
+  noteUnsentInput: (notice?: TerminalInputNotice) => void;
   dismissInputNotice: () => void;
 }
 
@@ -121,10 +121,10 @@ export function useTerminal(
     [transport, sessionId]
   );
 
-  const noteUnsentInput = useCallback(() => {
+  const noteUnsentInput = useCallback((notice: TerminalInputNotice = "unsent") => {
     if (!sessionId) return;
-    setInputState(sessionId, { notice: "unsent" });
-    notices?.noteUnsentInput?.(sessionId);
+    setInputState(sessionId, { notice });
+    notices?.noteUnsentInput?.(sessionId, notice);
   }, [notices, sessionId, setInputState]);
   const dismissInputNotice = useCallback(() => {
     if (!sessionId) return;

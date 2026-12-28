@@ -33,6 +33,20 @@ it("shows loading and availability honestly, including initial and failed checks
   expect(screen.getByText("Update information unavailable.")).toBeTruthy();
 });
 
+it.each([false, true])("keeps the words about a silent computer while it is asked again (read open: %s)", loading => {
+  render(<BridgeUpdatesDialog {...props} view={{ ...view, loading, silent: true, status: null, operation: { id: "op", target: "1.1.0" }, message: "No answer from the selected computer for 3 minutes." }} />);
+  expect(screen.getByText("Couldn’t check for updates")).toBeTruthy(); expect(screen.getByTestId("update-warning")).toBeTruthy();
+  expect(screen.getByText("No answer from Workstation for 3 minutes.")).toBeTruthy();
+  expect(screen.queryByText("Checking for updates")).toBeNull(); expect(screen.queryByText("Update in progress")).toBeNull();
+});
+
+it("shows the setup by hand when the words name it, and lets it be closed", () => {
+  const silent = { ...view, silent: true, status: null, operation: { id: "op", target: "1.1.0" }, message: "x" }, details = () => screen.getByText("Setup & runtime details").closest("details")!;
+  const { rerender } = render(<BridgeUpdatesDialog {...props} view={silent} />); expect(details().open).toBe(false);
+  rerender(<BridgeUpdatesDialog {...props} view={{ ...silent, byHand: true }} />); expect(details().open).toBe(true); expect(within(details()).getByText("npx ftown@latest setup")).toBeTruthy();
+  details().open = false; rerender(<BridgeUpdatesDialog {...props} view={{ ...silent, byHand: true, loading: true }} />); expect(details().open).toBe(false);
+});
+
 it.each([
   ["busy", /Waiting for sessions/], ["permission_denied", /does not have control permission/],
   ["not_enabled", /Updates are disabled/], ["unsupported_launch", /Automatic updates aren’t available/],

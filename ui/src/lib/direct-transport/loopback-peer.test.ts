@@ -284,6 +284,22 @@ describe('dashboard commands on the encrypted loopback peer', () => {
     f.peer.close(); f.runtime.dispose();
   });
 
+  it('a command goes behind letters that waited for more', async () => {
+    const f = await fixture(); f.socket.open(); await f.connecting;
+    const writer = new InputWriter({ screen: () => null, place: () => 0, notWritten() {}, lost() {}, changed() {} }), text = 'abcdefghijklmnopqrstuv';
+    f.peer.attach('session-one', { onOutput: vi.fn(), onScreen: vi.fn(), writer });
+    await f.respond({ type: 'application', route: { kind: 'terminal', frameType: 'capabilities', sessionId: '', pairId: f.pairId }, data: { kind: 'capabilities', commands: true, numberedInput: true }, mcp: null }, 'application');
+    await vi.waitFor(() => expect(f.received).toHaveLength(1)); const { writer: id, a } = f.received[0].data as { writer: string; a: number };
+    await f.respond({ type: 'application', route: { kind: 'terminal', frameType: 'written', sessionId: 'session-one', pairId: f.pairId }, data: { kind: 'written', sessionId: 'session-one', writer: id, a, n: 0 }, mcp: null }, 'application');
+    await vi.waitFor(() => { expect(writer.numbers).toBe(true); });
+    for (const letter of text) f.peer.sendInput('session-one', letter);
+    const { sent, answer } = f.peer.command(route('behind'), { type: 'list_sessions', requestId: 'behind', payload: {} }); answer.catch(() => {}); await sent;
+    const order = () => f.received.map(app => app.route.kind === 'command' ? 'command' : (app.data as { kind: string; data?: string }).kind === 'input' ? (app.data as { data: string }).data : '').filter(Boolean);
+    await vi.waitFor(() => { expect(order()).toContain('command'); });
+    expect(order()).toEqual([...text.slice(0, 16), text.slice(16), 'command']);
+    f.peer.close(); f.runtime.dispose();
+  });
+
   it('reassembles an answer that arrives in frames', async () => {
     const f = await fixture(); f.socket.open(); await f.connecting; await capabilities(f);
     const handle = f.peer.command(route('read-two'), { type: 'list_sessions', requestId: 'read-two', payload: { bridgeId: 'bridge-one' } });
