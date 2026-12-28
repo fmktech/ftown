@@ -47,7 +47,7 @@ export function AttentionAnswerForm({ prompt, sessionName, disabledReason, onSub
   });
   const checked = validateAttentionAnswer(prompt, current);
   const started = current.some(entry => entry.selected.length > 0 || !!entry.text) || textOpen.size > 0;
-  const locked = pending || !!disabledReason || !!done || closed;
+  const off = !!disabledReason || !!done || closed, locked = pending || off;
   const text = done ? "" : current.flatMap(entry => entry.text ? [entry.text] : []).join("\n\n");
   useEffect(() => { onText?.(text); }, [text, onText]);
 
@@ -100,7 +100,7 @@ export function AttentionAnswerForm({ prompt, sessionName, disabledReason, onSub
         const hasOptions = question.options.length > 0;
         const groupId = `${baseId}-q${index}`;
         const chips = compact && !question.options.some(option => option.description);
-        const showText = question.allowText && (!compact || textOpen.has(index) || !!entryAt(index).text);
+        const showText = question.allowText && (!compact || (!hasOptions && prompt.questions.length > 1) || textOpen.has(index) || !!entryAt(index).text);
         const openText = question.allowText && !showText && <button type="button" className={`${hasOptions ? "btn-ghost" : "btn-accent"} min-h-11`} onClick={() => setTextOpen(previous => new Set(previous).add(index))}>{hasOptions ? "Other…" : "Reply"}</button>;
         return (
           <fieldset key={index} disabled={locked} className="min-w-0 space-y-2 border-0 p-0">
@@ -154,7 +154,7 @@ export function AttentionAnswerForm({ prompt, sessionName, disabledReason, onSub
       })}
       {disabledReason && !closed && <p className="text-xs text-[var(--text-muted)]">{disabledReason}</p>}
       {!closed && (!compact || started || prompt.channel === "hook") && <div className="flex flex-wrap gap-2">
-        {(!compact || started) && <button type="submit" className="btn-accent min-h-11" disabled={locked || !checked.ok}>
+        {(!compact || started) && <button type="submit" className="btn-accent min-h-11 aria-disabled:opacity-50" /* Switched off it would lose the focus, and a failure would leave the person nowhere. */ disabled={off || !checked.ok} aria-disabled={pending || undefined}>
           {pending ? "Sending..." : "Send answer"}
         </button>}
         {prompt.channel === "hook" && onAnswerInTerminal && (

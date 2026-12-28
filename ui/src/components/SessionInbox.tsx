@@ -124,8 +124,8 @@ function ItemTime({ at, finished }: { at: number; finished?: boolean }) {
   return <time dateTime={date.toISOString()} title={date.toLocaleString()}>{text}</time>;
 }
 
-/** `layout`: the side pane shows everything at once; on the Inbox page the reply box opens on tap, and a finished item is one row that opens. */
-export function InboxItemBody({ entry, onOpenSession, onDismiss, onReply, onAnswer, hideOpenSession, initiallyExpanded = false, layout = "pane", onDraft }: { /** Says whether the item holds typed text, for `useKeptDrafts`. */ onDraft?: (entry: InboxEntry, typed: boolean) => void; layout?: "pane" | "card" | "row";  entry: InboxEntry; onOpenSession: (id: string) => void; onDismiss: (entry: InboxEntry) => Promise<void>; onReply: (entry: InboxEntry, message: string) => Promise<void>; onAnswer: (entry: InboxEntry, answers: AttentionAnswerEntry[]) => Promise<AttentionAnswerSubmitResult>; hideOpenSession?: boolean; initiallyExpanded?: boolean }) {
+/** `layout`: the side pane shows everything at once; on the Inbox page the reply box opens on tap, and a finished item is one row that opens; a note on the map is a card in the words of the map. */
+export function InboxItemBody({ entry, onOpenSession, onDismiss, onReply, onAnswer, hideOpenSession, initiallyExpanded = false, layout = "pane", onDraft }: { /** Says whether the item holds typed text, for `useKeptDrafts`. */ onDraft?: (entry: InboxEntry, typed: boolean) => void; layout?: "pane" | "card" | "row" | "note";  entry: InboxEntry; onOpenSession: (id: string) => void; onDismiss: (entry: InboxEntry) => Promise<void>; onReply: (entry: InboxEntry, message: string) => Promise<void>; onAnswer: (entry: InboxEntry, answers: AttentionAnswerEntry[]) => Promise<AttentionAnswerSubmitResult>; hideOpenSession?: boolean; initiallyExpanded?: boolean }) {
   const [typedDraft, changeDraft] = useAttentionDraft(inboxItemKey(entry)); const draft = typedDraft.reply;
   const setDraft = (reply: string) => changeDraft(previous => ({ ...previous, reply }));
   const changeAnswer = useCallback((change: (answer: AnswerDraft | null) => AnswerDraft | null) => changeDraft(previous => ({ ...previous, answer: change(previous.answer) })), [changeDraft]);
@@ -176,7 +176,7 @@ export function InboxItemBody({ entry, onOpenSession, onDismiss, onReply, onAnsw
   const answerForm = prompt && <AttentionAnswerForm key={JSON.stringify([inboxItemKey(entry), prompt])} compact={layout !== "pane"} prompt={prompt} sessionName={name} disabledReason={entry.replyDisabledReason} closed={!!entry.closed} onText={setAnswerText} draft={typedDraft.answer} onDraft={changeAnswer} onSubmit={submitAnswer} onAnswerInTerminal={hookPrompt ? () => void answerInTerminal() : undefined} />;
   // On a card the title is worth a line only when it says something the text below does not.
   const showTitle = layout === "pane" || !(GENERIC_TITLES.has(entry.notice.title) || [entry.notice.message, prompt?.questions[0]?.question].some(text => normalizeText(text) === normalizeText(entry.notice.title)));
-  const row = layout === "row";
+  const row = layout === "row", onMap = layout === "note";
   const rowSaysAll = row && rowText(entry.notice.message) === entry.notice.message.trim() && !entry.notice.message.trim().includes("\n");
   const showReplyBox = layout === "pane" || replying || !!draft; // Text typed for it in another place is shown here too.
   const canReply = !prompt && !trackedWithoutQuestion;
@@ -191,7 +191,7 @@ export function InboxItemBody({ entry, onOpenSession, onDismiss, onReply, onAnsw
       {showClosed && <button type="button" className="btn-ghost min-h-11" onClick={() => { forget(); onDraft?.(entry, false); }}>Close</button>}
     </div>
   </div>;
-  const dismissButton = entry.closed ? null : <button type="button" className="btn-ghost min-h-11 shrink-0" disabled={dismissing} onClick={() => void dismiss()}>{dismissing ? "Dismissing…" : "Dismiss"}</button>;
+  const dismissButton = entry.closed ? null : <button type="button" className="btn-ghost min-h-11 shrink-0 aria-disabled:opacity-50" aria-disabled={dismissing || undefined} onClick={() => void dismiss()}>{dismissing ? "Dismissing…" : "Dismiss"}</button>;
   const nameClass = "break-words text-sm font-semibold [overflow-wrap:anywhere]";
   return <>
     {row ? <div className="flex items-center gap-3">
@@ -200,12 +200,12 @@ export function InboxItemBody({ entry, onOpenSession, onDismiss, onReply, onAnsw
         <span className="block break-words text-xs text-[var(--text-muted)] [overflow-wrap:anywhere]"><ItemTime at={entry.notice.receivedAt} finished /> · {rowText(entry.notice.message)}</span>
       </button></h3>
       {dismissButton}
-    </div> : <div className="min-w-0"><h3 className={nameClass}>{name}</h3><p className="break-words text-xs text-[var(--text-muted)] [overflow-wrap:anywhere]">{entry.bridgeName} · <ItemTime at={entry.notice.receivedAt} finished={!!entry.closed} /></p></div>}
+    </div> : <div className="min-w-0"><h3 className={nameClass}>{name}</h3><p className="break-words text-xs text-[var(--text-muted)] [overflow-wrap:anywhere]">{entry.bridgeName} · <ItemTime at={entry.notice.receivedAt} finished={!!entry.closed || (onMap && isFinishedNotice(entry.notice))} /></p></div>}
     {draftNote}
     <div id={detailsId} hidden={row && !rowOpen} className={`space-y-2 ${row ? "pt-2" : ""}`}>
     {row ? <p className="break-words text-xs text-[var(--text-muted)] [overflow-wrap:anywhere]">{entry.bridgeName}</p> : showTitle && <p className={`break-words font-semibold [overflow-wrap:anywhere] ${layout === "pane" ? "text-sm" : "text-xs text-[var(--text-secondary)]"}`}>{entry.notice.title}</p>}
     {!messageDuplicatesQuestion && !rowSaysAll && <p className="whitespace-pre-wrap text-sm [overflow-wrap:anywhere]">{entry.notice.message}</p>}
-    {withParent && <p className="break-words text-xs text-[var(--text-muted)] [overflow-wrap:anywhere]">With parent {entry.parentName ?? "the parent session"}</p>}
+    {withParent && <p className="break-words text-xs text-[var(--text-muted)] [overflow-wrap:anywhere]">{onMap ? `${entry.parentName ?? "Its manager"} answers first. You can answer too.` : `With parent ${entry.parentName ?? "the parent session"}`}</p>}
     {entry.notice.escalatedAt && <p className="break-words text-xs text-[var(--text-muted)] [overflow-wrap:anywhere]">Escalated by parent{entry.notice.escalationNote ? `: ${entry.notice.escalationNote}` : ""}</p>}
     {answeredByLabel && <p className="break-words text-xs text-[var(--text-muted)] [overflow-wrap:anywhere]">Answered by {answeredByLabel}</p>}
     {withParent && !expanded ? (
@@ -216,15 +216,15 @@ export function InboxItemBody({ entry, onOpenSession, onDismiss, onReply, onAnsw
     {prompt && layout !== "pane" && answerForm}
     <div className="flex flex-wrap gap-2">
       {canReply && !showReplyBox && <button type="button" className={`${row ? "btn-ghost" : "btn-accent"} min-h-11`} disabled={!!entry.replyDisabledReason} onClick={() => setReplying(true)}>Reply</button>}
-      {hideOpenSession ? null : <button type="button" className="btn-ghost min-h-11" onClick={() => onOpenSession(entry.session.id)}>Open session</button>}
+      {hideOpenSession ? null : <button type="button" className="btn-ghost min-h-11" onClick={() => onOpenSession(entry.session.id)}>{onMap ? "Open the terminal" : "Open session"}</button>}
       {!hookPrompt && !row && dismissButton}
     </div>
-    {prompt ? layout === "pane" && answerForm : trackedWithoutQuestion ? <>
+    {prompt ? layout === "pane" && answerForm : trackedWithoutQuestion ? !onMap && <>
     <p className="text-xs text-[var(--text-muted)]">This message has no question to answer. Open the session or dismiss it.</p>
     </> : <>
     {showReplyBox && <label className="flex min-w-0 flex-col gap-1 text-xs text-[var(--text-muted)]">Reply to {name}<textarea autoFocus={replying} onFocus={() => setReplying(true)} className="min-h-20 w-full min-w-0 rounded-md border border-[var(--border-muted)] bg-[var(--bg-surface)] p-2 text-sm text-[var(--text-primary)]" maxLength={65536} value={draft} onChange={event => { setDraft(event.target.value); setMessage(""); setError(""); }} disabled={sending || (!!entry.replyDisabledReason && !entry.closed)} readOnly={!!entry.closed && !!entry.replyDisabledReason} /></label>}
     {entry.replyDisabledReason && !entry.closed && <p className="text-xs text-[var(--text-muted)]">{entry.replyDisabledReason}</p>}
-    {showReplyBox && <button type="button" className="btn-accent min-h-11" disabled={sending || !!entry.replyDisabledReason || !draft.trim()} onClick={() => void send()}>{sending ? "Sending…" : "Send reply"}</button>}
+    {showReplyBox && <button type="button" className="btn-accent min-h-11 aria-disabled:opacity-50" disabled={!!entry.replyDisabledReason || !draft.trim()} aria-disabled={sending || undefined} onClick={() => void send()}>{sending ? "Sending…" : "Send reply"}</button>}
     </>}
     </>}
     </div>

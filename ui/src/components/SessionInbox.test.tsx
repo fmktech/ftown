@@ -149,7 +149,7 @@ it("keeps one pending reply and its draft across close and reopen", async () => 
   fireEvent.click(screen.getByRole("button", { name: "Back to workspace" })); expect(screen.queryByRole("region", { name: "Inbox" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: /Inbox/ }));
   expect((screen.getByLabelText("Reply to first") as HTMLTextAreaElement).value).toBe("Pending draft");
-  expect((screen.getByRole("button", { name: "Sending…" }) as HTMLButtonElement).disabled).toBe(true); fireEvent.click(screen.getByRole("button", { name: "Sending…" })); expect(onReply).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole("button", { name: "Sending…" }).getAttribute("aria-disabled")).toBe("true"); fireEvent.click(screen.getByRole("button", { name: "Sending…" })); expect(onReply).toHaveBeenCalledTimes(1);
   await act(async () => finish()); expect(screen.getByRole("status").textContent).toBe("Reply queued.");
 });
 it("keeps a failed reply and draft after it settles while the inbox is closed", async () => {

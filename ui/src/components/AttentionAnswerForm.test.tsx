@@ -86,7 +86,7 @@ it("shows Sending... while pending, ignores a second click, then reports success
   fireEvent.click(screen.getByLabelText("Lint"));
   fireEvent.click(sendButton());
   expect(sendButton().textContent).toBe("Sending...");
-  expect(sendButton().disabled).toBe(true);
+  expect(sendButton().getAttribute("aria-disabled")).toBe("true");
   fireEvent.click(sendButton());
   expect(onSubmit).toHaveBeenCalledTimes(1);
   await act(async () => finish({ ok: true, message: "Answer delivered to worker." }));
