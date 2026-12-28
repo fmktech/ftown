@@ -116,3 +116,15 @@ it('ends every way when the caller gives up', async () => {
   await expect(result).rejects.toThrow('left');
   expect(ways[0].line.close).toHaveBeenCalled(); expect(ways.map(w => w.proofs)).toEqual([0, 0]);
 });
+
+it('TLS begun with the opening is handed on, and ended if the way was given up meanwhile', async () => {
+  const signal = new AbortController(), session = { close: vi.fn() }, end = vi.fn(), carrier = {} as ByteCarrier;
+  const line = { carrier, close: vi.fn(), begun: { first: new Uint8Array(1), pins: { spki: new Uint8Array(1) }, engine: {} as never, end } };
+  const connect = vi.fn(async (_: ByteCarrier, claim: () => Promise<void>, __?: unknown) => { await claim(); return session; });
+  await firstSession([{ open: async () => line }], connect, signal.signal);
+  expect(connect.mock.calls[0][2]).toBe(line.begun);
+  expect(end).not.toHaveBeenCalled();
+  await expect(firstSession([{ open: async () => { signal.abort(new Error('left')); return line; } }], connect, signal.signal)).rejects.toThrow('left');
+  expect(connect).toHaveBeenCalledTimes(1);
+  expect(end).toHaveBeenCalledTimes(1);
+});

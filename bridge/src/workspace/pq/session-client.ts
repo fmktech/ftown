@@ -2,7 +2,7 @@
  * Browser side of the authenticated bridge session: TLS 1.3 (WASM OpenSSL) over an untrusted carrier, then the
  * device proof, account unlock and application messages of session-protocol.ts. No platform imports, no DOM.
  */
-import { toBase64Url } from './bytes.js';
+import { equalBytes, toBase64Url } from './bytes.js';
 import type { ByteCarrier } from './carrier.js';
 import type { LedgerHooks } from './ledger-core.js';
 import {
@@ -29,6 +29,19 @@ export type TlsPins =
   | { spki: Uint8Array; spkiSha256?: undefined; certSha256?: Uint8Array }
   | { spki?: undefined; spkiSha256: Uint8Array; certSha256?: Uint8Array };
 export interface TlsEngine { tlsClient(pins: TlsPins): TlsClientEngine }
+const samePin = (one?: Uint8Array, other?: Uint8Array) => one === other || (!!one && !!other && equalBytes(one, other));
+/** TLS whose first message is made before there is a carrier, so that it can go out together with the question for one. For one use. */
+export interface BegunTls { readonly first: Uint8Array; readonly pins: TlsPins; engine: TlsClientEngine; end(): void }
+export function beginTls(tls: TlsEngine, pins: TlsPins): BegunTls {
+  const engine = tls.tlsClient(pins);
+  try {
+    engine.start();
+    const parts = engine.takeOutgoing(), first = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
+    let at = 0;
+    for (const part of parts) { first.set(part, at); at += part.length; }
+    return { first, pins, engine, end: () => engine.close() };
+  } catch (error) { engine.close(); throw error; }
+}
 
 export type UnlockState = { unlocked: true; until: number; receipt?: WorkspaceUnlockReceipt; legacyReceipt?: WorkspaceUnlockReceipt } | { unlocked: false };
 export interface SessionSocket {
@@ -93,8 +106,8 @@ class TlsChannel {
   onHeard: () => void = () => {};
   onMessage: (message: Record<string, unknown>) => void = () => {};
 
-  constructor(tls: TlsEngine, pins: TlsPins, carrier: ByteCarrier) {
-    this.#engine = tls.tlsClient(pins);
+  constructor(tls: TlsEngine, pins: TlsPins, carrier: ByteCarrier, private readonly begun?: BegunTls) {
+    this.#engine = begun?.engine ?? tls.tlsClient(pins);
     this.#carrier = carrier;
   }
 
@@ -103,6 +116,7 @@ class TlsChannel {
   start() {
     this.#carrier.onData(bytes => this.#receive(bytes));
     this.#carrier.onClose(error => this.close(error ?? new SessionClosed('Carrier closed')));
+    if (this.begun) return;
     try {
       if (this.#engine.state !== 'new') throw new Error('TLS engine already used');
       this.#engine.start();
@@ -215,14 +229,19 @@ export function connectBrowserSession(options: {
   bridge: { memberId: string; spki: Uint8Array; certSha256?: Uint8Array };
   device: { memberId: string; accountId: string; sign(message: Uint8Array): Promise<Uint8Array> };
   view: View; timeoutMs?: number; keepaliveMs?: number;
+  /** Begun with the same pins as `bridge`, else it is refused; its first message is on the carrier already. */
+  begun?: BegunTls;
 }): Promise<BrowserSession> {
   const { tls, carrier, hooks, workspaceId, bridge, device, view } = options;
   const opened = deferred<BrowserSession>();
-  if (!validBytes(bridge.spki) || bridge.spki.length === 0 || (bridge.certSha256 !== undefined && !validBytes(bridge.certSha256, 32))) {
+  const begunFor = options.begun?.pins;
+  if (!validBytes(bridge.spki) || bridge.spki.length === 0 || (bridge.certSha256 !== undefined && !validBytes(bridge.certSha256, 32))
+    || (begunFor && !(samePin(begunFor.spki, bridge.spki) && samePin(begunFor.certSha256, bridge.certSha256)))) {
+    options.begun?.end();
     carrier.close();
     return Promise.reject(new Error('Invalid bridge pins'));
   }
-  const channel = new TlsChannel(tls, bridge.certSha256 ? { spki: bridge.spki, certSha256: bridge.certSha256 } : { spki: bridge.spki }, carrier);
+  const channel = new TlsChannel(tls, bridge.certSha256 ? { spki: bridge.spki, certSha256: bridge.certSha256 } : { spki: bridge.spki }, carrier, options.begun);
   const context = exporterContext(workspaceId, bridge.memberId);
 
   type Phase = 'tls' | 'hello' | 'open';
