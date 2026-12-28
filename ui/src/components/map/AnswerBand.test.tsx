@@ -96,8 +96,8 @@ it("closes with Escape right after opening, from its own button", () => {
 
 it("goes by itself to no button and not to the terminal when the item closes before the first letter", async () => {
   const s = show([paper]); s.press("Answer"); s.press(/^Other/); act(() => panel().querySelector("textarea")!.focus());
-  s.again({ entries: [other] }); await act(async () => { await new Promise(done => setTimeout(done)); }); expect(document.activeElement).toBe(s.container.querySelector("section"));
-  s.press(/^Other/); act(() => panel().querySelector("textarea")!.focus()); s.again({ entries: [] }); await new Promise(done => setTimeout(done)); expect(document.activeElement).toBe(document.body); expect(s.onTerminal).not.toHaveBeenCalled();
+  s.again({ entries: [other] }); await act(async () => { await new Promise(done => setTimeout(done)); }); expect(document.activeElement).toBe(s.container.querySelector("section")); expect(panel().hidden).toBe(true);
+  s.press("Answer"); s.press(/^Other/); act(() => panel().querySelector("textarea")!.focus()); s.again({ entries: [] }); await new Promise(done => setTimeout(done)); expect(document.activeElement).toBe(document.body); expect(s.onTerminal).not.toHaveBeenCalled();
 });
 
 it("keeps the keys when its field is switched off, and Escape still closes it", () => {
@@ -122,4 +122,21 @@ it("leaves Escape to an input method that is composing", () => {
 it("shows nothing of what was typed for another agent and closed since", () => {
   const s = show(); s.press("Answer"); s.press(/^Other/); fireEvent.change(panel().querySelector("textarea")!, { target: { value: "110 mm" } }); s.again({ entries: [] }); expect(s.container.innerHTML).toContain("110 mm");
   s.again({ sessionId: "s2", entries: [entry("s2", "b1", "Ship it?")] }); expect(screen.queryByRole("button", { name: /1 of 2/ })).toBeNull();
+});
+
+it("after the person's own answer the keyboard goes to the terminal, also when another question is left", async () => {
+  const s = show([paper, other]); s.press("Answer"); const choice = screen.getByRole("radio", { name: "80 mm" }); act(() => choice.focus()); fireEvent.click(choice);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Send answer" })); }); s.again({ entries: [other] }); expect(panel().hidden).toBe(true); await waitFor(() => expect(s.onTerminal).toHaveBeenCalledTimes(1));
+});
+
+it("takes the next one along when the panel is open", () => {
+  const s = show([paper, other]); s.press("Answer"); s.press(/1 of 2/); expect(panel().hidden).toBe(false); expect(panel().textContent).toContain("Which printer?");
+});
+
+it("does not count something sent long ago as the reason why the item closes", async () => {
+  const s = show(), now = vi.spyOn(Date, "now"); try {
+    s.press("Answer"); const choice = screen.getByRole("radio", { name: "80 mm" }); act(() => choice.focus()); fireEvent.click(choice);
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Send answer" })); }); now.mockReturnValue(Date.now() + 60_000);
+    s.again({ entries: [] }); await new Promise(done => setTimeout(done)); expect(s.onTerminal).not.toHaveBeenCalled();
+  } finally { now.mockRestore(); }
 });
