@@ -429,6 +429,14 @@ body {
   .touch-area::after { content: ""; position: absolute; top: 50%; left: 50%; width: max(100%, 44px); height: max(100%, 44px); transform: translate(-50%, -50%); }
   /* The same, where there is room for a button of that size. */
   .touch-size { min-width: 44px; min-height: 44px; }
+  .touch-height { min-height: 44px; }
+  .project-head { padding-block: 0; }
+  /* Several boards: the name of the project gets a line of its own. */
+  .project-head:not([data-boards="0"], [data-boards="1"]) { flex-wrap: wrap; justify-content: flex-end; }
+  .project-head:not([data-boards="0"], [data-boards="1"]) > :first-child { flex: 1 0 100%; }
+  /* The small arrow before a session with children: up to the middle of the icon beside it, the rest of the row opens the session. */
+  .session-children-toggle { position: relative; }
+  .session-children-toggle::after { content: ""; position: absolute; inset: -9px -12px -26px; }
 }
 /* Environment variables. Where there is no pointer to put on a row, its Remove is always there. */
 .env-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 8px; }
@@ -889,6 +897,7 @@ body {
 @media (max-width: 767px), (pointer: coarse) {
   .new-session-dialog :is(textarea, select, input:not([type="checkbox"], [type="radio"])) { font-size: 16px; }
   .new-session-shortcut { display: none; }
+  .new-session-dialog :is(.btn-ghost, .btn-accent, .btn-warn) { min-width: 44px; min-height: 44px; }
 }
 
 /* Skills of every computer (SkillsPage) */
