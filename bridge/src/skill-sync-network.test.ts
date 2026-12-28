@@ -26,8 +26,9 @@ export async function networkWith(t: TestContext, accounts: Record<string, strin
   const syncs = new Map<string, SkillSync>();
   const away = new Set<string>();
   /** Lets a test change something between two pages of a list. */
-  const hooks: { /** A clean-up has the lock and is about to read, or has read, the open questions. */ questions?: (id: string, when: 'before' | 'after') => Promise<void>; /** A look that may write a new edit has begun. */ looking?: (id: string) => void; asked?: (from: string, body: SyncRequest, to: string) => Promise<void>; answered?: (from: string, body: SyncRequest, /** Can be changed. */ answer: any, to: string) => void; packed?: (from: string, to: string) => void; /** While a change is made. */ step?: (id: string, step: string) => void | Promise<void> } = {};
+  const hooks: { /** A list is about to be read. */ listing?: (id: string) => Promise<void>; /** A clean-up has the lock and is about to read, or has read, the open questions. */ questions?: (id: string, when: 'before' | 'after') => Promise<void>; /** A look that may write a new edit has begun. */ looking?: (id: string) => void; asked?: (from: string, body: SyncRequest, to: string) => Promise<void>; answered?: (from: string, body: SyncRequest, /** Can be changed. */ answer: any, to: string) => void; packed?: (from: string, to: string) => void; /** While a change is made. */ step?: (id: string, step: string) => void | Promise<void> } = {};
   /** Computers that are paired no more; `A C`: only A does not know C. */ const gone = new Set<string>();
+  const looks = new Set<Promise<unknown>>(); let over = false;
   const make = async (id: string) => {
     const shared = homes.get(homeOf.get(id) ?? '');
     const home = shared ?? await realpath(await mkdtemp(join(tmpdir(), 'ftown-skill-net-')));
@@ -37,6 +38,13 @@ export async function networkWith(t: TestContext, accounts: Record<string, strin
     await write('bin/codex', '#!/bin/sh\n', 0o755);
     const scan = { bridgeId: id, home, env: { PATH: join(home, 'bin') }, accounts: (accounts[homeOf.get(id) ?? id] ?? []).map(name => ({ id: name.split(':')[1], harness: name.split(':')[0] as 'claude', configDir: join(home, `.${name.replace(':', '-')}`) })), systemFolders: false };
     for (const { configDir } of scan.accounts) await mkdir(configDir, { recursive: true });
+    /** Every look at the list of this computer. */
+    const looked = async () => {
+      if (over) throw new Error('This network has ended');
+      const one = (async () => { await hooks.listing?.(id); return syncs.get(id)!.annotate(await scanSkills(scan)); })();
+      looks.add(one);
+      try { return await one; } finally { looks.delete(one); }
+    };
     const boot = () => {
       const sharing = createSkillSharing({ ...scan, settleMs: 0, /* Its rule for links is the one of 0.30.140, and its record knows nothing of a choice for each computer. */ older: () => old.has(id) || plainChoice.has(id), checkpoint: step => hooks.step?.(id, step) }), { pack } = sharing.sync;
       sharing.sync.pack = (name, hash, to) => { hooks.packed?.(id, to); return pack(name, hash, to); };
@@ -51,9 +59,10 @@ export async function networkWith(t: TestContext, accounts: Record<string, strin
     };
     boot();
     // Another bridge can still write in the same home.
-    t.after(async () => { await Promise.all([...syncs.values()].map(one => one.close())); await rm(home, { recursive: true, force: true }); });
+    // A page can still read a list when its test is over. One who reads while the folder goes away makes a new file in it.
+    t.after(async () => { over = true; await Promise.allSettled(looks); await Promise.all([...syncs.values()].map(one => one.close())); await rm(home, { recursive: true, force: true }); });
     /** `shows`: the change comes from a page that shows these computers and has just read the list of this one. */
-    const seen = async <T extends Shows>({ shows, ...value }: T): Promise<Omit<T, 'shows'>> => shows ? { ...value, saw: { mark: (await syncs.get(id)!.annotate(await scanSkills(scan))).skills.find(item => item.name === 'pdf' && item.shared)?.sync?.mark ?? null, shows: shows.map(one => Array.isArray(one) ? one : [one]) } } : value;
+    const seen = async <T extends Shows>({ shows, ...value }: T): Promise<Omit<T, 'shows'>> => shows ? { ...value, saw: { mark: (await looked()).skills.find(item => item.name === 'pdf' && item.shared)?.sync?.mark ?? null, shows: shows.map(one => Array.isArray(one) ? one : [one]) } } : value;
     const request = async (from: SkillChangeRequest & Shows) => { const value = await seen(from) as SkillChangeRequest; const plan = await syncs.get(id)!.request(value) as SkillChangeAnswer; assert.deepEqual(plan.conflict, []); const done = await syncs.get(id)!.request({ ...value, expect: plan.digest }) as SkillChangeAnswer; assert.equal(done.done, true); return done; };
     const read = (path: string) => readFile(join(home, path), 'utf8').then(text => text.replace(/^---[^]*---\n/, '').trim(), () => null);
     return { id, home, write, serve: (from: string, body: SyncRequest) => syncs.get(id)!.serve(from, body), plan: async (value: Omit<SkillChangeRequest, 'name'> & Shows) => await syncs.get(id)!.request({ name: 'pdf', ...await seen(value) } as SkillChangeRequest) as SkillChangeAnswer, now: () => syncs.get(id)!.now(), tick: () => syncs.get(id)!.tick(),
@@ -65,12 +74,12 @@ export async function networkWith(t: TestContext, accounts: Record<string, strin
       /** Computers this one syncs it with. */ list: async (): Promise<'all' | string[]> => { const entry = JSON.parse(await readFile(join(home, '.ftown/shared-skills.json'), 'utf8').catch(() => '{}')).sync?.pdf; return entry?.state === 'shared' ? entry.computers : []; },
       /** The folders of harnesses and accounts that have it: `claude`, `claude:work`, `agents`; with `=` when it is a copy of its own. */
       where: async () => { const found: string[] = []; for (const name of ['agents', 'claude', 'codex', ...scan.accounts.map(account => `${account.harness}-${account.id}`)]) { const info = await lstat(join(home, `.${name}`, 'skills/pdf')).catch(() => null); if (info) found.push(name.replace('-', ':') + (info.isSymbolicLink() ? '' : '=')); } return found.join(' '); },
-      sync: async () => (await syncs.get(id)!.annotate(await scanSkills(scan))).skills.find(item => item.name === 'pdf' && item.sync)?.sync,
+      sync: async () => (await looked()).skills.find(item => item.name === 'pdf' && item.sync)?.sync,
       has: () => read('.claude/skills/pdf/SKILL.md'), shared: () => read(own),
-      states: async () => { const list = await syncs.get(id)!.annotate(await scanSkills(scan)); /* A folder that is not part of the sharing may hold a copy of its own. */ const found = list.skills.find(item => item.name === 'pdf' && item.sync)?.sync?.states ?? list.syncQuestions?.find(item => item.name === 'pdf')?.states ?? []; return Object.fromEntries(found.map(({ id: other, state }) => [other, state])); },
+      states: async () => { const list = await looked(); /* A folder that is not part of the sharing may hold a copy of its own. */ const found = list.skills.find(item => item.name === 'pdf' && item.sync)?.sync?.states ?? list.syncQuestions?.find(item => item.name === 'pdf')?.states ?? []; return Object.fromEntries(found.map(({ id: other, state }) => [other, state])); },
       ask: (value: SkillChangeRequest) => syncs.get(id)!.request(value),
-      /** What the page and the command line get. */ listed: async () => syncs.get(id)!.annotate(await scanSkills(scan)),
-      off: async () => (await syncs.get(id)!.annotate(await scanSkills(scan))).skills.find(item => item.name === 'pdf' && item.sync?.off)?.sync?.off,
+      /** What the page and the command line get. */ listed: async () => looked(),
+      off: async () => (await looked()).skills.find(item => item.name === 'pdf' && item.sync?.off)?.sync?.off,
       /** What a backup of ~/.ftown holds of the skill; `only`: a part of it. Gives back a function that restores it. */
       backup: async (only: 'all' | 'record' = 'all') => { const files = await Promise.all(['.ftown/shared-skills.json', ...only === 'all' ? [own] : []].map(async path => [join(home, path), await readFile(join(home, path), 'utf8')] as const));
         return async () => { const here = ids.filter(other => homes.get(other) === home); await Promise.all(here.map(other => syncs.get(other)!.close())); for (const [path, content] of files) await writeFile(path, content); for (const other of here) await all[other].restart(async () => {}); }; },
