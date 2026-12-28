@@ -37,6 +37,12 @@ export interface EarlierWriters {
   again?: () => void;
 }
 
+/**
+ * Typed input whose text the page has given up, in characters. `unsent`: it surely did not arrive. `maybe`: nobody knows. `answered`: some of
+ * `unsent` was sent, and the computer has said since that it did not get it. `at`: when the first of it was typed.
+ */
+export interface LostInput { unsent: number; maybe: number; answered: boolean; at: number }
+
 /** Input typed before the page was loaded. `missing`: it did not arrive. `unsure`: some of it may have. `asking`: that is not known yet. */
 export interface MissedInputView { state: 'asking' | 'missing' | 'unsure'; characters: number; at: number }
 
@@ -131,6 +137,10 @@ export interface TerminalTransportApi {
   noteUnsentInput?(sessionId: string, notice?: TerminalInputNotice): void;
   /** The person closed the line about lost input. */
   dismissInputNotice?(sessionId: string): void;
+  /** What the person has not yet read about lost input, null: nothing. The line after a reload counts the same. */
+  lostInput?(sessionId: string): LostInput | null;
+  /** Calls back when that has changed. */
+  onLostInputChange?(cb: (sessionId: string) => void): () => void;
   /** The same for the line about input from before the page was loaded. */
   dismissMissedInput?(sessionId: string): void;
   getMode(sessionId: string): TerminalTransportMode;

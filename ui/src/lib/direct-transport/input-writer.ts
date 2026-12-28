@@ -24,6 +24,8 @@ interface Kept {
   at: number;
   screen: string | null;
   place: number;
+  /** The computer has said that it did not write it. */
+  denied?: boolean;
 }
 
 /** Where input belongs among what waits: the earliest place of its parts, since a text sent later can have been typed before, and the place of the last one. */
@@ -104,6 +106,12 @@ export class InputWriter {
   }
 
   get name(): string { return this.id; }
+
+  /** What was given up because of its age. */
+  get givenUp(): { unsent: number; maybe: number; answered: boolean; at: number } {
+    const { characters, at } = lostOf(this.aged), maybe = sum(this.aged.filter(input => input.n !== Infinity));
+    return { unsent: characters - maybe, maybe, answered: this.aged.some(input => input.denied), at };
+  }
 
   /** The person has read that input was lost. */
   told(): void { this.aged = []; }
@@ -206,7 +214,7 @@ export class InputWriter {
     if (unknown) { this.start(this.sentBefore === 0, again); return; }
     this.settle(input => input.n <= n);
     // The numbers after `n` are used again.
-    this.aged = this.aged.map(input => ({ ...input, n: Infinity, mark: Infinity }));
+    this.aged = this.aged.map(input => input.n === Infinity ? input : { ...input, n: Infinity, mark: Infinity, denied: true });
     if (first && !this.kept.some(input => input.a < a)) {
       if (!this.free) { this.n = n; this.state = 'open'; this.deps.changed(); }
       return;
@@ -225,8 +233,8 @@ export class InputWriter {
     if (full) { this.mode = 'plain'; this.numbered = false; this.state = 'refused'; this.giveBack(true); }
     else {
       this.id = newId(); this.a = this.n = 0; this.state = 'refused';
-      const gone = lostOf([...this.aged, ...this.kept]);
-      this.aged = [];
+      const gone = lostOf([...this.aged.filter(input => input.n !== Infinity), ...this.kept]);
+      this.aged = this.aged.filter(input => input.n === Infinity);
       this.drop();
       if (gone.characters) this.deps.lost(gone);
     }
@@ -238,8 +246,8 @@ export class InputWriter {
   old(line: object): void {
     if (line !== this.line) return;
     this.mode = 'old'; this.numbered = false; this.state = 'open';
-    const gone = lostOf([...this.aged, ...this.kept.filter(input => input.a < this.a)]);
-    this.aged = []; this.clear();
+    const gone = lostOf([...this.aged.filter(input => input.n !== Infinity), ...this.kept.filter(input => input.a < this.a)]);
+    this.aged = this.aged.filter(input => input.n === Infinity); this.clear();
     if (gone.characters) this.deps.lost(gone);
     this.deps.changed();
   }

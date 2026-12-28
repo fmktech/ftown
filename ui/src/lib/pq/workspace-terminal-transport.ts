@@ -1,5 +1,5 @@
 import type {
-  HeldInputTerminal, TerminalDataHandlers, TerminalInputEvent, TerminalInputNotice, TerminalSize, TerminalTransportApi, TerminalTransportMode,
+  HeldInputTerminal, TerminalDataHandlers, TerminalInputEvent, TerminalInputNotice, TerminalSize, TerminalTransportApi, TerminalTransportMode, LostInput,
 } from '../direct-transport/contract';
 import { isTypedInput } from '../direct-transport/input-confirmation';
 import { InputWriter, type NotWritten } from '../direct-transport/input-writer';
@@ -113,8 +113,11 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
   private inputNotices = new InputNotices(id => { this.told(id); this.selections.get(id)?.handlers.onInputEvent?.('confirmed'); });
   /** Input whose text is gone, for as long as the page tells the person: `unsent` never left it. */
   private missed = new Map<string, { unsent: number; maybe: number; at: number }>();
-  /** Input of terminals that are no longer on the page, by writer. */
-  private left = new Map<string, OpenAt>();
+  /** Input of terminals that are no longer on the page, by writer. `lost`: the connection has not confirmed what was sent. */
+  private left = new Map<string, OpenAt & { lost: boolean }>();
+  private lostListeners = new Set<(sessionId: string) => void>();
+  /** What was last told, by session. */
+  private lostTold = new Map<string, string>();
   /** What pages before this one have typed, by session. */
   private earlier = new Map<string, EarlierNotes>();
   /** Null: a test, or a browser that keeps no notes. */
@@ -164,12 +167,33 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
   private miss(id: string, change: { unsent?: number; maybe?: number; at: number }): void {
     const before = this.missed.get(id);
     this.missed.set(id, { unsent: (before?.unsent ?? 0) + (change.unsent ?? 0), maybe: (before?.maybe ?? 0) + (change.maybe ?? 0), at: Math.min(before?.at ?? Infinity, change.at) });
+    this.lostChanged(id);
+  }
+
+  lostInput(id: string): LostInput | null {
+    const left = [...this.left.values()].filter(({ sessionId }) => sessionId === id).map(({ open, lost }) => {
+      const sent = lost ? open.sent.reduce((sum, [, characters]) => sum + characters, 0) : 0;
+      return { unsent: open.unsent, maybe: open.maybe + sent, answered: false, at: open.at };
+    });
+    const missed = this.missed.get(id), givenUp = this.writers.get(id)?.givenUp;
+    const all = [...left, ...(missed ? [{ ...missed, answered: false }] : []), ...(givenUp ? [givenUp] : [])].filter(({ unsent, maybe }) => unsent || maybe);
+    if (!all.length) return null;
+    return { unsent: all.reduce((sum, { unsent }) => sum + unsent, 0), maybe: all.reduce((sum, { maybe }) => sum + maybe, 0), answered: all.some(({ answered }) => answered), at: Math.min(...all.map(({ at }) => at)) };
+  }
+
+  onLostInputChange(cb: (sessionId: string) => void): () => void { this.lostListeners.add(cb); return () => this.lostListeners.delete(cb); }
+
+  private lostChanged(id: string): void {
+    const now = JSON.stringify(this.lostInput(id));
+    if (now === (this.lostTold.get(id) ?? 'null') || this.disposed) return;
+    this.lostTold.set(id, now);
+    for (const cb of this.lostListeners) cb(id);
   }
 
   /** The terminal goes from the page, and its writer with it. */
   private leave(id: string): void {
-    const open = this.notes && this.openAt(id);
-    if (open) this.left.set(open.open.writer, open);
+    const open = this.openAt(id);
+    if (open) this.left.set(open.open.writer, { ...open, lost: false });
     this.missed.delete(id);
     this.earlier.get(id)?.end(); this.earlier.delete(id);
   }
@@ -178,6 +202,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
   private told(id: string): void {
     this.missed.delete(id); this.writers.get(id)?.told();
     for (const [writer, { sessionId }] of this.left) if (sessionId === id) this.left.delete(writer);
+    this.lostChanged(id);
     this.notes?.look();
   }
 
@@ -300,6 +325,8 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
       // The rest of a line must not be held and sent without its beginning.
       this.shown.get(sessionId)?.held.refuse();
       this.inputNotices.set(sessionId, event);
+      if (event === 'lost') for (const left of this.left.values()) if (left.sessionId === sessionId) left.lost = true;
+      this.lostChanged(sessionId);
     }
     const selection = this.selections.get(sessionId);
     if (selection) selection.handlers.onInputEvent?.(event);
@@ -402,6 +429,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
       this.writers.get(id)?.told();
       shown.held.clear(); shown.held.close();
       if (open) this.missed.set(id, { unsent: open.unsent, maybe: open.maybe + open.sent.reduce((sum, [, characters]) => sum + characters, 0), at: open.at });
+      this.lostChanged(id);
       if (typed) this.inputEvent(id, 'unsent');
     }
   }
@@ -508,6 +536,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
 
   private writerChanged(id: string): void {
     const shown = this.shown.get(id);
+    this.lostChanged(id);
     if (!shown) return;
     if (this.isFree(id)) this.releaseHeld(id);
     else shown.ready = shown.planned = undefined;

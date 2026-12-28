@@ -286,3 +286,30 @@ it('never keeps the text', async () => {
 it('goes with the workspace', async () => {
   await (await typing('make', 1)).gone(); expect(notes()).toHaveLength(1); forgetTypedNotes('w2'); expect(notes()).toHaveLength(1); forgetTypedNotes(W); expect(notes()).toEqual([]);
 });
+
+// What the notice on the open page counts: the same input as the line after a reload.
+/** Each state the page is told about. */
+function watch(tab: Tab) { const told: unknown[] = []; tab.router.onLostInputChange(id => { told.push(id === S ? tab.router.lostInput(S) : id); }); return told; }
+
+it('tells what is lost while the page is open: never sent, unsure, and sure once the computer has answered', async () => {
+  const at = Date.now(), tab = await typing('make', 1), told = watch(tab); expect(tab.router.lostInput(S)).toBeNull();
+  tab.router.remove(B); tab.type('ls'); expect([tab.router.lostInput(S), told]).toEqual([null, []]); // still offered or being found out
+  await tick(KEEP_MS + 30_000); expect(tab.router.lostInput(S)).toEqual({ unsent: 2, maybe: 4, answered: false, at });
+  computer.clock += KEEP_MS; tab.connect().both(); expect(tab.router.lostInput(S)).toEqual({ unsent: 5, maybe: 0, answered: true, at }); expect(told.at(-1)).toEqual(tab.router.lostInput(S));
+  const before = told.length; await tick(3_000); expect(told).toHaveLength(before);
+  tab.router.dismissInputNotice(S); expect([told.at(-1), tab.router.lostInput(S)]).toEqual([null, null]);
+});
+
+it('what is sure stays sure when the computer has forgotten later input, and a second loss adds', async () => {
+  const tab = await typing('make', 1); tab.router.remove(B); while (!tab.events.includes('lost')) await tick(1_000);
+  computer.clock += KEEP_MS; tab.connect().both(); expect(tab.router.lostInput(S)).toMatchObject({ unsent: 3, maybe: 0 });
+  tab.type('ls'); tab.router.remove(B); computer.writers = computer.fresh(); tab.connect().both(); expect(tab.router.lostInput(S)).toMatchObject({ unsent: 3, maybe: 2, answered: true });
+});
+
+it('tells what a lock took, and what was open when the person left the terminal, once it is lost', async () => {
+  let tab = await typing('make', 1); tab.router.remove(B); tab.type('ls'); tab.router.forgetHeld(B); expect(tab.router.lostInput(S)).toMatchObject({ unsent: 2, maybe: 4 }); await tab.gone(true);
+  localStorage.clear(); tab = await typing('make', 1); const told = watch(tab); tab.close(); await tick(); expect(tab.router.lostInput(S)).toBeNull();
+  tab.line!.close(); expect(tab.router.lostInput(S)).toMatchObject({ unsent: 0, maybe: 4 }); expect(told.at(-1)).toMatchObject({ maybe: 4 });
+  localStorage.clear(); await tab.gone(true); tab = await typing('make', 1); tab.router.remove(B); tab.close(); await tick(); expect(tab.router.lostInput(S)).toMatchObject({ maybe: 4 });
+  localStorage.clear(); await tab.gone(true); tab = await typing('make', 1); tab.close(); await tick(); tab.line!.both(); expect(tab.router.lostInput(S)).toBeNull();
+});
