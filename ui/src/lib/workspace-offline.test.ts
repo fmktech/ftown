@@ -241,6 +241,12 @@ describe('the page asks its worker to save what it loaded later', () => {
     await p.saveLoadedFiles();
     expect(p.told[0].files).toEqual(['https://x.example/_next/static/chunks/late.js', ...files, 'https://x.example/_next/static/chunks/last.js']);
   });
+  it.each(['the kind of listener', 'listeners at all'])('starts and still names the files of the list in a browser that does not know %s', async what => {
+    vi.stubGlobal('PerformanceObserver', what === 'listeners at all' ? undefined : class { observe() { throw new TypeError('entryTypes is missing'); } takeRecords() { return []; } });
+    const p = await page({ active: 'B' });
+    await p.saveLoadedFiles();
+    expect(p.told).toEqual([{ build: 'B', files }]);
+  });
   it('does not put its files to a newer version that is only prepared', async () => {
     const p = await page({ active: 'B' });
     await p.saveLoadedFiles(); p.told.length = 0;
