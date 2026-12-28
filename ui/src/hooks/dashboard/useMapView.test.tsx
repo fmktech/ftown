@@ -104,7 +104,7 @@ describe("the map as the page", () => {
     await settle();
     expect(view()).toMatchObject({ atMap: true, wanted: "gone" });
     await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
-    expect(view()).toMatchObject({ atMap: true, wanted: null });
+    expect(view()).toMatchObject({ atMap: true, wanted: null, offer: "gone" });
   });
   it("takes no damaged mark", async () => {
     window.history.replaceState({ ftownMap: { at: "<img src=x>" } }, "");

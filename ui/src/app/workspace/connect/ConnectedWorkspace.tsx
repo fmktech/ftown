@@ -175,7 +175,7 @@ export function BridgeConnectionDialog({ device, member, workspace, opened, onRo
       setBusy(false);
     }
   };
-  return <dialog ref={dialog} aria-labelledby="workspace-bridge-name" className="computers-dialog max-w-md p-5"
+  return <dialog ref={dialog} data-beside="" aria-labelledby="workspace-bridge-name" className="computers-dialog max-w-md p-5"
     onCancel={event => { event.preventDefault(); onCancel(); }}>
     <h2 id="workspace-bridge-name" className="text-lg font-semibold">Connect to {member.label}</h2>
     {error && <p role="alert" className="my-3 text-sm text-[var(--status-error)]">{error}</p>}
