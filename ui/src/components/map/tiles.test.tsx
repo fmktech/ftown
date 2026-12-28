@@ -160,13 +160,30 @@ describe("the phone's list", () => {
     cleanup(); list([], demo => { together(demo); end("k0", "k1", "k2", "k3", "t2", "t3")(demo); demo.inbox.length = 0; });
     expect(names()).not.toContain("Kiosk lead"); expect(button("3 done")).toBeTruthy();
   });
+  const row = (name: string) => [...document.querySelectorAll<HTMLElement>(".m2-row")].find(item => item.querySelector("b")!.textContent === name)!;
+  it("has a menu at each row, which does not open the agent", () => {
+    vi.mocked(actions.openAgent).mockClear(); list(["k0"]);
+    for (const name of names()) expect(within(row(name!)).getByRole("button", { name: `More about ${name}` }).getAttribute("aria-haspopup")).toBe("menu");
+    const more = button("More about Card reader"); more.getBoundingClientRect = () => ({ left: 320, right: 364, bottom: 200 }) as DOMRect; fireEvent.click(more);
+    const [session, x, y] = vi.mocked(actions.openAgentMenu).mock.lastCall!; expect([session.id, x, y]).toEqual(["k2", 364, 200]); expect(actions.openAgent).not.toHaveBeenCalled();
+    // One whose computer is away has it too.
+    fireEvent.click(button("More about Tide tables")); expect(vi.mocked(actions.openAgentMenu).mock.lastCall![0].id).toBe("t1");
+  });
+  it("tells the whole name of the computer, as a part of the row and not as a button", () => {
+    const long = "Workstation in the back room on the second floor"; const all = model(["k0"]), tile = all.tiles.get("k1")!;
+    (all.tiles as Map<string, MapTile>).set("k1", { ...tile, computer: { ...tile.computer, name: long, path: "direct" } });
+    render(<PhoneList model={all} actions={actions} onOpenNote={openNote} />);
+    const line = row("Receipt printer").querySelector(".m2-row-computer")!; expect(line.textContent).toBe(long); expect(line.closest("button")).toBe(button(new RegExp(`^Receipt printer, .*, ${long}: connected directly\\. Open$`)));
+    expect(screen.queryAllByRole("button", { name: /^Computer / })).toHaveLength(0);
+    expect(button(/^Tide tables, offline, Moss: offline, last seen .*\d\d.*\. Open$/)).toBeTruthy();
+  });
   it("shows the computer of a manager too when it is away", () => {
-    list(); expect(screen.queryAllByRole("button", { name: /^Computer Wren/ })).toHaveLength(0);
+    list(); expect(row("Kiosk lead").querySelector(".m2-row-computer")).toBeNull();
     cleanup();
     const away = model(), tile = away.tiles.get("k0")!;
     (away.tiles as Map<string, MapTile>).set("k0", { ...tile, computer: { ...tile.computer, path: "offline" } });
     render(<PhoneList model={away} actions={actions} onOpenNote={openNote} />);
-    expect(button("Computer Wren: offline")).toBeTruthy(); expect(button("Show the 3 workers of Kiosk lead")).toBeTruthy();
+    expect(row("Kiosk lead").querySelector(".m2-row-computer")!.textContent).toBe("Wren"); expect(button(/^Kiosk lead, .*, 3 workers, Wren: offline\. Open$/)).toBeTruthy(); expect(button("Show the 3 workers of Kiosk lead")).toBeTruthy();
   });
   it("says when there is nobody", () => {
     render(<PhoneList model={{ projects: [], tiles: new Map(), seenAt: () => undefined, tileOf: () => undefined, waiting: { question: [], review: [], stuck: [] } }} actions={actions} onOpenNote={openNote} />);

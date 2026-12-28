@@ -2,7 +2,7 @@ import { memo, useState } from "react";
 import { Icon, Mark } from "./icons";
 import { NewAgent } from "./NewAgent";
 import { Note, Notes } from "./Note";
-import { ComputerSign, FoldButton, ProjectPicture, PullRequestSign, StateLine, Summary, same, workersOf } from "./pieces";
+import { ComputerName, FoldButton, ProjectPicture, PullRequestSign, StateLine, Summary, computerText, same, workersOf } from "./pieces";
 import type { MapActions, MapModel, MapNote, MapProject, MapTile, NoteKind, NoteProps, PhoneListProps } from "./types";
 import "./tiles.css";
 
@@ -13,14 +13,16 @@ const waits = (note: MapNote) => WAITS.includes(note.kind);
 interface RowProps { tile: MapTile; actions: MapActions; onOpenNote: NoteProps["onOpen"] }
 const Row = memo(function Row({ tile, actions, onOpenNote }: RowProps) {
   const { session, name, children, below, unfolded, sentence } = tile, folded = below.length > 0 && !unfolded;
+  // The computer of a manager says little, unless it is away.
+  const computer = !children.length || tile.computer.path === "offline" ? tile.computer : undefined;
   return <>
     <div className={`m2-row m2-is-${tile.state}`}>
-      <button type="button" className="m2-row-open" data-open="" aria-label={`${name}, ${tile.stateText}${children.length ? `, ${workersOf(children.length)}` : ""}. Open`} onClick={() => actions.openAgent(session.id)}>
-        <b>{name}</b><StateLine tile={tile} />{folded ? <Summary below={below} /> : sentence && <span className="m2-row-sentence">{sentence}</span>}
+      <button type="button" className="m2-row-open" data-open="" aria-label={`${name}, ${tile.stateText}${children.length ? `, ${workersOf(children.length)}` : ""}${computer ? `, ${computerText(computer)}` : ""}. Open`} onClick={() => actions.openAgent(session.id)}>
+        <b>{name}</b><StateLine tile={tile} />{computer && <ComputerName computer={computer} />}{folded ? <Summary below={below} /> : sentence && <span className="m2-row-sentence">{sentence}</span>}
       </button>
       <PullRequestSign session={session} actions={actions} />
-      {(!children.length || tile.computer.path === "offline") && <ComputerSign computer={tile.computer} actions={actions} />}
       <FoldButton tile={tile} actions={actions} />
+      <button type="button" className="m2-button m2-dots" aria-haspopup="menu" aria-label={`More about ${name}`} title="More" onClick={event => { const { right, bottom } = event.currentTarget.getBoundingClientRect(); actions.openAgentMenu(session, right, bottom); }}><Icon name="more" /></button>
     </div>
     <Notes tile={tile} notes={tile.notes.filter(note => !waits(note))} actions={actions} onOpenNote={onOpenNote} />
   </>;

@@ -47,10 +47,17 @@ export function Summary({ below }: { below: MapTile["below"] }) {
 }
 
 const PATHS: Record<MapComputer["path"], [icon: IconName, text: string]> = { local: ["computer", "connected"], direct: ["direct", "connected directly"], relay: ["relay", "connected through the relay"], offline: ["off", "offline"] };
+/** Its name, how it is reached and, when it is away, since when. */
+export function computerText({ name, path, lastSeen: at }: MapComputer): string {
+  return `${name}: ${PATHS[path][1]}${path === "offline" && at !== undefined ? `, last seen ${lastSeen(at)}` : ""}`;
+}
+/** On a row of the phone: the whole name, and no button of its own. */
+export function ComputerName({ computer }: { computer: MapComputer }) {
+  return <span className={`m2-row-computer${computer.path === "offline" ? " m2-bad" : ""}`}><Icon name={PATHS[computer.path][0]} small /><span>{computer.name}</span></span>;
+}
 export function ComputerSign({ computer, actions }: { computer: MapComputer; actions: MapActions }) {
-  const [icon, how] = PATHS[computer.path], seen = computer.path === "offline" && computer.lastSeen !== undefined ? `, last seen ${lastSeen(computer.lastSeen)}` : "";
-  const text = `${computer.name}: ${how}${seen}`;
-  return <button type="button" className={`m2-computer${computer.path === "offline" ? " m2-bad" : ""}`} aria-label={`Computer ${text}`} title={text} onClick={actions.openComputers}><Icon name={icon} /><span>{computer.name}</span></button>;
+  const text = computerText(computer);
+  return <button type="button" className={`m2-computer${computer.path === "offline" ? " m2-bad" : ""}`} aria-label={`Computer ${text}`} title={text} onClick={actions.openComputers}><Icon name={PATHS[computer.path][0]} /><span>{computer.name}</span></button>;
 }
 function lastSeen(at: number): string {
   const day = new Date(at), today = new Date().toDateString() === day.toDateString();

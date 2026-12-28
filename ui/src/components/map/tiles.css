@@ -165,11 +165,22 @@
 .m2 .m2-row .m2-state b { font-weight: 500; }
 .m2 .m2-row .m2-sum { padding-top: 5px; gap: 3px 14px; font-size: 14px; }
 .m2 .m2-row-sentence { display: block; margin-top: 2px; font-size: 14px; line-height: 1.3; color: var(--m2-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.m2 .m2-row .m2-computer { flex: none; flex-direction: column; justify-content: center; gap: 1px; width: 58px; min-height: 44px; font-size: 12px; }
-.m2 .m2-row .m2-computer .m2-icon { width: 18px; height: 18px; }
-.m2 .m2-row .m2-computer span { max-width: 100%; }
+.m2 .m2-row-computer { display: flex; align-items: flex-start; gap: 6px; margin-top: 3px; font-size: 14px; line-height: 1.25; color: var(--m2-muted); }
+.m2 .m2-row-computer.m2-bad { color: var(--m2-red); }
+.m2 .m2-row-computer .m2-icon { flex: none; }
+.m2 .m2-row-computer > span { min-width: 0; overflow-wrap: anywhere; }
 .m2 .m2-row .m2-pr { height: 44px; padding: 0 6px; border-width: 2px; font-size: 14px; }
 .m2 .m2-row .m2-fold { min-width: 60px; height: 44px; border-width: 2px; font-size: 16px; }
+/* Too narrow for the name beside all of it, as for the worker of a worker: the pull request and the fold button go below, the menu stays. */
+.m2 .m2-row { container-type: inline-size; flex-wrap: wrap; }
+@container (max-width: 330px) {
+  .m2 .m2-row:has(.m2-pr):has(.m2-fold) > .m2-row-open { flex-basis: calc(100% - 48px); }
+  .m2 .m2-row:has(.m2-pr):has(.m2-fold) > :is(.m2-pr, .m2-fold) { order: 1; margin: 0 0 6px 10px; }
+}
+@container (max-width: 230px) {
+  .m2 .m2-row > .m2-row-open { flex-basis: calc(100% - 48px); }
+  .m2 .m2-row > :is(.m2-pr, .m2-fold) { order: 1; margin: 0 0 6px 10px; }
+}
 .m2 .m2-workers.m2-workers { margin-left: 10px; padding-left: 8px; border-left: 3px solid var(--m2-ink); }
 .m2 .m2-workers .m2-workers { margin-left: 4px; padding-left: 6px; }
 .m2 .m2-done { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 46px; margin-top: 4px; padding: 0 10px; font-size: 15px; font-weight: 600; }
