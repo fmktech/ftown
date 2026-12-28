@@ -25,6 +25,7 @@ import { PasteInvitation } from './PasteInvitation';
 import { PqWorkspace, pairStorageKey } from './PqWorkspace';
 import { parseWorkspacePairingLink, type WorkspacePairingLink } from '../../../../../bridge/src/workspace/pq/pairing-link';
 import { loadDevice } from '@/lib/pq/device-store';
+import { untilPartArrives } from '@/lib/pq/part-again';
 
 export function WorkspaceConnect() {
   const [view, setView] = useState<'loading' | 'gateway' | 'device'>('loading');
@@ -34,6 +35,7 @@ export function WorkspaceConnect() {
   const [error, setError] = useState('');
   useEffect(() => {
     let live = true;
+    const left = new AbortController();
     const route = async () => {
       const fragment = incoming.current ??= window.location.hash;
       const key = pairStorageKey();
@@ -57,7 +59,7 @@ export function WorkspaceConnect() {
         const resuming = !fragment && sessionStorage.getItem(key) === raw;
         const link = parseWorkspacePairingLink(raw, location.origin, resuming ? now - 15 * 60_000 : now);
         if (link.expiresAt <= now) {
-          const pending = (await loadDevice(link.workspaceId))?.pending as import('@/lib/pq/pair-device').PendingPair | undefined;
+          const pending = (await untilPartArrives(() => loadDevice(link.workspaceId), left.signal))?.pending as import('@/lib/pq/pair-device').PendingPair | undefined;
           if (pending?.inviteId !== link.inviteId || !pending.verified) throw new Error('The workspace invitation has expired');
         }
         if (!live) return;
@@ -67,12 +69,13 @@ export function WorkspaceConnect() {
       setView('device');
     };
     void route().catch(e => {
+      if (left.signal.aborted) return;
       // The invitation is still good: it continues after a reload.
       if (e instanceof StorageSilentError) { if (live) { startGuard()?.note('storage', e); startGuard()?.recover('storage'); } return; }
       sessionStorage.removeItem(pairStorageKey());
       if (live) setError(e.message);
     });
-    return () => { live = false; };
+    return () => { live = false; left.abort(); };
   }, []);
   if (error) return <main className="space-y-4 p-6"><p role="alert">{error}</p>
     <button className={button} onClick={() => location.replace(location.pathname)}>Return to workspaces</button></main>;

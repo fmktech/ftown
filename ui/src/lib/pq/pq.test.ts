@@ -10,7 +10,7 @@ import { deviceSigner, generateNativeSigning, generateWrappedSigning } from "./d
 import { relayCapabilityDigest, validateStoredDevice, type StoredDevice } from "./device-store";
 import { browserLedgerHooks, verifyRoster } from "./ledger-store";
 import { rosterFixtures, type RosterFixtures } from "./test-fixtures";
-import type { FtownTls } from "./wasm";
+import { WasmLoadError, type FtownTls } from "./wasm";
 
 let wasm: FtownTls;
 let fixtures: RosterFixtures;
@@ -117,6 +117,12 @@ describe("device keys under Node WebCrypto", () => {
     await expect(validateStoredDevice(device, workspaceId, "standalone", wasm)).rejects.toThrow("pair this browser again");
     const extractable = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, true, ["encrypt", "decrypt"]);
     await expect(validateStoredDevice({ ...device, signing: { ...device.signing, wrappingKey: extractable } as never }, workspaceId, "browser", wasm)).rejects.toThrow("pair this browser again");
+  });
+  it("a crypto module that does not arrive says nothing about the record", async () => {
+    const device = await record("wrapped", workspaceId);
+    // No wasm is handed over, and in Node the page's module cannot be loaded.
+    await expect(validateStoredDevice(device, workspaceId, "browser")).rejects.toBeInstanceOf(WasmLoadError);
+    await expect(validateStoredDevice({ ...device, extra: 1 }, workspaceId, "browser")).rejects.toThrow("pair this browser again");
   });
   it("rejects malformed records and extractable endpoint keys", async () => {
     const device = await record("wrapped", workspaceId);
