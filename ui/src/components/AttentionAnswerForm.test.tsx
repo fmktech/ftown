@@ -60,6 +60,16 @@ it("enables a free-text question only once text is typed", () => {
   expect(sendButton().disabled).toBe(false);
 });
 
+it("shows the field at once for a question without choices among several, and behind a tap when it stands alone", () => {
+  const view = render(<AttentionAnswerForm compact prompt={{ channel: "mail", questions: [...single.questions, ...freeText.questions] }} sessionName="worker" onSubmit={ok} />);
+  expect(screen.getAllByRole("textbox")).toEqual([screen.getByLabelText("Your answer")]);
+  view.unmount();
+  renderForm(freeText, { compact: true });
+  expect(screen.queryByRole("textbox")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+  expect(screen.getByLabelText("Your answer")).toBeTruthy();
+});
+
 it("submits normalized single-select answers with the note", async () => {
   const onSubmit = renderForm(single);
   fireEvent.click(screen.getByLabelText(/SQLite/));
@@ -87,6 +97,7 @@ it("shows Sending... while pending, ignores a second click, then reports success
   fireEvent.click(sendButton());
   expect(sendButton().textContent).toBe("Sending...");
   expect(sendButton().getAttribute("aria-disabled")).toBe("true");
+  expect(sendButton().disabled, "a switched-off button loses the focus").toBe(false);
   fireEvent.click(sendButton());
   expect(onSubmit).toHaveBeenCalledTimes(1);
   await act(async () => finish({ ok: true, message: "Answer delivered to worker." }));
