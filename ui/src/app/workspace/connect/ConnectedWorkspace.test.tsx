@@ -2,7 +2,7 @@
 import { act, cleanup, render, screen } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { WorkspaceDashboard } from '@/lib/pq/workspace-dashboard';
+import type { WorkspaceComputer, WorkspaceDashboard } from '@/lib/pq/workspace-dashboard';
 import { BridgeConnectionDialog, ConnectedWorkspace } from './ConnectedWorkspace';
 import { openDeviceSession, type OpenedSession } from '@/lib/pq/workspace-connection';
 
@@ -54,7 +54,7 @@ it('goes on with an open session only for the computer it belongs to', async () 
 
 it('says that there is no internet, and whether computers on this network can be reached', async () => {
   vi.useFakeTimers();
-  let computers = [{ online: true }, { online: false }];
+  let computers: Partial<WorkspaceComputer>[] = [{ label: 'New', online: true, nearby: true }, { label: 'Asleep', online: false, nearby: true }];
   const listeners = new Set<() => void>();
   const workspace = { subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; }, snapshot: () => computers,
     getRoster: () => null, device: { workspaceId: 'w', endpoint: { endpoint: { id: 'e' } } } } as unknown as WorkspaceDashboard;
@@ -63,10 +63,20 @@ it('says that there is no internet, and whether computers on this network can be
   expect(screen.queryByRole('status')).toBeNull();
   internet(false);
   expect(screen.getByRole('status').textContent).toBe('No internet. Computers on this network stay reachable.');
+  const show = (next: typeof computers) => act(() => { computers = next; for (const fn of listeners) fn(); });
+  const old = { label: 'Old', online: true, nearby: false };
+  show([...computers, old]);
+  expect(screen.getByRole('status').textContent).toBe('No internet. Only these stay reachable, if they are on this network: New, Asleep.');
+  show([old, { label: 'Asleep', online: false, nearby: true }]);
+  expect(screen.getByRole('status').textContent).toBe('No internet. Only these stay reachable, if they are on this network: Asleep.');
+  show([old]);
+  expect(screen.getByRole('status').textContent).toBe('No internet. ftown does not know yet how to reach your computers over this network.');
   internet(true);
   expect(screen.queryByRole('status')).toBeNull();
   internet(false);
-  act(() => { computers = [{ online: false }, { online: false }]; for (const fn of listeners) fn(); });
+  show([{ online: false, localTry: { at: 1, step: 'no-answer' } }, { online: false, localTry: { at: 1, step: 'no-address' } }]);
   await act(() => vi.advanceTimersByTimeAsync(20_000));
   expect(screen.getByRole('status').textContent).toBe('No internet, and no computer on this network answers. ftown keeps trying.');
+  show([{ online: false, localTry: { at: 1, step: 'no-address' } }, { online: false }]); // nobody was asked
+  expect(screen.getByRole('status').textContent).toBe('No internet. ftown does not know yet how to reach your computers over this network. It keeps trying.');
 });
