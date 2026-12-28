@@ -35,12 +35,12 @@ export function SidebarFormDialog({ title, action, disabled, close, submit, chil
       catch (cause) { setError(cause instanceof Error ? cause.message : "Could not save changes."); }
       finally { setBusy(false); }
     }}>
-      <fieldset disabled={busy} className="space-y-4">
+      <fieldset disabled={busy} className="min-w-0 space-y-4">
         {children}
         {error && <p role="alert" className="text-sm text-[var(--status-error)]">{error}</p>}
         <div className="flex justify-end gap-2">
-          <button className="btn-ghost" type="button" onClick={close}>Cancel</button>
-          <button className="btn-accent" disabled={disabled} type="submit">{action}</button>
+          <button className="btn-ghost touch-size" type="button" onClick={close}>Cancel</button>
+          <button className="btn-accent touch-size" disabled={disabled} type="submit">{action}</button>
         </div>
       </fieldset>
     </form>

@@ -218,3 +218,17 @@ describe("narrow phones", () => {
   });
   it("taps between two keys reach one of them", () => { expect(rule(".mobile-ctrl-btn::after")).toContain("inset: -3px"); });
 });
+
+it("while text is pasted by hand the keys make room for it, because the keyboard leaves little", () => {
+  render(<MobileControlBar onSendInput={() => {}} onPaste={() => {}} onSelectText={() => {}} />);
+  const keys = () => [...document.querySelectorAll<HTMLElement>(".mobile-key-row")].filter(row => !row.hidden).length;
+  expect(keys()).toBe(2);
+  fireEvent.click(screen.getByLabelText("Paste clipboard into terminal"));
+  expect(screen.getByLabelText("Text to paste")).toBe(document.activeElement); expect(keys()).toBe(0);
+  fireEvent.click(screen.getByText("Cancel")); expect(keys()).toBe(2);
+});
+
+it("a terminal that is higher than its box does not lie over what is below it", () => {
+  const css = readFileSync("src/app/globals.css", "utf8"), from = css.indexOf("\n.scanlines {");
+  expect(css.slice(from, css.indexOf("}", from))).toContain("overflow: hidden;");
+});
