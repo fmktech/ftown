@@ -21,6 +21,20 @@ export async function enableWorkspaceShell(build = process.env.FTOWN_UI_BUILD_ID
     check();
   });
   localStorage.setItem(enabledKey, '1');
+  // After an update the worker of the old version was still there when the page asked.
+  if (loadedMore && build === process.env.FTOWN_UI_BUILD_ID) await saveLoadedFiles(build).catch(() => {});
+}
+
+let loadedMore = false;
+/** What the page loaded after its start and its HTML does not name is saved too, once the page itself is saved. */
+export async function saveLoadedFiles(build = process.env.FTOWN_UI_BUILD_ID): Promise<void> {
+  loadedMore = true;
+  if (!build || !offlineShellEnabled() || !navigator.serviceWorker) return;
+  const { active } = await navigator.serviceWorker.ready;
+  // The worker of another version would keep them with its own page, and throw them away with it.
+  if (!active || new URL(active.scriptURL).search !== '?build=' + encodeURIComponent(build)) return;
+  const files = performance.getEntriesByType('resource').map(entry => entry.name).filter(name => /\/_next\/static\/[^?#]+\.(?:js|css)(?:\?|$)/.test(name));
+  active.postMessage({ type: 'ftown-save-files', files: [...new Set(files)].slice(-60) });
 }
 
 export async function removeWorkspaceShell(): Promise<void> {
