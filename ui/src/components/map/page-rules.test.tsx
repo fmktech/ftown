@@ -1,0 +1,156 @@
+// @vitest-environment jsdom
+/* Rules between the map and the rest of the page, with the whole page around them. */
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { SessionActivity } from "@/hooks/useAllSessionEvents";
+import type { MessageClient } from "@/lib/message-client";
+import type { Session } from "@/types";
+import { Dashboard } from "../Dashboard";
+
+const state = vi.hoisted(() => ({
+  sessions: [] as unknown[], activity: new Map<string, unknown>(), usage: null as string | null, focus: vi.fn(),
+  /** The part of the map that has an error now. */
+  broken: "" as "" | "Surface" | "StageBar" | "AnswerBand",
+}));
+vi.mock("@/hooks/useSessions", () => ({ useSessions: (_client: unknown, _user: unknown, _rpc: unknown, usage: string | null) => {
+  state.usage = usage;
+  return { sessions: state.sessions, listing: "done", missingLists: new Map(), createSession: vi.fn(), handoffSession: vi.fn(), stopSession: vi.fn(), retrySession: vi.fn(), removeSession: vi.fn(), renameSession: vi.fn(), setSessionParent: vi.fn(), refreshSessions: vi.fn() };
+} }));
+vi.mock("@/hooks/useBridgeRpc", () => {
+  const rpc = { bridgeExec: vi.fn(async () => ({ stdout: "", stderr: "", exitCode: 0 })), sendCommand: vi.fn(async () => ({ success: false, error: "not here" })), onSubscribed: () => () => {}, onResponse: () => () => {} };
+  return { useBridgeRpc: () => rpc };
+});
+vi.mock("@/hooks/useBridges", () => {
+  const bridges = { bridges: [{ clientId: "c", bridgeId: "bridge-a", hostname: "alpha", connectedAt: "2026-10-16T00:00:00Z" }], hasBridges: true, presenceLoaded: true, lastSeen: new Map(), prepareLocalAccess: vi.fn() };
+  return { useBridges: () => bridges };
+});
+vi.mock("@/hooks/useAllSessionEvents", () => ({ useAllSessionEvents: () => ({ sessionActivity: state.activity, lastActivity: new Map(), markSessionIdle: vi.fn(), clearSessionAttention: vi.fn(), answerSessionAttention: vi.fn(), answerAttentionItem: vi.fn(), dismissAttentionItem: vi.fn(), refreshSessionAttention: vi.fn(async () => {}) }) }));
+vi.mock("../Terminal", async () => {
+  const { forwardRef, useImperativeHandle } = await import("react");
+  return { Terminal: forwardRef(function Terminal({ sessionId, bar }: { sessionId: string | null; bar?: (now: object) => ReactNode }, ref) {
+    useImperativeHandle(ref, () => ({ sendInput: vi.fn(), focus: state.focus, refit: vi.fn(), getText: () => "", paste: vi.fn() }));
+    return <section>{sessionId && bar?.({ connection: null, problem: null, tokens: null })}<div data-testid="terminal">{sessionId}</div></section>;
+  }) };
+});
+vi.mock("../MobileControlBar", async () => ({ MobileControlBar: (await import("react")).forwardRef(() => null) }));
+vi.mock("../CloudConnectionNotice", () => ({ CloudConnectionNotice: () => null }));
+/** The real part, until it is told to have an error. */
+const breakable = vi.hoisted(() => async (name: "Surface" | "StageBar" | "AnswerBand", load: () => Promise<Record<string, unknown>>) => {
+  const { createElement } = await import("react"), file = await load();
+  return { ...file, [name]: (props: object) => { if (state.broken === name) throw new Error(`${name} is broken`); return createElement(file[name] as React.ComponentType, props); } };
+});
+vi.mock("./Surface", load => breakable("Surface", load as never));
+vi.mock("./StageBar", load => breakable("StageBar", load as never));
+vi.mock("./AnswerBand", load => breakable("AnswerBand", load as never));
+
+const agent = (id: string, name: string, more: Partial<Session> = {}): Session => ({ id, name, bridgeId: "bridge-a", projectName: "Lantern", status: "running", shellType: "claude", createdAt: "2026-10-16T00:00:00Z", updatedAt: "2026-10-16T00:00:00Z", ...more });
+const asks = (attentionId: string, more: object = {}): SessionActivity => ({ activity: "idle", attention: { type: "agent_needs_input", title: "Which port?", message: "", receivedAt: 1, attentionId, ...more } });
+let frames: FrameRequestCallback[];
+const nextFrame = () => act(() => frames.splice(0).forEach(run => run(0)));
+beforeEach(() => {
+  frames = []; localStorage.clear(); vi.clearAllMocks(); window.history.replaceState(null, "", "/dashboard");
+  Object.assign(state, { broken: "", usage: null, activity: new Map(), sessions: [agent("boss", "Boss", { pullRequestUrl: "https://github.com/example/lantern/pull/7" }), agent("child", "Worker", { parentSessionId: "boss" })] });
+  vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: true, addEventListener() {}, removeEventListener() {} })));
+  vi.stubGlobal("ResizeObserver", class { constructor(private told: ResizeObserverCallback) {} observe(target: Element) { this.told([{ target, contentRect: DOMRect.fromRect({ width: 900 }) } as ResizeObserverEntry], this as never); } unobserve() {} disconnect() {} });
+  vi.stubGlobal("requestAnimationFrame", (run: FrameRequestCallback) => frames.push(run)); vi.stubGlobal("cancelAnimationFrame", (id: number) => { frames[id - 1] = () => {}; });
+});
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); Reflect.deleteProperty(navigator, "serviceWorker"); });
+
+function page(account: string | null = null) {
+  localStorage.setItem(`ftown:map2:${account ?? "user"}`, "true");
+  const client = { securityRuntime: { ownerId: "00000000-0000-4000-8000-000000000001", state: (bridgeId: string) => ({ bridgeId, status: "ready", endpoint: null }), snapshot: () => [], onChange: () => () => {}, bridge: () => ({ permissions: ["read", "control"] }), identity: { endpoint: { id: "browser" } } } } as unknown as MessageClient;
+  const at = () => <Dashboard client={client} connectionStatus="connected" connectionError={null} userId="user" token="test" centrifugoUrl="ws://localhost" transport={null} onDisconnect={() => {}} localMode={false} accountId={account} />;
+  const view = render(at());
+  return { again: () => view.rerender(at()) };
+}
+const onMap = (name: RegExp) => screen.findByRole("button", { name }, { timeout: 10_000 });
+const BOSS = /^Boss, /, WORKER = /^Worker, /;
+const terminal = () => screen.getByTestId("terminal"), covered = () => /(^| )hidden( |$)/.test(terminal().closest("main")!.className);
+
+it("keeps its place when the page writes a question into the address, so that back still leads to the map", async () => {
+  const listeners = new Set<(event: MessageEvent) => void>();
+  Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: { addEventListener: (_: string, listener: (event: MessageEvent) => void) => listeners.add(listener), removeEventListener: (_: string, listener: (event: MessageEvent) => void) => listeners.delete(listener) } });
+  state.activity = new Map([["child", asks("ask-1", { route: "parent", routedTo: "boss" })]]);
+  page(); await onMap(BOSS);
+  await act(async () => { for (const listener of [...listeners]) listener({ data: { type: "ftown-open-session", sessionId: "child", attentionId: "ask-1" } } as MessageEvent); });
+  expect(terminal().textContent).toBe("boss"); expect(covered()).toBe(false);
+  expect(window.location.search).toBe("?session=boss&attention=ask-1");
+  expect(window.history.state).toEqual({ ftownMap: { at: "boss", above: true } });
+  act(() => window.history.back());
+  await waitFor(() => expect(covered()).toBe(true));
+  expect(window.location.search).toBe("");
+});
+
+const inboxes = () => [...document.querySelectorAll('section[aria-label="Inbox"]:not([role]):not([hidden])')];
+it("has one inbox, in its own panel, and none of today's page behind it", async () => {
+  state.activity = new Map([["child", asks("ask-1")]]);
+  page(); await onMap(BOSS); expect(inboxes()).toHaveLength(0);
+  fireEvent.click(screen.getByRole("button", { name: /^Inbox, / }));
+  expect(inboxes()).toHaveLength(1); expect(inboxes()[0].closest(".m2")).not.toBeNull();
+  fireEvent.keyDown(screen.getByRole("dialog", { name: "Inbox" }), { key: "Escape" }); expect(inboxes()).toHaveLength(0);
+});
+
+it("asks for the usage of an agent only while its terminal is seen", async () => {
+  page(); fireEvent.click(await onMap(BOSS));
+  await waitFor(() => expect(state.usage).toBe("boss"));
+  act(() => window.history.back());
+  await waitFor(() => expect(covered()).toBe(true));
+  expect(terminal().textContent).toBe("boss"); expect(state.usage).toBeNull();
+});
+
+describe("the keyboard of an opened agent", () => {
+  it("goes to its terminal", async () => {
+    page(); const boss = await onMap(BOSS); nextFrame(); state.focus.mockClear();
+    boss.focus(); fireEvent.click(boss); expect(state.focus).not.toHaveBeenCalled(); nextFrame(); expect(state.focus).toHaveBeenCalledOnce();
+  });
+  it("stays with a review that was opened together with it", async () => {
+    page(); await onMap(BOSS); nextFrame(); state.focus.mockClear();
+    const review = screen.getByRole("button", { name: /^Pull request 7/ }); review.focus(); fireEvent.click(review); nextFrame();
+    expect(terminal().textContent).toBe("boss"); expect(covered()).toBe(false);
+    expect(document.activeElement).toBe(screen.getByRole("region", { name: "Session workspace: Boss" })); expect(state.focus).not.toHaveBeenCalled();
+  });
+  it("stays with a dialog that has it", async () => {
+    page(); const boss = await onMap(BOSS); nextFrame(); state.focus.mockClear();
+    const dialog = document.body.appendChild(document.createElement("dialog")), button = dialog.appendChild(document.createElement("button"));
+    try { dialog.open = true; fireEvent.click(boss); button.focus(); nextFrame(); expect(document.activeElement).toBe(button); expect(state.focus).not.toHaveBeenCalled(); }
+    finally { dialog.remove(); }
+  });
+});
+
+it("keeps what is unfolded for each account by itself", async () => {
+  page("one"); fireEvent.keyDown(await onMap(BOSS), { key: "w" }); expect(await onMap(WORKER)).toBeTruthy();
+  cleanup(); window.history.replaceState(null, "");
+  page("two"); await onMap(BOSS); expect(screen.queryByRole("button", { name: WORKER })).toBeNull();
+  cleanup(); window.history.replaceState(null, "");
+  page("one"); expect(await onMap(WORKER)).toBeTruthy();
+  expect(Object.keys(localStorage).filter(key => key.startsWith("ftown:map2") && !/^ftown:map2:(one|two)(:|$)/.test(key))).toEqual([]);
+});
+
+describe("an error inside the map", () => {
+  const SAID = "The map had an error and was switched off.";
+  beforeEach(() => { vi.spyOn(console, "error").mockImplementation(() => {}); });
+  /** Today's page, with the reason, and the same again after a reload: no map. */
+  const isToday = () => {
+    expect(screen.getByText(SAID)).toBeTruthy(); expect(screen.getByRole("button", { name: "Create a new session" })).toBeTruthy();
+    expect(document.querySelector(".m2")).toBeNull(); expect(localStorage.getItem("ftown:map2:user")).toBeNull(); expect(window.history.state).toBeNull();
+  };
+  it("switches it off at the start", async () => {
+    state.broken = "Surface"; page();
+    await screen.findByText(SAID, undefined, { timeout: 10_000 }); isToday();
+  });
+  it("switches it off later, and \"Try again\" brings it back", async () => {
+    const { again } = page(); await onMap(BOSS);
+    state.broken = "Surface"; again(); act(() => { state.sessions = [...state.sessions, agent("new", "New one")]; again(); });
+    await screen.findByText(SAID); isToday();
+    state.broken = ""; fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await onMap(BOSS)).toBeTruthy(); expect(screen.queryByText(SAID)).toBeNull(); expect(localStorage.getItem("ftown:map2:user")).toBe("true");
+  });
+  it.each(["StageBar", "AnswerBand"] as const)("in what stands around the terminal (%s) leaves the terminal as it is", async part => {
+    state.activity = new Map([["boss", asks("ask-1")]]);
+    page(); const boss = await onMap(BOSS), before = terminal();
+    state.broken = part; fireEvent.click(boss);
+    await screen.findByText(SAID); isToday();
+    expect(terminal()).toBe(before); expect(before.textContent).toBe("boss"); expect(covered()).toBe(false);
+  });
+});

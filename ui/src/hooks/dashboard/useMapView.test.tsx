@@ -3,12 +3,13 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const Face = () => null;
-const files = { load: async (): Promise<unknown> => ({}) };
+const files = { load: async (): Promise<unknown> => ({}), save: vi.fn(async () => {}) };
 
 /** Each test gets the file anew: the page asks for the map once and keeps it. */
 async function fresh(on = true) {
   vi.resetModules();
   vi.doMock("@/components/map", () => files.load() as Promise<Record<string, unknown>>);
+  vi.doMock("@/lib/workspace-offline", () => ({ saveLoadedFiles: files.save }));
   const { useMapView, keptMark } = await import("./useMapView"), { mapIsOn } = await import("@/lib/map-loader");
   if (on) localStorage.setItem("ftown:map2:me", "true");
   const { result, unmount } = renderHook(() => useMapView("me"));
@@ -24,7 +25,7 @@ const go = (where: "back" | "forward", start = () => window.history[where]()) =>
 });
 
 describe("the map as the page", () => {
-  beforeEach(() => { files.load = async () => ({ MapFace: Face }); localStorage.clear(); window.history.replaceState(null, "", "/workspace/connect"); vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }); });
+  beforeEach(() => { files.load = async () => ({ MapFace: Face }); files.save.mockReset().mockResolvedValue(undefined); localStorage.clear(); window.history.replaceState(null, "", "/workspace/connect"); vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }); });
   afterEach(() => { cleanup(); vi.useRealTimers(); });
 
   it("does nothing, and leaves no mark, while it is switched off", async () => {
@@ -109,5 +110,35 @@ describe("the map as the page", () => {
     await settle(); await settle();
     expect(view()).toMatchObject({ waiting: false, Face: null, problem: "failed" });
     expect(mapIsOn("me")).toBe(true);
+  });
+  it("asks again for the file after a failure, and once is enough when it came", async () => {
+    let asked = 0;
+    files.load = async () => { asked++; throw new Error("no line"); };
+    const { view } = await fresh();
+    await settle(); await settle();
+    expect(view().problem).toBe("failed"); expect(asked).toBe(1);
+    files.load = async () => { asked++; return { MapFace: Face }; };
+    act(() => view().turnOn()); await settle(); await settle();
+    expect(asked).toBe(2); expect(view()).toMatchObject({ Face, problem: null });
+    act(() => view().turnOff()); act(() => view().turnOn()); await settle();
+    expect(asked).toBe(2); expect(view().Face).toBe(Face);
+  });
+  it("has the map kept for a start without internet once its file is there, and lives without that", async () => {
+    let come = (_: unknown) => {};
+    files.load = () => new Promise(resolve => { come = resolve; });
+    files.save.mockRejectedValue(new Error("no room"));
+    const { view } = await fresh();
+    await settle();
+    expect(files.save).not.toHaveBeenCalled();
+    come({ MapFace: Face }); await settle(); await settle();
+    expect(files.save).toHaveBeenCalledOnce(); expect(view()).toMatchObject({ Face, problem: null });
+  });
+  it.each(["the map", "an agent"])("leaves no mark in the browser when it is switched off at %s", async place => {
+    const { view, keptMark } = await fresh();
+    await settle();
+    if (place === "an agent") act(() => view().opened("a"));
+    expect(keptMark()).not.toBeNull();
+    act(() => view().turnOff());
+    expect(window.history.state).toBeNull(); expect(keptMark()).toBeNull();
   });
 });
