@@ -30,14 +30,16 @@ function Notice({ text, percent, error, hideAfter, onHide, onCopy, onCancel }: {
 }
 
 /** One column for all lines over the terminal. The box stays in the page while empty: screen readers announce only what changes inside it. */
-export function TerminalClipboardNotices({ input, paste, copy, onHideInput, onHidePaste, onHideCopy, onCopy }: {
+export function TerminalClipboardNotices({ input, missed, onHideMissed, paste, copy, onHideInput, onHidePaste, onHideCopy, onCopy }: {
   input: string | null; onHideInput: () => void;
+  missed?: string | null; onHideMissed?: () => void;
   paste: PasteNotice | null; copy: CopyNotice | null; onHidePaste: () => void; onHideCopy: () => void; onCopy: (text: string) => void;
 }) {
   const count = copy?.kind === "offer" ? [...copy.text].length : 0;
   return (
     <div role="status" onClick={event => event.stopPropagation()} className="pointer-events-none absolute right-3 top-3 z-10 flex max-w-[min(360px,calc(100%_-_24px))] flex-col items-end gap-2">
       {input && <div data-testid="terminal-input-notice"><Notice text={input} error onHide={onHideInput} /></div>}
+      {missed && onHideMissed && <div data-testid="terminal-missed-input"><Notice text={missed} error onHide={onHideMissed} /></div>}
       {paste && <Notice text={paste.text} percent={paste.percent} onCancel={paste.cancel} error={paste.tone === "error"} onHide={onHidePaste}
         hideAfter={paste.tone === "busy" ? undefined : paste.tone === "done" ? DONE_MS : ERROR_MS} />}
       {copy?.kind === "offer" && <Notice text={`${copy.session} wants to copy ${count.toLocaleString("en-US")} character${count === 1 ? "" : "s"}`}

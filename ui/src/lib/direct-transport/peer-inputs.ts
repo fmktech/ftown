@@ -1,4 +1,4 @@
-import type { DirectMessage, TerminalDataHandlers, TerminalInputEvent } from './contract';
+import type { DirectMessage, EarlierWriters, TerminalDataHandlers, TerminalInputEvent } from './contract';
 import { InputConfirmation, isTypedInput } from './input-confirmation';
 import type { InputWriter } from './input-writer';
 
@@ -24,6 +24,8 @@ export class PeerInputs {
   private readonly writers = new Map<string, InputWriter>();
   /** Per session the last input that is not the present writer's: the person left the terminal and came back. Its writer is gone, so only this reports it. */
   private readonly earlier = new Map<string, number>();
+  /** Per session what is asked about pages before this one. */
+  private readonly before = new Map<string, EarlierWriters>();
   /** Whether the computer numbers input. It says so before anything else, so its first other message settles it. A ping comes in any case. */
   private numbered?: boolean;
   /** Whether its output says what it has written. */
@@ -46,6 +48,8 @@ export class PeerInputs {
     if (handlers.onInputEvent) this.listeners.set(sessionId, handlers.onInputEvent);
     if (this.writers.get(sessionId) !== handlers.writer && this.confirmation.last(sessionId)) this.earlier.set(sessionId, this.confirmation.last(sessionId));
     if (handlers.writer) this.writers.set(sessionId, handlers.writer); else this.writers.delete(sessionId);
+    if (handlers.earlier) { this.before.set(sessionId, handlers.earlier); handlers.earlier.again = () => { if (this.before.get(sessionId) === handlers.earlier) this.ask(sessionId); }; }
+    else this.before.delete(sessionId);
     if (this.confirmation.isStalled) handlers.onInputEvent?.('stalled');
     this.ask(sessionId);
   }
@@ -54,12 +58,16 @@ export class PeerInputs {
   detach(sessionId: string): void {
     this.go(sessionId);
     this.confirmation.hurry(sessionId);
+    this.before.delete(sessionId);
     this.send({ kind: 'detach', sessionId });
   }
 
   private ask(sessionId: string): void {
     this.confirmation.hurry(sessionId);
     const writer = this.writers.get(sessionId);
+    const before = this.before.get(sessionId);
+    if (this.numbered === false) before?.unanswered();
+    for (const asked of before?.asks() ?? []) this.send({ kind: 'attach', sessionId, ...asked });
     this.send({ kind: 'attach', sessionId, ...writer?.attach(this) });
     if (this.numbered === false) writer?.old(this);
   }
@@ -114,7 +122,13 @@ export class PeerInputs {
       this.outputConfirms = message.outputConfirms === true;
     }
     else if (this.numbered === undefined) this.isOld();
-    if (message.kind === 'written') this.writers.get(message.sessionId)?.written(this, message, () => this.ask(message.sessionId));
+    if (message.kind === 'written') {
+      const writer = this.writers.get(message.sessionId), before = this.before.get(message.sessionId);
+      before?.written(message);
+      // The computer answers in the order it is asked, and says nothing to a question that is older than another one it had.
+      if (writer?.isAnswer(this, message)) before?.unanswered();
+      writer?.written(this, message, () => this.ask(message.sessionId));
+    }
     if (message.kind === 'output' && message.n !== undefined) {
       const mark = this.writers.get(message.sessionId)?.wrote(this, message.n) ?? 0;
       if (mark) { this.alive(); this.confirmation.confirm(mark); }
@@ -124,6 +138,7 @@ export class PeerInputs {
   private isOld(): void {
     if (this.numbered !== undefined) return;
     this.numbered = false;
+    for (const before of this.before.values()) before.unanswered();
     for (const writer of this.writers.values()) writer.old(this);
   }
 
@@ -136,6 +151,6 @@ export class PeerInputs {
     this.together.clear();
     for (const writer of this.writers.values()) writer.ended(this);
     this.confirmation.end();
-    this.listeners.clear(); this.writers.clear(); this.earlier.clear();
+    this.listeners.clear(); this.writers.clear(); this.earlier.clear(); this.before.clear();
   }
 }

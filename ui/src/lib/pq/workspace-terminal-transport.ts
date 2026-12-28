@@ -5,6 +5,7 @@ import { isTypedInput } from '../direct-transport/input-confirmation';
 import { InputWriter, type NotWritten } from '../direct-transport/input-writer';
 import { HeldInput, isStopKey } from './held-input';
 import { InputNotices } from './input-notices';
+import { EarlierNotes, OwnNotes, type OpenAt, type OpenInput } from './typed-notes';
 
 type ModeListener = Parameters<TerminalTransportApi['onModeChange']>[0];
 type ReachabilityListener = Parameters<TerminalTransportApi['onBridgeReachabilityChange']>[0];
@@ -101,7 +102,15 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
   private modes = new Set<ModeListener>();
   private reachability = new Set<ReachabilityListener>();
   private commands = new Set<CommandsListener>();
-  private inputNotices = new InputNotices(id => this.selections.get(id)?.handlers.onInputEvent?.('confirmed'));
+  private inputNotices = new InputNotices(id => { this.told(id); this.selections.get(id)?.handlers.onInputEvent?.('confirmed'); });
+  /** Input whose text is gone, for as long as the page tells the person: `unsent` never left it. */
+  private missed = new Map<string, { unsent: number; maybe: number; at: number }>();
+  /** Input of terminals that are no longer on the page, by writer. */
+  private left = new Map<string, OpenAt>();
+  /** What pages before this one have typed, by session. */
+  private earlier = new Map<string, EarlierNotes>();
+  /** Null: a test, or a browser that keeps no notes. */
+  private readonly notes: OwnNotes | null;
   private handovers = new Map<string, Handover>();
   private shown = new Map<string, Shown>();
   /** By session, for as long as its terminal is on the page. */
@@ -112,6 +121,67 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
    */
   private silent = new Map<string, { alive?: Set<string> }>();
   private disposed = false;
+
+  constructor(private readonly workspaceId?: string) {
+    this.notes = workspaceId === undefined || typeof window === 'undefined' ? null : new OwnNotes(workspaceId, {
+      open: () => this.openInput(),
+      has: name => [...this.writers.values()].some(writer => writer.name === name),
+      taken: name => this.taken(name),
+    });
+  }
+
+  /** All typed input that is not known to have arrived. */
+  private openInput(): OpenAt[] {
+    const here = [...new Set([...this.shown.keys(), ...this.writers.keys()])].flatMap(id => { const open = this.openAt(id); return open ? [open] : []; });
+    return [...here, ...this.left.values()];
+  }
+
+  private openAt(sessionId: string): OpenAt | null {
+    const shown = this.shown.get(sessionId), bridgeId = shown?.bridgeId ?? this.selections.get(sessionId)?.bridgeId;
+    if (bridgeId === undefined) return null;
+    const { writer, n, sent, unsent, at } = this.writer(sessionId).counts, held = shown?.held.counts, missed = this.missed.get(sessionId), handover = this.handovers.get(bridgeId);
+    const changing = handover?.held.filter(input => input.id === sessionId && (input.typed ?? isTypedInput(input.data))).reduce((sum, input) => sum + [...input.data].length, 0) ?? 0;
+    const open: OpenInput = { writer, n, sent, unsent: unsent + changing + (held?.characters ?? 0) + (missed?.unsent ?? 0), maybe: missed?.maybe ?? 0,
+      at: Math.min(at, held?.at ?? Infinity, missed?.at ?? Infinity, (changing && handover?.first.get(sessionId)?.at) || Infinity) };
+    return open.sent.length || open.unsent || open.maybe ? { bridgeId, sessionId, open } : null;
+  }
+
+  /** Not only where a terminal shows itself: it may subscribe before that, and the question goes out with the first attach. */
+  private earlierOf(id: string, bridgeId: string): EarlierNotes | undefined {
+    let earlier = this.earlier.get(id);
+    if (!earlier && this.notes && !this.disposed) this.earlier.set(id, earlier = new EarlierNotes(this.workspaceId!, bridgeId, id, view => this.shown.get(id)?.terminal.missedInput?.(view)));
+    return earlier;
+  }
+
+  private miss(id: string, change: { unsent?: number; maybe?: number; at: number }): void {
+    const before = this.missed.get(id);
+    this.missed.set(id, { unsent: (before?.unsent ?? 0) + (change.unsent ?? 0), maybe: (before?.maybe ?? 0) + (change.maybe ?? 0), at: Math.min(before?.at ?? Infinity, change.at) });
+  }
+
+  /** The terminal goes from the page, and its writer with it. */
+  private leave(id: string): void {
+    const open = this.notes && this.openAt(id);
+    if (open) this.left.set(open.open.writer, open);
+    this.missed.delete(id);
+    this.earlier.get(id)?.end(); this.earlier.delete(id);
+  }
+
+  /** The page has nothing more to say about this session's input. */
+  private told(id: string): void {
+    this.missed.delete(id); this.writers.get(id)?.told();
+    for (const [writer, { sessionId }] of this.left) if (sessionId === id) this.left.delete(writer);
+    this.notes?.look();
+  }
+
+  /** Another tab has told the person about this input while this page was away. */
+  private taken(name: string): void {
+    this.left.delete(name);
+    for (const [id, writer] of this.writers) if (writer.name === name) {
+      writer.renew(); this.missed.delete(id); this.shown.get(id)?.held.clear();
+      const selection = this.selections.get(id), owner = this.owner(id);
+      if (selection && owner) { selection.detach?.(); this.attach(selection, owner); }
+    }
+  }
 
   add(bridgeId: string, transport: TerminalTransportApi): void {
     if (this.disposed) { transport.dispose(); return; }
@@ -186,6 +256,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
       sessionId, bridgeId, handlers,
       cancel: () => {
         if (this.selections.get(sessionId) !== selection) return;
+        if (!this.shown.has(sessionId)) this.leave(sessionId);
         this.selections.delete(sessionId);
         this.inputNotices.hide(sessionId);
         selection.detach?.();
@@ -201,7 +272,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
 
   /** Belongs to the session, whatever the person looks at meanwhile. */
   private inputEvent(sessionId: string, event: TerminalInputEvent): void {
-    if (event === 'confirmed') { this.inputNotices.confirm(sessionId); return; }
+    if (event === 'confirmed') { this.inputNotices.confirm(sessionId); if (!this.inputNotices.get(sessionId)) this.told(sessionId); return; }
     if (event !== 'stalled' && event !== 'responding') {
       // The rest of a line must not be held and sent without its beginning.
       this.shown.get(sessionId)?.held.refuse();
@@ -224,12 +295,13 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
         screen: () => created.terminal.screen() ?? created.before,
         send: data => this.sendInput(sessionId, data, true),
         changed: () => this.tell(sessionId, created),
-        forgotten: characters => this.inputEvent(sessionId, { dropped: characters }),
+        forgotten: (characters, at) => { this.miss(sessionId, { unsent: characters, at }); this.inputEvent(sessionId, { dropped: characters }); },
       }) };
       this.shown.set(sessionId, shown = created);
     }
     const entry = shown;
     this.tell(sessionId, entry);
+    this.earlierOf(sessionId, bridgeId)?.tell();
     return () => {
       if (this.shown.get(sessionId) !== entry || entry.terminal !== terminal) return;
       entry.before = terminal.screen() ?? entry.before;
@@ -243,6 +315,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     const shown = this.shown.get(sessionId);
     if (!shown) return;
     clearTimeout(shown.leaving);
+    this.leave(sessionId);
     this.shown.delete(sessionId);
     this.endWriter(sessionId);
     const kept = shown.held.view;
@@ -301,8 +374,11 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     if (handover) this.dropHeld(bridgeId, handover);
     for (const [id, shown] of this.shown) if (shown.bridgeId === bridgeId) {
       const typed = shown.held.view;
+      const open = this.openAt(id)?.open;
       if (this.writers.get(id)?.drop()) this.inputEvent(id, 'lost');
+      this.writers.get(id)?.told();
       shown.held.clear(); shown.held.close();
+      if (open) this.missed.set(id, { unsent: open.unsent, maybe: open.maybe + open.sent.reduce((sum, [, characters]) => sum + characters, 0), at: open.at });
       if (typed) this.inputEvent(id, 'unsent');
     }
   }
@@ -369,7 +445,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
       screen: () => this.screenNow(sessionId),
       place: () => this.shown.get(sessionId)?.held.place ?? 0,
       notWritten: rest => this.takeBack(sessionId, rest),
-      lost: () => this.inputEvent(sessionId, 'lost'),
+      lost: gone => { if (gone) this.miss(sessionId, { maybe: gone.characters, at: gone.at }); this.inputEvent(sessionId, 'lost'); },
       changed: () => this.writerChanged(sessionId),
     }));
     return writer;
@@ -563,7 +639,8 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
   }
 
   noteUnsentInput(id: string, notice: TerminalInputNotice = 'unsent') { this.inputNotices.set(id, notice); }
-  dismissInputNotice(id: string) { this.inputNotices.dismiss(id); }
+  dismissInputNotice(id: string) { this.inputNotices.dismiss(id); this.told(id); }
+  dismissMissedInput(id: string) { this.earlier.get(id)?.dismiss(); }
 
   private inputPending(id: string): boolean {
     return !!this.shown.get(id)?.held.view || !!this.writers.get(id)?.unconfirmed || !!this.handoverOf(id)?.held.some(input => input.id === id);
@@ -585,6 +662,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
       onInputEvent: event => this.inputEvent(sessionId, event),
       writer: this.writer(sessionId),
       inputPending: () => this.inputPending(sessionId),
+      earlier: this.earlierOf(sessionId, bridgeId),
     }, size);
   }
 
@@ -596,6 +674,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
   sendInput(id: string, data: string, typed?: boolean) {
     const shown = this.shown.get(id);
     const byHand = typed ?? isTypedInput(data);
+    if (byHand && this.notes && !this.disposed && (shown || this.selections.has(id))) this.notes.typed(this.writer(id).name);
     // Typed on without a pause: it belongs to the text that waits. A stop key does not wait where the terminal works.
     const joins = shown && byHand && shown.held.goesOn && Date.now() - shown.typedAt <= RUN_MS && !isStopKey(data);
     if (shown && byHand && !shown.held.isSending) shown.typedAt = Date.now();
@@ -662,6 +741,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
   }
 
   dispose(): void {
+    this.notes?.dispose();
     this.disposed = true;
     for (const [bridgeId, handover] of this.handovers) this.dropHeld(bridgeId, handover);
     for (const id of [...this.shown.keys()]) this.forget(id);
