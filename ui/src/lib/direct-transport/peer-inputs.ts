@@ -67,7 +67,7 @@ export class PeerInputs {
     const writer = this.writers.get(sessionId);
     const before = this.before.get(sessionId);
     if (this.numbered === false) before?.unanswered();
-    for (const asked of before?.asks() ?? []) this.send({ kind: 'attach', sessionId, ...asked });
+    for (const asked of before?.asks() ?? []) this.send({ kind: 'attach', sessionId, ...asked, question: true });
     this.send({ kind: 'attach', sessionId, ...writer?.attach(this) });
     if (this.numbered === false) writer?.old(this);
   }

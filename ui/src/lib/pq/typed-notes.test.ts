@@ -131,7 +131,7 @@ it('says at most, when the computer of now does not number input', async () => {
 it('the number of the own input stays right after the question', async () => {
   const old = await typing('\r'.repeat(60), 50); await old.gone();
   const page = await opened(), line = page.connect(); line.both(); expect(page.missed).toMatchObject({ characters: 10 });
-  expect(line.attaches.map(({ sent }) => sent)).toEqual([60, 0]);
+  expect(line.attaches.map(({ sent, question }) => [sent, question])).toEqual([[60, true], [0, undefined]]);
   page.type('a'); line.both(); page.type('bcd'); line.up(1); line.down(); page.router.remove(B); page.connect().both(); page.router.sendHeld(S); page.line!.both();
   expect(computer.typed.join('')).toBe('\r'.repeat(50) + 'abcd');
 });

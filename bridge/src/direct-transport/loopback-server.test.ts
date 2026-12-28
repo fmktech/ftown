@@ -393,19 +393,17 @@ describe('LoopbackPeerServer numbered input', () => {
   });
 
   it('a page that asks for the writer of the page before it gets both answers, one screen, and its own numbers', async () => {
-    const delivers: Array<(screen: string) => void> = [];
-    const t = await numbered((_sessionId, deliver) => { delivers.push(deliver); });
+    let screens = 0;
+    const t = await numbered(() => { screens++; return 'SCREEN'; }); // ready at once: the case in which two went out
     try {
-      const old = await t.open(); old.attach(1, 0); assert.deepStrictEqual(await old.next(), written(1, 0));
+      const old = await t.open(); old.attach(1, 0); assert.deepStrictEqual(await old.next(), written(1, 0)); assert.strictEqual((await old.next()).kind, 'screen');
       for (let n = 1; n <= 5; n++) old.input(n, 'x');
       old.send({ kind: 'ping' }); assert.strictEqual((await old.next()).kind, 'pong');
       const page = await t.open(), OWN = 'writer-of-the-new-page';
-      page.attach(2 ** 41, 8); page.send({ kind: 'attach', sessionId: 'sess-1', writer: OWN, a: 1, sent: 0 });
+      page.send({ kind: 'attach', sessionId: 'sess-1', writer: WRITER, a: 2 ** 41, sent: 8, question: true }); page.send({ kind: 'attach', sessionId: 'sess-1', writer: OWN, a: 1, sent: 0 });
       assert.deepStrictEqual(await page.next(), written(2 ** 41, 5));
       assert.deepStrictEqual(await page.next(), { ...written(1, 0), writer: OWN });
-      while (delivers.length < 3) await new Promise(resolve => setImmediate(resolve));
-      for (const deliver of delivers.slice(1)) deliver('SCREEN');
-      assert.strictEqual((await page.next()).kind, 'screen');
+      assert.strictEqual((await page.next()).kind, 'screen'); assert.strictEqual(screens, 2);
       page.send({ kind: 'input', sessionId: 'sess-1', writer: OWN, n: 1, data: 'y' }); page.send({ kind: 'ping' }); assert.strictEqual((await page.next()).kind, 'pong');
       old.input(6, 'late'); old.send({ kind: 'ping' }); assert.strictEqual((await old.next()).kind, 'pong');
       t.h.loopback.sendOutput('sess-1', 'y'); const output = await page.next();
