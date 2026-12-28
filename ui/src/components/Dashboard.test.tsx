@@ -16,7 +16,7 @@ const state = vi.hoisted(() => ({
   bridges: [{ clientId: "client-a", bridgeId: "bridge-a", hostname: "alpha", connectedAt: "2026-10-16T00:00:00Z" }],
   activity: new Map<string, SessionActivity>(),
   lastActivity: new Map<string, { at: number; offset?: number }>(),
-  createSession: vi.fn().mockResolvedValue(undefined),
+  refreshSessions: vi.fn(), createSession: vi.fn().mockResolvedValue(undefined),
   handoffSession: vi.fn(),
   stopSession: vi.fn(),
   retrySession: vi.fn(),
@@ -50,7 +50,7 @@ vi.mock("@/hooks/useSessions", () => ({ useSessions: (_client: unknown, _user: u
   return {
   sessions: state.sessions, listing: state.listing, missingLists: state.missingLists, createSession: state.createSession, handoffSession: state.handoffSession, stopSession: state.stopSession,
   retrySession: state.retrySession, removeSession: state.removeSession,
-  renameSession: vi.fn(), setSessionParent: vi.fn(), refreshSessions: vi.fn(),
+  renameSession: vi.fn(), setSessionParent: vi.fn(), refreshSessions: state.refreshSessions,
   };
 } }));
 vi.mock("@/hooks/useBridgeRpc", () => ({ useBridgeRpc: () => ({ bridgeExec: state.bridgeExec,
@@ -2641,5 +2641,87 @@ describe("the map as the page", () => {
     await screen.findByRole("region", { name: "Map of your agents" });
     expect(screen.getByTestId("terminal")).toBe(terminal);
     expect(terminal.textContent).toBe("boss");
+  });
+});
+
+describe("the map as the page: nobody loses the way", () => {
+  const ON = "ftown:map2:user";
+  const listeners = new Set<(event: MessageEvent) => void>();
+  beforeEach(() => {
+    localStorage.setItem(ON, "true"); listeners.clear();
+    state.sessions = [session("boss", "Boss", { projectName: "Lantern" }), session("child", "Worker", { parentSessionId: "boss", projectName: "Lantern" })];
+    Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: { addEventListener: (_: string, run: (event: MessageEvent) => void) => listeners.add(run), removeEventListener: (_: string, run: (event: MessageEvent) => void) => listeners.delete(run), getRegistration: async () => undefined, ready: new Promise(() => {}) } });
+  });
+  afterEach(() => { localStorage.clear(); window.history.replaceState(null, "", "/"); Reflect.deleteProperty(navigator, "serviceWorker"); });
+  const start = async () => { const view = dashboard(); await screen.findByRole("button", { name: /^Boss, / }, { timeout: 10_000 }); return view; };
+  const covered = () => /(^| )hidden( |$)/.test(screen.getByTestId("terminal").closest("main")!.className);
+  const ask = () => { state.activity = new Map([["boss", { activity: "idle", attention: { type: "agent_needs_input", title: "Which port?", message: "", receivedAt: 1, attentionId: "att-1" } }]]); };
+  /** The agent is in front, with the bar that leads back. */
+  const opened = async () => {
+    await waitFor(() => { expect(screen.getByTestId("terminal").textContent).toBe("boss"); expect(within(screen.getByTestId("terminal-header")).getByRole("button", { name: "Back to the map" })).toBeTruthy(); }, { timeout: 10_000 });
+    expect(covered()).toBe(false);
+  };
+
+  it.each([["wide", {}], ["mobile", {}], ["wide", { attentionId: "att-1" }], ["mobile", { attentionId: "att-1" }]] as const)("%s: a notification brings its agent to the front, %o", async (layout, item) => {
+    useLayout(layout); ask(); await start();
+    await act(async () => { for (const run of [...listeners]) run({ data: { type: "ftown-open-session", sessionId: "boss", ...item } } as MessageEvent); });
+    await opened();
+  });
+  it.each([["wide", ""], ["mobile", ""], ["wide", "&attention=att-1"], ["mobile", "&attention=att-1"]] as const)("%s: a link brings its agent to the front, also when the list is quicker than the map: ?session=boss%s", async (layout, item) => {
+    useLayout(layout); ask(); window.history.replaceState(null, "", `/dashboard?session=boss${item}`);
+    dashboard(); await opened();
+    fireEvent.click(within(screen.getByTestId("terminal-header")).getByRole("button", { name: "Back to the map" }));
+    await waitFor(() => expect(covered()).toBe(true));
+    expect(window.location.search).toBe("");
+  });
+  it.each(["wide", "mobile"] as const)("%s: when the open agent is gone the map is there again and says who", async layout => {
+    useLayout(layout); const view = await start(); fireEvent.click(screen.getByRole("button", { name: /^Boss, / }));
+    state.sessions = [session("other", "Other")];
+    await act(async () => { view.rerender(cloneElement(view.shown)); });
+    await waitFor(() => expect(covered()).toBe(true));
+    expect(screen.getByText("Boss is no longer in the list.")).toBeTruthy();
+    fireEvent.click(await screen.findByRole("button", { name: /^Other, / }));
+    expect(covered()).toBe(false); expect(screen.queryByText("Boss is no longer in the list.")).toBeNull();
+  });
+  it.each(["wide", "mobile"] as const)("%s: a list that is missing is said, and can be asked for again", async layout => {
+    useLayout(layout); state.missingLists = new Map([["bridge-a", "failed"]]); await start();
+    const said = screen.getByText(/could not be loaded/); expect(said.closest(".m2")).not.toBeNull();
+    fireEvent.click(within(said.parentElement!).getByRole("button", { name: "Try again" })); expect(state.refreshSessions).toHaveBeenCalledWith("bridge-a");
+  });
+  it.each(["wide", "mobile"] as const)("%s: an empty map says why it is empty", async layout => {
+    useLayout(layout); state.sessions = []; state.listing = "silent"; const view = dashboard();
+    expect(await screen.findByText("The computers did not answer. Reconnect to try again.", {}, { timeout: 10_000 })).toBeTruthy();
+    state.listing = "done"; await act(async () => { view.rerender(cloneElement(view.shown)); });
+    expect(screen.getByText("No agents yet")).toBeTruthy();
+  });
+  it.each(["wide", "mobile"] as const)("%s: a reload with an agent that is not in the list yet shows the map, and then the agent", async layout => {
+    useLayout(layout); window.history.replaceState({ ftownMap: { at: "late", above: true } }, ""); const view = await start();
+    expect(screen.getByText("Opening the agent that was open…")).toBeTruthy(); expect(covered()).toBe(true);
+    state.sessions = [...state.sessions, session("late", "Late")]; await act(async () => { view.rerender(cloneElement(view.shown)); });
+    await waitFor(() => expect(covered()).toBe(false)); expect(screen.getByTestId("terminal").textContent).toBe("late");
+    expect(screen.queryByText("Opening the agent that was open…")).toBeNull();
+  });
+  it("can load the page again: in the menu, and where the map says it", async () => {
+    useLayout("wide"); state.sessions = []; state.listing = "silent"; dashboard();
+    expect(await screen.findByRole("button", { name: "Reconnect" }, { timeout: 10_000 })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Menu" })); expect(screen.getByRole("button", { name: /^Reconnect and refresh/ })).toBeTruthy();
+  });
+  it.each(["wide", "mobile"] as const)("%s: a lost line to the hub is said with its reason, and the computers are not called connected", async layout => {
+    useLayout(layout); const { shown, rerender } = await start();
+    expect(screen.getByRole("button", { name: /^Computers, all 1 connected/ })).toBeTruthy(); expect(screen.queryByText(/Solo hub/)).toBeNull();
+    await act(async () => { rerender(cloneElement(shown, { connectionStatus: "error", connectionError: "Solo access key expired." })); });
+    expect(await screen.findByText("No connection to your Solo hub. Solo access key expired.", {}, { timeout: 4_000 })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Computers, 1 of 1 offline/ })).toBeTruthy();
+    await act(async () => { rerender(cloneElement(shown)); });
+    expect(screen.queryByText(/Solo hub/)).toBeNull(); expect(screen.getByRole("button", { name: /^Computers, all 1 connected/ })).toBeTruthy();
+  });
+  it("closes how to connect a computer again", async () => {
+    useLayout("wide"); await start(); fireEvent.click(screen.getByRole("button", { name: "Menu" })); fireEvent.click(screen.getByRole("button", { name: "Connect a computer" }));
+    fireEvent.click(within(screen.getByText(/^Connect a computer:/)).getByRole("button", { name: "Close" })); expect(screen.queryByText(/^Connect a computer:/)).toBeNull();
+  });
+  it.each(["wide", "mobile"] as const)("%s: with all projects hidden the map says so and shows them again", async layout => {
+    useLayout(layout); state.sessions = [session("boss", "Boss", { projectName: "Lantern" })]; localStorage.setItem("ftown:hiddenProjects", JSON.stringify(["Lantern"]));
+    dashboard(); expect(await screen.findByText("All projects are hidden.", {}, { timeout: 10_000 })).toBeTruthy(); expect(screen.queryByText("No agents yet")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show them" })); expect(await screen.findByRole("button", { name: /^Boss, / })).toBeTruthy();
   });
 });

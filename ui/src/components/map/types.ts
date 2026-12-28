@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import type { SessionActivity } from "@/hooks/useAllSessionEvents";
 import type { Session } from "@/types";
 import type { InboxEntry } from "../SessionInbox";
@@ -97,7 +98,7 @@ export interface MapActions {
 export interface TileProps { tile: MapTile; detail: Detail; /** The arrow keys stand on it; Enter opens it. */ marked: boolean; actions: MapActions; onOpenNote: (note: MapNote, opener: HTMLElement) => void }
 export interface NoteProps { note: MapNote; /** The tile belongs to another agent: say whose note it is. */ foreign: boolean; onOpen: (note: MapNote, opener: HTMLElement) => void }
 export interface ProjectHeadProps { project: MapProject; detail: Detail; actions: MapActions }
-export interface PhoneListProps { model: MapModel; actions: MapActions; onOpenNote: (note: MapNote, opener: HTMLElement) => void }
+export interface PhoneListProps { model: MapModel; actions: MapActions; onOpenNote: (note: MapNote, opener: HTMLElement) => void; /** Computers whose agents are not known. */ about?: ReactNode; /** Why the list is empty. */ empty?: ReactNode }
 export interface BarsProps { waiting: MapModel["waiting"]; /** There is finished work nobody has seen. */ news: boolean; online: number; computers: number; actions: MapActions; onNext: (kind: keyof MapModel["waiting"]) => void; onFit: () => void; onZoom: (factor: number) => void; onSearch: () => void; onMenu: () => void; /** Whether every manager is folded. Missing when nobody has workers. */ workers?: "folded" | "shown"; onWorkers?: () => void }
 
 /** What the model is made of: all of it is on the page today. */

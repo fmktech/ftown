@@ -27,7 +27,7 @@ export function keptMark(): Record<string, Mark> | null {
   return mark && { [KEY]: mark };
 }
 
-export type MapProblem = "slow" | "failed";
+export type MapProblem = "slow" | "failed" | "stopped";
 export interface MapView {
   /** The map's code, once the map is the page. `null` on today's page. */
   Face: Face | null;
@@ -35,10 +35,11 @@ export interface MapView {
   waiting: boolean;
   problem: MapProblem | null;
   dismissProblem: () => void;
-  /** The map is seen, no agent. */
+  /** The map is seen, no agent. Also while an agent of a reload is not in the list yet: without it there is no bar and no way on. */
   atMap: boolean;
   turnOn: () => void;
-  turnOff: () => void;
+  /** `problem`: why, when it is not the person who does it. */
+  turnOff: (problem?: MapProblem) => void;
   toMap: () => void;
   /** An agent was opened, from wherever. */
   opened: (sessionId: string) => void;
@@ -56,16 +57,35 @@ export interface MapView {
 export function useMapView(account: string): MapView {
   const [on, setOn] = useState(false), [Face, setFace] = useState<Face | null>(null), [problem, setProblem] = useState<MapProblem | null>(null);
   const [waiting, setWaiting] = useState(() => typeof window !== "undefined" && mapIsOn(account)), [at, setAt] = useState<string | null>(null), [wanted, setWanted] = useState<string | null>(null), [count, setCount] = useState<number | null>(null), [frame, setFrame] = useState<TerminalFrame | undefined>();
-  const live = useRef({ on: false, at: null as string | null, asked: 0 });
+  const live = useRef({ on: false, at: null as string | null, asked: 0, loading: false, early: null as string | null });
   const place = useCallback((next: string | null) => { live.current.at = next; setAt(next); }, []);
+
+  const opened = useCallback((sessionId: string) => {
+    if (!live.current.on) {
+      // A link can be quicker than the map's code: the map then starts with that agent.
+      if (live.current.loading) live.current.early = sessionId;
+      return;
+    }
+    setWanted(null);
+    if (live.current.at === sessionId) return;
+    if (live.current.at === null) {
+      // Going back brings the old address back too: with the agent in it, the map would open that agent again.
+      const url = new URL(window.location.href);
+      url.searchParams.delete("session"); url.searchParams.delete("attention");
+      window.history.replaceState({ [KEY]: { at: null } }, "", `${url.pathname}${url.search}${url.hash}`);
+      window.history.pushState({ [KEY]: { at: sessionId, above: true } }, "");
+    } else window.history.replaceState({ [KEY]: { at: sessionId, ...(readMark()?.above && { above: true }) } }, "");
+    place(sessionId);
+  }, [place]);
 
   const start = useCallback((giveUp: boolean) => {
     const turn = ++live.current.asked;
+    live.current.loading = true; live.current.early = null;
     setProblem(null); setWaiting(giveUp);
     // Too late is too late: the page does not jump to the map while somebody already works in today's page.
     const end = (problem: MapProblem | null, face?: Face) => {
       if (turn !== live.current.asked) return;
-      live.current.asked++;
+      live.current.asked++; live.current.loading = false;
       window.clearTimeout(timer);
       setWaiting(false); setProblem(problem);
       if (!face) return;
@@ -74,11 +94,12 @@ export function useMapView(account: string): MapView {
       live.current.on = true; setOn(true); setFace(() => face);
       place(mark?.at ?? null); setWanted(mark?.at ?? null);
       storeMapOn(account, true);
+      if (live.current.early) opened(live.current.early);
     };
     const timer = giveUp ? window.setTimeout(() => end("slow"), GIVE_UP_MS) : 0;
     loadMap().then(face => end(null, face), () => end("failed"));
-  }, [account, place]);
-  useEffect(() => { if (mapIsOn(account)) start(true); return () => { live.current.asked++; }; }, [account, start]);
+  }, [account, place, opened]);
+  useEffect(() => { if (mapIsOn(account)) start(true); return () => { live.current.asked++; live.current.loading = false; }; }, [account, start]);
 
   useEffect(() => {
     if (!on) return;
@@ -93,33 +114,20 @@ export function useMapView(account: string): MapView {
     return () => window.clearTimeout(timer);
   }, [wanted, place]);
 
-  const opened = useCallback((sessionId: string) => {
-    if (!live.current.on) return;
-    setWanted(null);
-    if (live.current.at === sessionId) return;
-    if (live.current.at === null) {
-      // Going back brings the old address back too: with the agent in it, the map would open that agent again.
-      const url = new URL(window.location.href);
-      url.searchParams.delete("session"); url.searchParams.delete("attention");
-      window.history.replaceState({ [KEY]: { at: null } }, "", `${url.pathname}${url.search}${url.hash}`);
-      window.history.pushState({ [KEY]: { at: sessionId, above: true } }, "");
-    } else window.history.replaceState({ [KEY]: { at: sessionId, ...(readMark()?.above && { above: true }) } }, "");
-    place(sessionId);
-  }, [place]);
   const toMap = useCallback(() => {
     if (!live.current.on || live.current.at === null) return;
     const above = readMark()?.above;
     setWanted(null); place(null);
     if (above) window.history.back(); else window.history.replaceState({ [KEY]: { at: null } }, "");
   }, [place]);
-  const turnOff = useCallback(() => {
+  const turnOff = useCallback((problem: MapProblem | null = null) => {
     storeMapOn(account, false);
-    live.current.asked++; live.current.on = false;
-    setOn(false); setFace(null); setWaiting(false); setWanted(null); setCount(null); place(null);
+    live.current.asked++; live.current.on = live.current.loading = false;
+    setOn(false); setFace(null); setWaiting(false); setProblem(problem); setWanted(null); setCount(null); place(null);
     window.history.replaceState(null, "");
   }, [account, place]);
   const turnOn = useCallback(() => start(false), [start]), dismissProblem = useCallback(() => setProblem(null), []), arrived = useCallback(() => setWanted(null), []);
 
-  return useMemo(() => ({ Face: on ? Face : null, waiting, problem, dismissProblem, atMap: on && at === null, turnOn, turnOff, toMap, opened, wanted, arrived, count: on ? count : null, setCount, frame: on ? frame : undefined, setFrame }),
+  return useMemo(() => ({ Face: on ? Face : null, waiting, problem, dismissProblem, atMap: on && (at === null || wanted !== null), turnOn, turnOff, toMap, opened, wanted, arrived, count: on ? count : null, setCount, frame: on ? frame : undefined, setFrame }),
     [on, Face, waiting, problem, dismissProblem, at, turnOn, turnOff, toMap, opened, wanted, arrived, count, frame]);
 }

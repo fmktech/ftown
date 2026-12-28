@@ -30,12 +30,15 @@ export interface MapPageProps {
   surface: React.RefObject<SurfaceHandle | null>;
   camera?: Camera;
   onCamera?: (camera: Camera) => void;
+  /** Computers whose agents are not known, and why the map is empty. */
+  about?: React.ReactNode;
+  empty?: React.ReactNode;
   /** The agent that was open last. */
   last?: string;
 }
 
 /** The map with its bars and panels, from plain data: the page and the preview both draw this. */
-export function MapPage({ model, actions, look, hidden = false, phone, menu, onAllWorkers, inboxOpen, inbox, onSearch, notes, surface, camera, onCamera, last }: MapPageProps) {
+export function MapPage({ model, actions, look, hidden = false, phone, menu, onAllWorkers, inboxOpen, inbox, onSearch, notes, surface, camera, onCamera, last, about, empty }: MapPageProps) {
   const [menuOpen, setMenuOpen] = useState(false), [open, setOpen] = useState<{ note: MapNote; opener: HTMLElement }>();
   const onOpenNote = useCallback((note: MapNote, opener: HTMLElement) => setOpen({ note, opener }), []), closeNote = useCallback(() => setOpen(undefined), []);
   const page = useRef<HTMLDivElement>(null), turn = useRef<Partial<Record<keyof MapModel["waiting"], string>>>({});
@@ -88,12 +91,13 @@ export function MapPage({ model, actions, look, hidden = false, phone, menu, onA
   };
 
   return <div ref={page} className="m2 relative min-h-0 min-w-0 flex-1" data-look={look} style={{ display: hidden ? "none" : "block" }} aria-hidden={hidden} onKeyDown={key}>
-    {phone ? <PhoneList model={model} actions={actions} onOpenNote={onOpenNote} />
+    {phone ? <PhoneList model={model} actions={actions} onOpenNote={onOpenNote} about={about && <div className="m2-about m2-today">{about}</div>} empty={empty} />
       : <Surface ref={surface} model={model} actions={actions} onOpenNote={onOpenNote} Tile={Tile} ProjectHead={ProjectHead} camera={camera} onCamera={onCamera} last={last} />}
+    {!phone && (about || !model.projects.length) && <div className="m2-about m2-today">{about}{!model.projects.length && <div className="m2-nothing">{empty ?? "No agents yet"}</div>}</div>}
     <Bars waiting={model.waiting} news={news} online={menu.computers - menu.offline} computers={menu.computers} actions={actions} onNext={next} onFit={() => surface.current?.fit()} onZoom={factor => surface.current?.zoom(factor)}
       onSearch={onSearch} onMenu={() => setMenuOpen(open => !open)} workers={managers.length ? workers : undefined} onWorkers={() => onAllWorkers(workers === "folded")} />
     {menuOpen && !inboxOpen && <Menu {...menu} workers={workers} actions={menuActions} onClose={() => setMenuOpen(false)} />}
     {open && !hidden && !inboxOpen && <NotePanel key={open.note.key} {...open} model={model} actions={actions} inbox={notes} phone={phone} onClose={closeNote} />}
-    {inboxOpen && inbox}
+    {inboxOpen && !hidden && inbox}
   </div>;
 }

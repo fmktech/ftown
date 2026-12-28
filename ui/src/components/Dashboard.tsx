@@ -61,7 +61,7 @@ export function Dashboard(props: DashboardProps) {
       <AppUpdateNotice />
       <MapNotice view={view} />
 
-      <ConnectComputerBar c={c} />
+      <ConnectComputerBar c={c} onClose={map ? () => c.setShowToken(false) : undefined} />
 
       {map && (covered || isDesktop) ? null : <PhoneTabs c={c} map={map} count={view.count} />}
 

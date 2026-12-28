@@ -382,6 +382,7 @@ export function useDashboardController({ client, connectionStatus, connectionErr
     if (!target) return;
     setOpenBoard(null);
     setSelectedSessionId(target.selectSessionId);
+    view?.opened(target.selectSessionId);
     clearHiddenAttention();
     setInboxOpen(false);
     // An item that is not loaded yet may belong to a child that is not listed yet either: keep waiting for it.
@@ -398,7 +399,7 @@ export function useDashboardController({ client, connectionStatus, connectionErr
       }
     }
     setPendingAttention(null);
-  }, [pendingAttention, inbox, sessions]);
+  }, [pendingAttention, inbox, sessions, view?.opened]);
 
   // The awaited item is the selected session's own: its own pane shows it.
   const ownAttentionId = selectedWaitingEntry?.notice.attentionId;

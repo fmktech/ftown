@@ -53,11 +53,12 @@ function Project({ project, model, actions, onOpenNote }: { project: MapProject;
 }
 
 /** The map on a phone: first what waits, then the projects below each other. */
-export function PhoneList({ model, actions, onOpenNote }: PhoneListProps) {
+export function PhoneList({ model, actions, onOpenNote, about, empty }: PhoneListProps) {
   const notes = [...model.tiles.values()].flatMap(tile => tile.notes.filter(waits)), waiting = WAITS.flatMap(kind => notes.filter(note => note.kind === kind));
   return <div className="m2-phone" role="region" aria-label="List of your agents">
+    {about}
     {waiting.length > 0 && <section aria-label="Waits for you" className="m2-waiting"><h2>Waits for you</h2>{waiting.map(note => <Note key={note.key} note={note} foreign onOpen={onOpenNote} />)}</section>}
     {model.projects.map(project => <Project key={project.name} project={project} model={model} actions={actions} onOpenNote={onOpenNote} />)}
-    {!model.projects.length && <p className="m2-empty">No agents yet</p>}
+    {!model.projects.length && <div className="m2-empty">{empty ?? "No agents yet"}</div>}
   </div>;
 }

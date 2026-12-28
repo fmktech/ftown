@@ -1,16 +1,20 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Component, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import type { DashboardController } from "@/hooks/dashboard/useDashboardController";
 import type { MapFaceProps } from "@/hooks/dashboard/useMapView";
 import { stringSetCodec, usePersistentState } from "@/lib/use-persistent-state";
 import type { Session } from "@/types";
 import { isFinishedNotice } from "../../../../bridge/src/finished-notice";
 import { inboxItemKey, isWithParent } from "../SessionInbox";
+import { CloudConnectionNotice } from "../CloudConnectionNotice";
+import { ListsNotThere, nothingYet } from "../MissingLists";
 import { openSessionJump } from "../SessionJump";
 import { useProjectDialogs, useSessionMenu } from "../SessionMenus";
 import { CopyStartDetails } from "../StartGuard";
 import { CopyModeSetting } from "../TerminalClipboardNotices";
 import { AnswerBand, type AnswerBandProps } from "./AnswerBand";
+import { Icon } from "./icons";
 import { InboxPanel } from "./InboxPanel";
 import { MapPage } from "./MapPage";
 import { StageBar, type StageBarProps } from "./StageBar";
@@ -20,8 +24,20 @@ import { useMapModel } from "./useMapModel";
 
 const NONE: ReadonlySet<string> = new Set();
 
+/** An error in the map must not take the page with it, nor come again with each reload: today's page is there instead. */
+class Net extends Component<{ onError: () => void; children: ReactNode }, { broken: boolean }> {
+  state = { broken: false };
+  static getDerivedStateFromError() { return { broken: true }; }
+  componentDidCatch() { this.props.onError(); }
+  render() { return this.state.broken ? null : this.props.children; }
+}
+export function MapFace(props: MapFaceProps) {
+  const { turnOff } = props.view;
+  return <Net onError={() => turnOff("stopped")}><WholeMap {...props} /></Net>;
+}
+
 /** The map as the page. It stands where today's page has its list, so that the terminal beside it is never built anew. */
-export function MapFace({ c, view, hidden, inbox }: MapFaceProps) {
+function WholeMap({ c, view, hidden, inbox }: MapFaceProps) {
   const { accountId, userId, handleSelectSession, handleReviewPullRequest, isDesktop, selectedSessionId } = c;
   const store = `ftown:map2:${accountId ?? userId}`;
   const [unfolded, setUnfolded] = usePersistentState<Set<string>>(`${store}:unfolded`, NONE as Set<string>, stringSetCodec);
@@ -49,6 +65,12 @@ export function MapFace({ c, view, hidden, inbox }: MapFaceProps) {
     if (selectedSessionId !== wanted) handleSelectSession(wanted);
     arrived();
   }, [there, wanted, selectedSessionId, handleSelectSession, arrived]);
+  // The open agent was removed or left its list: without one there is no bar, so no way back.
+  const { atMap, toMap } = view, lost = !atMap && !wanted && !selectedSessionId && !c.openBoard;
+  const openName = useRef<string | null>(null), [gone, setGone] = useState<string | null>(null);
+  if (c.selectedSession) openName.current = c.selectedSession.name || c.selectedSession.prompt?.slice(0, 36) || "The open agent";
+  useEffect(() => { if (lost) { setGone(openName.current); toMap(); } }, [lost, toMap]);
+  useEffect(() => { if (selectedSessionId) setGone(null); }, [selectedSessionId]);
   // Coming back: the focus leaves the hidden terminal, or the map's letters would go to its program.
   const before = useRef(hidden);
   useEffect(() => {
@@ -100,14 +122,19 @@ export function MapFace({ c, view, hidden, inbox }: MapFaceProps) {
   }), [openMenu, setUnfolded]);
   const menuActions = useMemo(() => ({
     openComputers: () => now.current.c.setShowBridges(true), openSkills: () => now.current.c.setShowSkills(true), openSecurity: () => now.current.c.openSecurity(),
-    connectComputer: () => now.current.c.setShowToken(true), newProject: () => now.current.dialogs.openCreate(), showProject: (name: string) => now.current.c.projectGroups.toggleProject(name),
+    connectComputer: () => now.current.c.setShowToken(true), reconnect: reload, newProject: () => now.current.dialogs.openCreate(), showProject: (name: string) => now.current.c.projectGroups.toggleProject(name),
     openList: () => now.current.leave(), leave: () => now.current.c.onDisconnect?.(),
   }), []);
   const allWorkers = useCallback((shown: boolean) => setUnfolded(shown ? new Set(now.current.c.sessions.flatMap(session => session.parentSessionId ?? [])) : new Set()), [setUnfolded]);
 
   const look = useDark() ? "dark" : "light", tile = selectedSessionId ? tileOf(selectedSessionId) : undefined, own = c.sessionActionProps;
-  const bar = useState(createLive<BarProps>)[0], band = useState(createLive<AnswerBandProps>)[0], { setFrame, toMap } = view;
-  useLayoutEffect(() => { setFrame({ bar: now => <LiveBar live={bar} now={now} />, band: <LiveBand live={band} /> }); return () => setFrame(undefined); }, [bar, band, setFrame]);
+  const bar = useState(createLive<BarProps>)[0], band = useState(createLive<AnswerBandProps>)[0], { setFrame } = view;
+  const { turnOff } = view;
+  useLayoutEffect(() => {
+    const net = (part: ReactNode) => <Net onError={() => turnOff("stopped")}>{part}</Net>;
+    setFrame({ bar: now => net(<LiveBar live={bar} now={now} />), band: net(<LiveBand live={band} />) });
+    return () => setFrame(undefined);
+  }, [bar, band, setFrame, turnOff]);
   const others = (["question", "review", "stuck"] as const).reduce((sum, kind) => sum + model.waiting[kind].filter(id => id !== selectedSessionId).length, 0);
   // Finished news is no question: it stays in the inbox.
   const asked = entries.filter(entry => entry.session.id === selectedSessionId && !isFinishedNotice(entry.notice)).sort((a, b) => Number(isWithParent(a.notice)) - Number(isWithParent(b.notice)));
@@ -117,18 +144,44 @@ export function MapFace({ c, view, hidden, inbox }: MapFaceProps) {
       onTerminal: () => { if (isDesktop) c.terminalRef.current?.focus(); /* On a phone that would raise the keyboard. */ } } : undefined);
   });
 
+  const hiddenProjects = [...projectGroups.hiddenProjects].filter(name => projectGroups.projects.has(name)), missing = nothingYet(c);
+  const empty = missing ? <>{missing}{!c.connecting && <button type="button" className="m2-way" onClick={reload}>Reconnect</button>}</>
+    : hiddenProjects.length ? <>All projects are hidden.<button type="button" className="m2-way" onClick={() => { for (const name of hiddenProjects) projectGroups.toggleProject(name); }}>Show them</button></> : undefined;
+
   /** The keyboard goes back to the terminal; on a phone that would open the keys. */
   const closeInbox = () => { inbox.onClose(); if (isDesktop) requestAnimationFrame(() => c.terminalRef.current?.focus()); };
 
   return <>
-    <MapPage model={model} actions={actions} look={look} hidden={hidden} phone={!isDesktop} surface={surface} camera={camera} onCamera={keepCamera} last={selectedSessionId ?? undefined}
+    <MapPage model={model} actions={actions} look={look} hidden={hidden} phone={!isDesktop} surface={surface} camera={camera} onCamera={keepCamera} last={selectedSessionId ?? undefined} about={<>{!c.workspaceComputers && <Line c={c} />}{wanted && <p role="status" className="m2-nothing">Opening the agent that was open…</p>}<ListsNotThere c={c} />{gone && <Gone name={gone} onClose={() => setGone(null)} />}</>} empty={empty}
       notes={inbox} onSearch={openSessionJump} onAllWorkers={allWorkers} inboxOpen={c.inboxOpen} inbox={<InboxPanel {...inbox} />}
-      menu={{ computers: c.computerCount, offline: Math.max(0, c.computerCount - c.onlineComputers), updates: c.updateIds.filter(id => c.updates.get(id).status?.availability === "available").length,
-        hiddenProjects: [...projectGroups.hiddenProjects].filter(name => projectGroups.projects.has(name)), leaveLabel: c.workspaceComputers ? "Return to computers" : c.localMode ? "Forget this browser" : "Disconnect",
+      menu={{ computers: c.computerCount, offline: Math.max(0, c.computerCount - (c.workspaceComputers || c.connectionStatus === "connected" ? c.onlineComputers : c.directlyReachableBridgeIds.size)), updates: c.updateIds.filter(id => c.updates.get(id).status?.availability === "available").length,
+        hiddenProjects, leaveLabel: c.workspaceComputers ? "Return to computers" : c.localMode ? "Forget this browser" : "Disconnect",
         settings: <><CopyModeSetting clipboard={c.sessionClipboard} className="min-h-11" /><CopyStartDetails /></>, actions: c.localMode ? { ...menuActions, connectComputer: undefined } : menuActions }} />
     {hidden && c.inboxOpen && <div className="m2 m2-over-terminal" data-look={look}><InboxPanel {...inbox} onClose={closeInbox} /></div>}
     {sessionMenu}{dialogs.settings}{dialogs.create}
   </>;
+}
+
+/** A lost line to the hub, or to this computer, stands in the header of today's page. With a workspace each computer says it for itself. */
+function Line({ c: { connectionError, connectionStatus, centrifugoUrl, directlyReachableBridgeIds, localMode, token } }: { c: DashboardController }) {
+  const connected = connectionStatus === "connected", [shown, setShown] = useState(false);
+  // Every start is without a line for a moment.
+  useEffect(() => {
+    if (connected) { setShown(false); return; }
+    const timer = setTimeout(() => setShown(true), 2_000);
+    return () => clearTimeout(timer);
+  }, [connected]);
+  const words = localMode ? "This computer does not answer." : connectionStatus === "connecting" ? "Connecting to your Solo hub…" : "No connection to your Solo hub.";
+  // It also takes notes of broken connections, so it is there while all is well.
+  return <div className="m2-gone" hidden={!shown}>
+    <p role="status">{shown && <>{words}{connectionError && ` ${connectionError}`}</>}</p>
+    {!localMode && <CloudConnectionNotice connectionStatus={connectionStatus} connectionError={connectionError} centrifugoUrl={centrifugoUrl} token={token} onRetry={reload} directBridgeCount={directlyReachableBridgeIds.size}><span className="m2-way">Details</span></CloudConnectionNotice>}
+    <button type="button" className="m2-way" onClick={reload}>Reconnect</button>
+  </div>;
+}
+const reload = () => window.location.reload();
+function Gone({ name, onClose }: { name: string; onClose: () => void }) {
+  return <div className="m2-gone"><p role="status">{name} is no longer in the list.</p><button type="button" className="m2-button" aria-label="Close" title="Close" onClick={onClose}><Icon name="close" /></button></div>;
 }
 
 type BarProps = Omit<StageBarProps, "now">;
