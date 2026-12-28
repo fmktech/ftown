@@ -1240,7 +1240,7 @@ export function SessionList({
               })}><span aria-hidden="true">{collapsedProjects.has(project) ? "▸ " : "▾ "}</span>{project || "No project"}</button>
             <div className={`flex items-center gap-1 ${hosted.length > 1 ? "min-w-0" : "shrink-0"}`}>
               {project && boards && (hosted.length ? hosted.map(board =>
-                <button key={board.bridgeId + board.id} data-project-board="" aria-pressed={boards.activeProjectId === board.id} type="button" className={`btn-ghost touch-size ${hosted.length > 1 ? "min-w-0 truncate" : ""}`} aria-label={`Open board for ${project} on ${bridgeIdentities?.get(board.bridgeId)?.name || board.bridgeId}`}
+                <button key={board.bridgeId + board.id} data-project-board="" aria-pressed={boards.activeProjectId === board.id} type="button" className={`btn-ghost touch-size ${hosted.length > 1 ? "min-w-0 truncate" : ""}`} title={hosted.length > 1 ? `Board on ${bridgeIdentities?.get(board.bridgeId)?.name || board.bridgeId}` : undefined} aria-label={`Open board for ${project} on ${bridgeIdentities?.get(board.bridgeId)?.name || board.bridgeId}`}
                   onClick={() => boards.open(board)}>Board{hosted.length > 1 ? " · " + (bridgeIdentities?.get(board.bridgeId)?.name || board.bridgeId) : ""}</button>
               ) : <button className="btn-ghost touch-size" type="button" aria-label={`Set up board for ${project}`}
                 onClick={() => { setAdopting(project); setNewProject(project); setMoveError(null); }}>Board</button>)}
