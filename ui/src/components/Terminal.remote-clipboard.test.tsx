@@ -223,6 +223,7 @@ describe("paste", () => {
     let first = true;
     const t = setup({ handler: command => first ? (first = false, new Promise(() => {})) : stored(command) });
     t.paste("", [picture()]); await notice("Sending image to linux-box…"); t.paste("", [picture()]);
+    await waitFor(() => expect(t.commands).toHaveLength(1)); // cancelled before that, the first command would be the second paste's
     fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
     await notice("Image pasted"); expect(t.bytes()).toHaveLength(1);
   });
@@ -241,7 +242,11 @@ describe("paste", () => {
     const t = setup({ retryDelayMs: 1000, handler: async command => ({ requestId: command.requestId, success: false, error: "RAW", data: { code: "no_data_connection" } }) });
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     try {
-      t.paste("", [picture()]); await act(() => new Promise<void>(resolve => { setImmediate(resolve); }));
+      t.paste("", [picture()]);
+      // Reading the image and its checksum take real time. The artificial clock may only run once the first try has gone.
+      const until = performance.now() + 10_000; // real time: without a first try the test ends here, and gives the clock back
+      while (!t.commands.length && performance.now() < until) await act(() => new Promise<void>(resolve => { setImmediate(resolve); }));
+      expect(t.commands).not.toHaveLength(0);
       const pass = async (ms: number) => { for (let i = 0; i < ms; i += 500) await act(() => vi.advanceTimersByTimeAsync(500)); };
       await pass(60_000); expect(screen.getByText("Sending image to linux-box…")).toBeTruthy();
       await pass(20_000); expect(screen.getByText("linux-box cannot be reached. The image was not pasted.")).toBeTruthy();
