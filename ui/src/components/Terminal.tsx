@@ -59,7 +59,7 @@ interface TerminalProps {
   /** The computer is dialled again only after some time; `asked`: sooner, because somebody pressed the button or typed. */
   waiting?: "long" | "asked" | false;
   onHurry?: () => void;
-  /** Another number: another connection to the computer. The terminal stays and asks for its screen anew. */
+  /** Another number: another connection to the computer. The terminal stays; `transport` keeps its subscription and asks the new connection for the screen. */
   connection?: number;
   /** Set on a phone: the session bar is then one line, and `menu` shows the details that do not fit. */
   phoneBar?: { status: ReactNode; menu: (details: string[]) => ReactNode };
@@ -280,7 +280,11 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
     }, 120);
   };
 
-  const { subscribe, sendInput, sendResize, mode, fallbackReason, stalled, inputNotice, lostInput, noteUnsentInput, dismissInputNotice } = useTerminal(transport, sessionId, bridgeId, handleOutput, handleScreen, liveTransport);
+  const { subscribe, resume, opening, sendInput, sendResize, mode, fallbackReason, stalled, inputNotice, lostInput, noteUnsentInput, dismissInputNotice } = useTerminal(transport, sessionId, bridgeId, handleOutput, handleScreen, liveTransport);
+  /** The transport has asked a new connection for the screen, see `opening`. */
+  const openedRef = useRef(false);
+  const askedBeforeRef = useRef(0);
+  const openingRef = useRef<() => TerminalSize | undefined>(() => undefined);
   const [held, setHeld] = useState<HeldInputView | null>(null);
   const [missed, setMissed] = useState<MissedInputView | null>(null);
   /** Connected again, and the screen is still the one from before. */
@@ -307,13 +311,14 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
     if (!sessionId || !bridgeId || !liveTransport?.showTerminal) return;
     const hide = liveTransport.showTerminal(sessionId, bridgeId, {
       screen: () => xtermRef.current && drawnRef.current ? screenState(xtermRef.current) : null,
+      opening: () => openingRef.current(),
       drawn: done => { xtermRef.current?.write("", done); },
       heldInput: setHeld,
       missedInput: setMissed,
       loading: setLoading,
       unsent: notice => noteUnsentRef.current(notice),
     });
-    return () => { hide(); setHeld(null); setMissed(null); setLoading(false); };
+    return () => { hide(); openedRef.current = false; setHeld(null); setMissed(null); setLoading(false); };
   }, [liveTransport, sessionId, bridgeId]);
   const ended = !isRunning && !offlineNotice;
   useEffect(() => { if (ended && sessionId) liveTransport?.discardHeld?.(sessionId); }, [ended, liveTransport, sessionId]);
@@ -334,8 +339,10 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
     else sendInput(data);
     if (connected && isLoneInterrupt(data)) onInterruptRef.current?.();
   };
+  /** The size the computer was told last. */
+  const saidRef = useRef<TerminalSize | undefined>(undefined);
   const sendResizeRef = useRef(sendResize);
-  sendResizeRef.current = sendResize;
+  sendResizeRef.current = (cols, rows) => { if (transport) saidRef.current = { cols, rows }; sendResize(cols, rows); };
 
   const showPasteNotice = clipboard?.showPasteNotice;
   const hidePasteNotice = useCallback(() => showPasteNotice?.(null), [showPasteNotice]);
@@ -413,6 +420,16 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
   const fitAndSyncResize = () => {
     const size = fit();
     if (size && sessionIdRef.current) saySize(size.cols, size.rows);
+  };
+
+  openingRef.current = () => {
+    opening();
+    const size = saidRef.current = fit();
+    openedRef.current = screenDueRef.current = true;
+    // The screen may come before the computer counts as online here: until then no size can be said.
+    sizeDueRef.current = !size || !!offlineNotice;
+    redrawDueRef.current = false;
+    return size;
   };
 
   useImperativeHandle(ref, () => ({
@@ -698,13 +715,23 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
 
     const term = xtermRef.current;
 
-    // subscribe() tears down any previous subscription itself; the transport
-    // attaches and delivers a full `screen` resync before incremental output.
-    screenDueRef.current = true;
-    const size = fit();
-    sizeDueRef.current = !size;
-    redrawDueRef.current = false;
-    subscribe(size);
+    const size = fit(), opened = openedRef.current && askedBeforeRef.current === asked;
+    openedRef.current = false;
+    askedBeforeRef.current = asked;
+    if (opened) {
+      // The transport has asked the new connection for the screen. A second question would bring a second screen, and hold typing until then.
+      resume();
+      if (size && (redrawDueRef.current || saidRef.current?.cols !== size.cols || saidRef.current.rows !== size.rows)) saySize(size.cols, size.rows);
+      else sizeDueRef.current = !size;
+    } else {
+      // subscribe() tears down any previous subscription itself; the transport
+      // attaches and delivers a full `screen` resync before incremental output.
+      screenDueRef.current = true;
+      sizeDueRef.current = !size;
+      redrawDueRef.current = false;
+      saidRef.current = size;
+      subscribe(size);
+    }
 
     // Wire xterm input to the transport
     const dataDisposable = term.onData((data) => {
@@ -720,7 +747,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
       resizeDisposable.dispose();
       cancelRedraw();
     };
-  }, [transport, connectionNumber, asked, sessionId, bridgeId, subscribe]);
+  }, [transport, connectionNumber, asked, sessionId, bridgeId, subscribe, resume]);
 
   // An offline computer is not attached to, but whoever types must learn that it goes nowhere. So xterm keeps taking input
   // (no disableStdin); sendInputRef drops it.

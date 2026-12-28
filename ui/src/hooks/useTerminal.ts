@@ -6,6 +6,10 @@ import { FallbackReason, LostInput, TerminalInputEvent, TerminalInputNotice, Ter
 interface UseTerminalResult {
   /** `size` of the terminal on the page, if it has one yet. */
   subscribe: (size?: TerminalSize) => void;
+  /** Instead of `subscribe`, when the subscription still stands and the transport has asked the new connection itself. */
+  resume: () => void;
+  /** The transport is about to ask a new connection. What the one before did not answer no longer counts. */
+  opening: () => void;
   /** `typed` false: made by the terminal out of scrolling, not missed when it is lost. */
   sendInput: (data: string, typed?: boolean) => void;
   sendResize: (cols: number, rows: number) => void;
@@ -89,6 +93,14 @@ export function useTerminal(
     setFallbackReason(transport.getFallbackReason(sessionId));
   }, [transport, sessionId, bridgeId, cleanup, onInputEvent, setInputState]);
 
+  const resume = useCallback(() => {
+    if (!transport || !sessionId) return;
+    setMode(transport.getMode(sessionId));
+    setFallbackReason(transport.getFallbackReason(sessionId));
+  }, [transport, sessionId]);
+
+  const opening = useCallback(() => { if (sessionId) setInputState(sessionId, { stalled: false }); }, [sessionId, setInputState]);
+
   // Track mode transitions (e.g. direct <-> centrifugo fallback) for this session.
   useEffect(() => {
     if (!transport || !sessionId) return undefined;
@@ -100,11 +112,8 @@ export function useTerminal(
     });
   }, [transport, sessionId]);
 
-  useEffect(() => {
-    return () => {
-      cleanup();
-    };
-  }, [cleanup]);
+  // Also while `transport` is withheld: a connection that comes back would bring the screen of the session before.
+  useEffect(() => cleanup, [sessionId, bridgeId, cleanup]);
 
   const sendInput = useCallback(
     (data: string, typed?: boolean) => {
@@ -145,5 +154,5 @@ export function useTerminal(
   const inputState = sessionId ? inputStates[sessionId] : undefined;
   const stalled = !!inputState?.stalled && mode !== "unavailable", inputNotice = inputState?.notice ?? null;
 
-  return { subscribe, sendInput, sendResize, mode, fallbackReason, stalled, inputNotice, lostInput, noteUnsentInput, dismissInputNotice };
+  return { subscribe, resume, opening, sendInput, sendResize, mode, fallbackReason, stalled, inputNotice, lostInput, noteUnsentInput, dismissInputNotice };
 }

@@ -102,8 +102,8 @@ interface Selection {
 /**
  * Owns one transport per authenticated bridge. React can keep this router stable
  * across connections and supply the selected owner's path as Terminal.workspacePath.
- * Replace the owner's transport on reconnect to request a fresh screen. Give Terminal
- * the number of the connection, so its subscription and initial resize run again.
+ * Replace the owner's transport on reconnect: that asks for a fresh screen, once, with the size of the terminal. Give Terminal
+ * the number of the connection, so that it does not ask as well.
  */
 export class WorkspaceTerminalTransport implements TerminalTransportApi {
   private bridges = new Map<string, Bridge>();
@@ -269,7 +269,8 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     for (const shown of this.shown.values()) if (shown.bridgeId === bridgeId && shown.old) shown.terminal.loading?.(true);
     for (const selection of this.selections.values()) {
       if (selection.bridgeId !== bridgeId) continue;
-      this.attach(selection, transport);
+      const shown = this.shown.get(selection.sessionId);
+      this.attach(selection, transport, shown?.bridgeId === bridgeId ? shown.terminal.opening?.() : undefined);
       this.notifyMode(selection.sessionId, this.getMode(selection.sessionId));
     }
   }
@@ -765,7 +766,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     return !!this.shown.get(id)?.held.view || !!this.writers.get(id)?.unconfirmed || !!this.handoverOf(id)?.held.some(input => input.id === id);
   }
 
-  /** `size`: only from a terminal that subscribes. That is also one the page builds anew after its connection was replaced; the router itself says none. */
+  /** `size`: from the terminal on the page, so that one question for the screen is enough. */
   private attach(selection: Selection, transport: TerminalTransportApi, size?: TerminalSize): void {
     const { sessionId, bridgeId, handlers } = selection;
     const current = () => this.selections.get(sessionId) === selection && this.owner(sessionId) === transport;
