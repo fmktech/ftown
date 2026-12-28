@@ -1,0 +1,14 @@
+"use client";
+
+import type { MapView } from "@/hooks/dashboard/useMapView";
+
+/** Says why today's page is here although the map is switched on. */
+export function MapNotice({ view: { problem, turnOn, dismissProblem } }: { view: MapView }) {
+  if (!problem) return null;
+  return <div role="status" className="flex shrink-0 flex-wrap items-center gap-3 border-b border-[var(--border-muted)] bg-[var(--bg-surface)] px-4 py-2 text-sm">
+    <span className="mr-auto">{problem === "slow" ? "The map takes long to load." : "The map could not be loaded. After an update, load the page again."}</span>
+    <button type="button" className="btn-accent min-h-11 px-4" onClick={turnOn}>Try again</button>
+    {problem === "failed" && <button type="button" className="btn-ghost min-h-11 px-4" onClick={() => window.location.reload()}>Load page again</button>}
+    <button type="button" className="btn-ghost min-h-11 px-4" onClick={dismissProblem}>Not now</button>
+  </div>;
+}

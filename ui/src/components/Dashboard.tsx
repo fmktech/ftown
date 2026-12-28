@@ -7,20 +7,23 @@ import { DashboardDialogs } from "./DashboardDialogs";
 import { PhoneTabs } from "./PhoneTabs";
 import { ProjectBoardPanel } from "./ProjectBoardPanel";
 import { PullRequestStatusProvider } from "./PullRequestStatusProvider";
-import { SessionInboxPage } from "./SessionInbox";
+import { type InboxEntry, SessionInboxPage } from "./SessionInbox";
 import { SessionStage } from "./SessionStage";
 import { TerminalCopySheet } from "./TerminalCopySheet";
 import { TodayHeader } from "./TodayHeader";
 import { TodaySidebar } from "./TodaySidebar";
 import { WorkspaceNotifications } from "./WorkspaceNotifications";
 import { type DashboardProps, useDashboardController } from "@/hooks/dashboard/useDashboardController";
+import { useMapView } from "@/hooks/dashboard/useMapView";
+import { MapNotice } from "./MapNotice";
 
 export { deriveCurrentComputerIds } from "@/hooks/dashboard/useComputers";
 export { trackIdleSince } from "@/hooks/dashboard/useDashboardController";
 
 /** One page: what it knows and does is in the controller, this is where its parts stand. */
 export function Dashboard(props: DashboardProps) {
-  const c = useDashboardController(props);
+  const view = useMapView(props.accountId ?? props.userId);
+  const c = useDashboardController(props, view);
   const {
     accountId, activeBridgeIds, answerInbox, boardLinkError, bridgeIdentities, clearSessionAttention, commandReadyIds, connectionStatus, connections, copySheetText,
     describeClosed, focusOpenedSessionRef, handleCopySheetClose, handleSelectSession, inbox, inboxOpen, isDesktop, lockedComputer, mobileTab, notice,
@@ -28,6 +31,15 @@ export function Dashboard(props: DashboardProps) {
     rpc, scheduleTerminalRenderAdjustment, securityBridges, sessions, setBoardLinkError, setInboxOpen, setLaunchTicket, setMobileTab, setOpenBoard, setSessionDefaults,
     setShowNewSession, setUpdateBridgeId, updateIds, userId, waitingCount, workspaceById, workspaceComputers,
   } = c;
+  /** The map is the page. Header, tabs and list are left out at their place, so that the terminal keeps its own. */
+  const map = view.Face !== null || view.waiting;
+  const covered = map && view.atMap && !openBoard;
+  const inboxPage = { entries: inbox, describeClosed, onReply: replyToInbox, onAnswer: answerInbox,
+    notificationSettings: workspaceComputers && <WorkspaceNotifications key={userId} workspaceId={userId}
+      entries={inbox} waitingCount={view.count ?? waitingCount} openInbox={openInboxFromNotification} />,
+    onClose: () => { restoreInboxFocusRef.current = true; setInboxOpen(false); scheduleTerminalRenderAdjustment(); },
+    onOpenSession: (id: string) => { focusOpenedSessionRef.current = true; handleSelectSession(id); scheduleTerminalRenderAdjustment(); },
+    onDismiss: (entry: InboxEntry) => clearSessionAttention(entry.session.id, entry.notice) };
   return (
     <AttentionDraftsProvider>
     <PullRequestStatusProvider send={rpc.sendCommand} sessions={projectSessions} readyBridgeIds={readyBridges.map(b => b.bridgeId)} connected={connectionStatus === "connected" || commandReadyIds.size > 0}>
@@ -38,7 +50,7 @@ export function Dashboard(props: DashboardProps) {
     >
       {boardLinkError && <div role="alert" className="flex justify-between p-2 text-sm">{boardLinkError}
         <button className="btn-ghost" onClick={() => setBoardLinkError("")}>Dismiss</button></div>}
-      <TodayHeader c={c} />
+      {map ? null : <TodayHeader c={c} onMap={view.turnOn} />}
 
       {lockedComputer && onConnectWorkspaceBridge && <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-muted)] bg-[var(--bg-surface)] px-4 py-2">
         <p role="status" className="text-sm">{lockedComputer.label} requires a fresh passkey confirmation.</p>
@@ -47,17 +59,18 @@ export function Dashboard(props: DashboardProps) {
       </div>}
       {notice}
       <AppUpdateNotice />
+      <MapNotice view={view} />
 
       <ConnectComputerBar c={c} />
 
-      <PhoneTabs c={c} />
+      {map && (covered || isDesktop) ? null : <PhoneTabs c={c} map={map} count={view.count} />}
 
       {/* ── Main Layout ── */}
       <div className="flex-1 flex min-h-0">
-        <TodaySidebar c={c} />
+        {map ? view.Face && <view.Face c={c} view={view} hidden={!covered} inbox={inboxPage} /> : <TodaySidebar c={c} />}
 
         {/* Terminal area */}
-        <main aria-hidden={!isDesktop && mobileTab === "sessions" && !inboxOpen && !openBoard} className={`flex-1 flex-col min-h-0 min-w-0 ${mobileTab !== "sessions" || inboxOpen || openBoard ? "flex" : "hidden"} md:flex`}>
+        <main aria-hidden={map ? covered || view.waiting : !isDesktop && mobileTab === "sessions" && !inboxOpen && !openBoard} className={`flex-1 flex-col min-h-0 min-w-0 ${map ? covered || view.waiting ? "hidden" : "flex" : `${mobileTab !== "sessions" || inboxOpen || openBoard ? "flex" : "hidden"} md:flex`}`}>
           {openBoard && <ProjectBoardPanel key={`${openBoard.id}:${openBoard.bridgeId}`} project={openBoard} onOpenUpdates={() => setUpdateBridgeId(openBoard.bridgeId)}
             unavailableMessage={connectionStatus !== "connected" ? "Dashboard disconnected" : activeBridgeIds.has(openBoard.bridgeId) ? (accountId ? "Home computer online · no data connection" : "Waiting for a secure connection to the home computer") : "Home computer offline"}
             online={updateIds.includes(openBoard.bridgeId)} connection={connections.get(openBoard.bridgeId)}
@@ -76,11 +89,9 @@ export function Dashboard(props: DashboardProps) {
               requestAnimationFrame(() => trigger?.focus());
               scheduleTerminalRenderAdjustment();
             }} />}
-          <SessionInboxPage entries={inbox} describeClosed={describeClosed} open={inboxOpen}
-            notificationSettings={workspaceComputers && <WorkspaceNotifications key={userId} workspaceId={userId}
-              entries={inbox} waitingCount={waitingCount} openInbox={openInboxFromNotification} />} onClose={() => { restoreInboxFocusRef.current = true; setInboxOpen(false); scheduleTerminalRenderAdjustment(); }}
-            onOpenSession={id => { focusOpenedSessionRef.current = true; handleSelectSession(id); scheduleTerminalRenderAdjustment(); }} onDismiss={entry => clearSessionAttention(entry.session.id, entry.notice)} onReply={replyToInbox} onAnswer={answerInbox} />
-          <SessionStage c={c} />
+          {/* The settings also send the notifications and set the badge: they are on the page once, here or in the panel of the map. */}
+          <SessionInboxPage {...inboxPage} notificationSettings={map && inboxOpen ? undefined : inboxPage.notificationSettings} open={inboxOpen && !map} />
+          <SessionStage c={c} hidden={covered} frame={view.frame} />
         </main>
 
       </div>

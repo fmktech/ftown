@@ -22,6 +22,7 @@ import { untilPartArrives } from '@/lib/pq/part-again';
 import { AUTHORITATIVE_ROSTER_ERRORS, refreshDeviceRoster, rosterAwaited, type OpenedSession } from '@/lib/pq/workspace-connection';
 import { loadRoster } from '@/lib/pq/ledger-store';
 import { FRONT_AGAIN_MS, LOCAL_LOOK_LATER_MS, LOCAL_LOOK_MS, LOCAL_LOOKS, WorkspaceDashboard, workspaceBridges } from '@/lib/pq/workspace-dashboard';
+import { preloadMap } from '@/lib/map-loader';
 import { enableWorkspaceShell, offlineShellEnabled, removeWorkspaceShell } from '@/lib/workspace-offline';
 
 const button = 'btn-accent min-h-11 px-4';
@@ -58,6 +59,7 @@ function NoComputerAnswered({ computers, tooManyTabs }: { computers: { id: strin
 
 export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invitation: WorkspacePairingLink | null; onInvitation(fragment: string): void; savedGateway: boolean }) {
   const [invite, setInvite] = useState(invitation);
+  useEffect(preloadMap, []);
   const [devices, setDevices] = useState<StoredDevice[] | null>(null);
   const [device, setDevice] = useState<StoredDevice | null>(null);
   const [pending, setPending] = useState<PendingPair>();

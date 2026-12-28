@@ -73,9 +73,9 @@ vi.mock("@/hooks/useAllSessionEvents", () => ({ useAllSessionEvents: () => ({
 }) }));
 vi.mock("./Terminal", async () => {
   const { forwardRef, useImperativeHandle } = await import("react");
-  return { Terminal: forwardRef(function Terminal({ sessionId, headerActions, phoneBar, connection }: { sessionId: string | null; connection?: number; headerActions?: ReactNode; phoneBar?: { status: ReactNode; menu: (details: string[]) => ReactNode } }, ref) {
+  return { Terminal: forwardRef(function Terminal({ sessionId, headerActions, phoneBar, bar, connection }: { sessionId: string | null; bar?: (now: { connection: string | null; problem: string | null; tokens: string | null }) => ReactNode; connection?: number; headerActions?: ReactNode; phoneBar?: { status: ReactNode; menu: (details: string[]) => ReactNode } }, ref) {
     useImperativeHandle(ref, () => ({ sendInput: state.terminalSendInput, focus: state.terminalFocus, refit: vi.fn(), getText: state.terminalGetText, paste: state.terminalPaste }));
-    return <section aria-label="Terminal session header"><div data-testid="terminal" data-connection={connection} tabIndex={-1}>{sessionId}</div>{phoneBar ? <>{phoneBar.status}{phoneBar.menu(["linux-builder · P2P"])}</> : headerActions}</section>;
+    return <section aria-label="Terminal session header"><div data-testid="terminal" data-connection={connection} tabIndex={-1}>{sessionId}</div>{bar ? sessionId && bar({ connection: "Direct connection", problem: null, tokens: "3K in" }) : phoneBar ? <>{phoneBar.status}{phoneBar.menu(["linux-builder · P2P"])}</> : headerActions}</section>;
   }) };
 });
 vi.mock("./MobileControlBar", async () => {
@@ -2450,4 +2450,196 @@ it("asks a computer for its load at once over a new connection, and keeps the la
   await act(async () => { view.rerender(cloneElement(view.shown, { workspaceComputers: [computer("bridge-a", "desk", "Direct connection", 2)] })); });
   expect(asked()).toBe(before + 1);
   expect(screen.getByText("12%")).toBeTruthy();
+});
+
+describe("the map as the page", () => {
+  const start = async () => {
+    localStorage.setItem("ftown:map2:user", "true");
+    state.sessions = [session("boss", "Boss", { projectName: "Lantern" }), session("child", "Worker", { parentSessionId: "boss", projectName: "Lantern" })];
+    dashboard();
+    const open = await screen.findByRole("button", { name: /^Boss, / }, { timeout: 10_000 });
+    return { open, face: open.closest<HTMLElement>(".m2")! };
+  };
+  afterEach(() => { localStorage.clear(); window.history.replaceState(null, ""); });
+
+  it.each(["wide", "mobile"] as const)("%s: opens an agent and comes back, and the terminal is never made anew", async layout => {
+    useLayout(layout);
+    const { open } = await start(), terminal = screen.getByTestId("terminal");
+    expect(screen.queryByRole("region", { name: "Map of your agents" }) === null).toBe(layout === "mobile");
+    expect(screen.queryByRole("button", { name: "Create a new session" })).toBeNull();
+    expect(terminal.closest("main")!.className).toMatch(/(^| )hidden( |$)/);
+    fireEvent.click(open);
+    expect(terminal.textContent).toBe("boss");
+    expect(terminal.closest("main")!.className).not.toMatch(/hidden/);
+    window.history.back();
+    await waitFor(() => expect(terminal.closest("main")!.className).toMatch(/(^| )hidden( |$)/));
+    expect(screen.getByTestId("terminal")).toBe(terminal);
+    expect(terminal.textContent).toBe("boss");
+    fireEvent.click(screen.getByRole("button", { name: "Menu" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Back to the list view" }));
+    expect(screen.getByRole("button", { name: "Create a new session" })).toBeTruthy();
+    expect(screen.getByTestId("terminal")).toBe(terminal);
+    expect(terminal.textContent).toBe("boss");
+  });
+  it("shows the map's own number in the title, and today's again after switching it off", async () => {
+    useLayout("wide");
+    document.title = "ftown";
+    state.sessions = [session("one", "One", { card: { state: "waiting_review", headline: "Please look", updatedAt: "2026-12-28T13:00:00Z" } })];
+    localStorage.setItem("ftown:map2:user", "true");
+    dashboard();
+    await screen.findByRole("button", { name: /^One, / }, { timeout: 10_000 });
+    await waitFor(() => expect(document.title).toBe("(1) ftown"));
+    fireEvent.click(screen.getByRole("button", { name: "Menu" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Back to the list view" }));
+    await waitFor(() => expect(document.title).toBe("ftown"));
+  });
+  it("has the notification settings once, also while the inbox is open on the map", async () => {
+    useLayout("wide");
+    vi.stubGlobal("Notification", Object.assign(vi.fn(), { permission: "default" }));
+    localStorage.setItem("ftown:map2:user", "true");
+    state.sessions = [session("one", "One")];
+    dashboard(false, null, []);
+    await screen.findByRole("button", { name: /^One, / }, { timeout: 10_000 });
+    const settings = () => screen.getAllByRole("button", { name: "Enable desktop notifications", hidden: true });
+    expect(settings()).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: /^Inbox, / }));
+    expect(settings()).toHaveLength(1);
+    expect(settings()[0].closest(".m2")).not.toBeNull();
+  });
+  it("shows and folds all workers with Shift+W from any agent, and those of one manager with W", async () => {
+    useLayout("wide");
+    const { open } = await start();
+    const worker = () => screen.queryByRole("button", { name: /^Worker, / });
+    const plain = open.closest<HTMLElement>("[data-tile]")!;
+    open.focus();
+    fireEvent.keyDown(open, { key: "W", shiftKey: true });
+    expect(worker()).not.toBeNull();
+    fireEvent.keyDown(worker()!, { key: "W", shiftKey: true });
+    expect(worker()).toBeNull();
+    fireEvent.keyDown(within(plain).getByRole("button", { name: /^Boss, / }), { key: "w" });
+    expect(worker()).not.toBeNull();
+  });
+  it.each(["wide", "mobile"] as const)("%s: the bar over the terminal leads back, follows the agent and its news, and today's bar returns with today's page", async layout => {
+    useLayout(layout);
+    const { open } = await start(), terminal = screen.getByTestId("terminal");
+    const header = () => screen.getByTestId("terminal-header");
+    fireEvent.click(open);
+    expect(within(header()).getByRole("heading").textContent).toBe("Boss");
+    fireEvent.click(within(header()).getByRole("button", { name: "More about Boss" }));
+    const menu = screen.getByRole("menu", { name: "Session actions" });
+    expect(menu.textContent).toContain("Direct connection");
+    expect(menu.textContent).toContain("3K in");
+    expect(within(menu).getByRole("menuitem", { name: "Rename" })).toBeTruthy();
+    fireEvent.keyDown(menu, { key: "Escape" });
+    fireEvent.click(within(header()).getByRole("button", { name: "Back to the map" }));
+    await waitFor(() => expect(terminal.closest("main")!.className).toMatch(/(^| )hidden( |$)/));
+    expect(screen.getByTestId("terminal")).toBe(terminal);
+    fireEvent.click(screen.getByRole("button", { name: "Menu" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Back to the list view" }));
+    expect(screen.queryByTestId("terminal-header")).toBeNull();
+  });
+  it.each(["wide", "mobile"] as const)("%s: a question stands once, in one line below the terminal, and today's pane returns with today's page", async layout => {
+    useLayout(layout);
+    state.activity = new Map([["boss", { activity: "idle", attention: { type: "agent_needs_input", title: "Which port?", message: "", receivedAt: 1 } }]]);
+    const { open } = await start();
+    fireEvent.click(open);
+    const band = screen.getByRole("region", { name: "Open message" });
+    expect(band.textContent).toContain("Which port?");
+    expect(pane()).toBeNull();
+    expect(document.getElementById("session-terminal-panel")!.hidden).toBe(false);
+    fireEvent.click(within(screen.getByTestId("terminal-header")).getByRole("button", { name: "Back to the map" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Menu" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Back to the list view" }));
+    expect(screen.queryByRole("region", { name: "Open message" })).toBeNull();
+    if (layout === "wide") expect(pane()).not.toBeNull();
+  });
+  it.each(["wide", "mobile"] as const)("%s: over a terminal the bar says how many others wait, and opens the inbox", async layout => {
+    useLayout(layout);
+    const { open } = await start();
+    fireEvent.click(open);
+    const header = () => screen.getByTestId("terminal-header");
+    expect(within(header()).queryByRole("button", { name: /waits? for you$/ })).toBeNull();
+    cleanup(); window.history.replaceState(null, "");
+    state.activity = new Map([["boss", { activity: "idle", attention: { type: "agent_needs_input", title: "Mine", message: "", receivedAt: 1 } }], ["child", { activity: "idle", attention: { type: "agent_needs_input", title: "Which port?", message: "", receivedAt: 1 } }]]);
+    fireEvent.click((await start()).open);
+    fireEvent.click(within(header()).getByRole("button", { name: "1 other agent waits for you" }));
+    const panel = screen.getByRole("dialog", { name: "Inbox" });
+    expect(panel.textContent).toContain("Which port?");
+    // The terminal keeps its place and its size.
+    expect(screen.getByRole("region", { name: /^Session workspace/ }).style.display).toBe("flex");
+    state.terminalFocus.mockClear();
+    vi.mocked(window.requestAnimationFrame).mockImplementation(run => { run(0); return 1; });
+    fireEvent.keyDown(panel, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "Inbox" })).toBeNull();
+    if (layout === "wide") expect(state.terminalFocus).toHaveBeenCalled(); else expect(state.terminalFocus).not.toHaveBeenCalled();
+    expect(within(header()).getByRole("heading").textContent).toBe("Boss");
+  });
+  it("on a phone, today's tabs stand over a terminal only when there is something else to choose", async () => {
+    useLayout("mobile");
+    const { open } = await start();
+    fireEvent.click(open); // It has a worker, so there is the overview.
+    expect(screen.getAllByRole("tab").map(tab => tab.textContent)).toEqual(["Map", "Overview", "Terminal"]);
+    fireEvent.click(screen.getByRole("tab", { name: "Map" }));
+    cleanup(); window.history.replaceState(null, "");
+    localStorage.setItem("ftown:map2:user", "true");
+    state.sessions = [session("one", "One")];
+    dashboard();
+    fireEvent.click(await screen.findByRole("button", { name: /^One, / }, { timeout: 10_000 }));
+    expect(screen.queryByRole("tablist", { name: "Workspace navigation" })).toBeNull();
+    expect(within(screen.getByTestId("terminal-header")).getByRole("button", { name: "Back to the map" })).toBeTruthy();
+  });
+  it("finished news is no question below the terminal", async () => {
+    useLayout("wide");
+    state.activity = new Map([["boss", { activity: "idle", attention: { type: "agent_needs_input", title: "Work complete", message: "All the changes are in the main branch.", receivedAt: 1, attentionId: "done-1" } }]]);
+    const { open } = await start();
+    fireEvent.click(open);
+    expect(screen.queryByRole("region", { name: "Open message" })).toBeNull();
+  });
+  it.each(["wide", "mobile"] as const)("%s: an opened agent has the keyboard at once, but on a phone no keys come up", async layout => {
+    useLayout(layout);
+    const later: FrameRequestCallback[] = [], frame = vi.spyOn(window, "requestAnimationFrame").mockImplementation(run => later.push(run));
+    try {
+      const { open } = await start();
+      state.terminalFocus.mockClear();
+      open.focus(); fireEvent.click(open);
+      // Not within the key press that opened it.
+      expect(state.terminalFocus).not.toHaveBeenCalled();
+      act(() => later.splice(0).forEach(run => run(0)));
+      expect(state.terminalFocus).toHaveBeenCalledTimes(layout === "wide" ? 1 : 0);
+    } finally { frame.mockRestore(); }
+  });
+  it("has the agent chosen that was open, after coming back", async () => {
+    useLayout("wide");
+    const { open } = await start();
+    fireEvent.click(open);
+    window.history.back();
+    await waitFor(() => expect(document.activeElement?.closest<HTMLElement>("[data-tile]")?.dataset.tile).toBe("boss"));
+  });
+  it("on a phone, the count at the top goes to what waits in the list", async () => {
+    useLayout("mobile");
+    state.activity = new Map([["child", { activity: "idle", attention: { type: "agent_needs_input", title: "Question", message: "Which name?", receivedAt: 1, attentionId: "a1" } }]]);
+    await start();
+    fireEvent.click(screen.getByRole("button", { name: /^1 agent asks you/ }));
+    expect(document.activeElement?.textContent).toContain("Which name?");
+  });
+  it("opens the Inbox in a panel of the map, and today's page has none beside it", async () => {
+    useLayout("wide");
+    const { face } = await start();
+    fireEvent.click(screen.getByRole("button", { name: /^Inbox, / }));
+    expect((await screen.findByRole("dialog", { name: "Inbox" })).closest(".m2")).toBe(face);
+    expect(screen.getAllByRole("heading", { name: /^Inbox/ }).length).toBeGreaterThan(0);
+    expect(screen.getByTestId("terminal").closest("main")!.className).toMatch(/(^| )hidden( |$)/);
+  });
+  it("can be switched on in the menu, with the open agent still open", async () => {
+    useLayout("wide");
+    state.sessions = [session("boss", "Boss")];
+    dashboard();
+    fireEvent.click(await screen.findByRole("button", { name: /Boss/ }));
+    const terminal = screen.getByTestId("terminal");
+    fireEvent.click(screen.getByRole("button", { name: "Account: user" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "Map view (new)" }).at(-1)!);
+    await screen.findByRole("region", { name: "Map of your agents" });
+    expect(screen.getByTestId("terminal")).toBe(terminal);
+    expect(terminal.textContent).toBe("boss");
+  });
 });
