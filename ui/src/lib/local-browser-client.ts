@@ -4,6 +4,7 @@ import type { Command, CommandResponse } from '@/types';
 import { UNRECOVERED_SUBSCRIBED_CONTEXT, type MessageClient, type MessageEvents, type MessageSubscription, type MessagePublishOptions } from './message-client';
 import type { BridgeSecurityInfo, LocalEventPage, SecurityCommand, SecurityCommandResults } from '@security/protocol';
 import { SecurityError } from '@security/crypto';
+import type { EarlyQuestion } from './pq/workspace-terminal-transport';
 import { isEpochChangedReply, SecureEndpointRuntime } from './secure-endpoint-runtime';
 
 export interface BrowserBootstrap extends BridgeSecurityInfo {
@@ -126,6 +127,10 @@ const PAST_AGAIN_MS = 5_000;
 /** Reads whose changes come as news. They follow the start of the news, so that no change can fall between the two. */
 const FOLLOWED_BY_NEWS = new Set<Command['type']>(['get_session_board', 'get_attention_summary']);
 
+/** Asked by the page itself at each new connection. They go behind the terminal. */
+const EARLY: Partial<Record<Command['type'], EarlyQuestion>> = { list_sessions: 'list', list_projects: 'seen', get_attention_summary: 'seen',
+  get_session_board: 'seen', get_direct_address: 'unseen', get_bridge_update: 'unseen', bridge_exec: 'unseen' };
+
 /** Where the news behind this list of sessions begin. 0, the oldest, for a refusal, a computer that does not say it, or a place from before a restart there. */
 function newsPosition(response: CommandResponse, epoch: string | undefined): number {
   const position = response.success && (response.data as { eventPosition?: { cursor?: unknown; epoch?: unknown } } | undefined)?.eventPosition;
@@ -143,6 +148,7 @@ export class LocalBrowserClient implements MessageClient {
   private begin: { done: Promise<void>; at(cursor: number): void; asked(): void } | null = null;
   private online = false;
   private running = false;
+  private startedAt = 0;
   private handshake: Promise<void> | null = null;
   constructor(readonly device: LocalDevice, readonly boot: BrowserBootstrap,
     private status: (connected: boolean, error?: string) => void,
@@ -150,7 +156,8 @@ export class LocalBrowserClient implements MessageClient {
     private bootstrapChanged?: () => void,
     readonly securityRuntime?: SecureEndpointRuntime,
     private sessionRequest?: (path: string, packet: unknown, signal?: AbortSignal) => Promise<unknown>,
-    private link?: ComputerLink, private quiet?: (signal: AbortSignal) => Promise<void>) {}
+    private link?: ComputerLink, private quiet?: (signal: AbortSignal) => Promise<void>,
+    private terminalFirst?: (question: EarlyQuestion, since: number, signal?: AbortSignal) => Promise<void>) {}
   get sessionSnapshotBridgeId(): string { return this.boot.bridgeId; }
   newSubscription(channel: string): LocalSubscription {
     if (this.subscriptions.has(channel)) throw new Error(`Duplicate subscription: ${channel}`);
@@ -191,9 +198,15 @@ export class LocalBrowserClient implements MessageClient {
     try {
       this.admit(options);
       await this.ensureReady();
+      const early = EARLY[command.type];
+      const behindTerminal = async () => { if (early && this.running) await this.terminalFirst?.(early, this.startedAt, options.signal); };
+      await behindTerminal();
       const begin = this.running && this.cursor === null ? this.beginning() : null;
       if (command.type === 'list_sessions') begin?.asked();
-      else if (begin && FOLLOWED_BY_NEWS.has(command.type)) await begin.done;
+      else if (begin && FOLLOWED_BY_NEWS.has(command.type)) {
+        await begin.done;
+        await behindTerminal(); // one may have been picked meanwhile
+      }
       this.admit(options);
       sent = true;
       const channel = `local-http:${this.boot.bridgeId}`;
@@ -234,7 +247,7 @@ export class LocalBrowserClient implements MessageClient {
     this.online = false; this.securityRuntime?.disconnected(this.boot.bridgeId); this.status(false, 'The encrypted connection to this computer is unavailable.');
     if (this.lostAuthority(error)) { this.close(); this.unauthorized(); }
   }
-  start(): void { if (!this.running) { this.running = true; void this.poll(); } }
+  start(): void { if (!this.running) { this.running = true; this.startedAt = Date.now(); void this.poll(); } }
   /**
    * Says that the computer does not answer, without giving up the question: a second one would only wait behind the first answer.
    * Returns what ends the watch.

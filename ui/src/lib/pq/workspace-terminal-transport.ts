@@ -1,5 +1,5 @@
 import type {
-  HeldInputTerminal, TerminalDataHandlers, TerminalInputEvent, TerminalSize, TerminalTransportApi, TerminalTransportMode,
+  HeldInputTerminal, TerminalDataHandlers, TerminalInputEvent, TerminalInputNotice, TerminalSize, TerminalTransportApi, TerminalTransportMode,
 } from '../direct-transport/contract';
 import { isTypedInput } from '../direct-transport/input-confirmation';
 import { InputWriter, type NotWritten } from '../direct-transport/input-writer';
@@ -50,6 +50,14 @@ const QUIET_LOOK_MS = 250;
 /** A page without a terminal may still be about to open one. */
 const NO_TERMINAL_MS = 3_000;
 const QUIET_AT_LATEST_MS = 30_000;
+
+/** While a connection is new: so long the page asks nothing else before the terminal. Less than LIST_ASKED_MS of the browser client. */
+export const TERMINAL_FIRST_MS = 3_000;
+/** What nobody sees waits so long for somebody to pick a terminal: the page has just appeared. */
+export const TERMINAL_WANTED_MS = 1_000;
+const TERMINAL_LOOK_MS = 50;
+/** A question at the beginning of a connection. `list`: the terminal must only be asked for. `seen`: shown on the overview. `unseen`: nobody waits for it. */
+export type EarlyQuestion = 'list' | 'seen' | 'unseen';
 
 const pause = (ms: number) => new Promise<void>(resolve => { setTimeout(resolve, ms); });
 async function within(answer: Promise<boolean>, ms: number): Promise<boolean | 'late'> {
@@ -156,6 +164,21 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     }
   }
 
+  /**
+   * Everything goes over one line in turn, so at the beginning of a connection (`since`) a terminal that somebody wants goes before
+   * other questions. With no terminal wanted, whatever the page shows is asked at once.
+   */
+  async terminalFirst(question: EarlyQuestion, since: number, signal?: AbortSignal): Promise<void> {
+    for (let age = Date.now() - since; age >= 0 && age < TERMINAL_FIRST_MS && !signal?.aborted && !this.disposed; age = Date.now() - since) {
+      // One whose computer is not connected may never come.
+      const wanted = [...this.shown].filter(([, entry]) => this.bridges.has(entry.bridgeId));
+      const asked = (id: string) => !['connecting', 'unavailable'].includes(this.getMode(id));
+      if (wanted.length ? wanted.every(([id, entry]) => entry.ready || question === 'list' && asked(id))
+        : question !== 'unseen' || age >= TERMINAL_WANTED_MS) return;
+      await pause(TERMINAL_LOOK_MS);
+    }
+  }
+
   remove(bridgeId: string): void {
     const bridge = this.bridges.get(bridgeId);
     if (!bridge) return;
@@ -201,13 +224,15 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
 
   /** Belongs to the session, whatever the person looks at meanwhile. */
   private inputEvent(sessionId: string, event: TerminalInputEvent): void {
-    // The rest of a line must not be held and sent without its beginning.
-    if (event === 'lost' || event === 'unsent') this.shown.get(sessionId)?.held.refuse();
-    if (event === 'lost' || event === 'unsent') this.inputNotices.set(sessionId, event);
-    else if (event === 'confirmed') { this.inputNotices.confirm(sessionId); return; }
+    if (event === 'confirmed') { this.inputNotices.confirm(sessionId); return; }
+    if (event !== 'stalled' && event !== 'responding') {
+      // The rest of a line must not be held and sent without its beginning.
+      this.shown.get(sessionId)?.held.refuse();
+      this.inputNotices.set(sessionId, event);
+    }
     const selection = this.selections.get(sessionId);
     if (selection) selection.handlers.onInputEvent?.(event);
-    else if (event === 'unsent') this.shown.get(sessionId)?.terminal.unsent();
+    else if (event === 'unsent' || typeof event === 'object') this.shown.get(sessionId)?.terminal.unsent(event);
   }
 
   getInputNotice(id: string) { return this.inputNotices.get(id); }
@@ -222,7 +247,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
         screen: () => created.terminal.screen() ?? created.before,
         send: data => this.sendInput(sessionId, data, true),
         changed: () => this.tell(sessionId, created),
-        forgotten: () => this.inputEvent(sessionId, 'unsent'),
+        forgotten: characters => this.inputEvent(sessionId, { dropped: characters }),
       }) };
       this.shown.set(sessionId, shown = created);
     }
@@ -560,7 +585,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     if (held && place !== undefined) held.sendFrom(place, send); else send();
   }
 
-  noteUnsentInput(id: string) { this.inputNotices.set(id, 'unsent'); }
+  noteUnsentInput(id: string, notice: TerminalInputNotice = 'unsent') { this.inputNotices.set(id, notice); }
   dismissInputNotice(id: string) { this.inputNotices.dismiss(id); }
 
   private inputPending(id: string): boolean {

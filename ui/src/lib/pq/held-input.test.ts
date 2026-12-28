@@ -2,11 +2,11 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { FORGET_MS, HeldInput, HOLD_MS, MAX_HELD_CHARS } from "./held-input";
 import type { HeldInputView } from "../direct-transport/contract";
 
-let screen: string | null, sent: string[], views: (HeldInputView | null)[], forgotten: number, held: HeldInput;
+let screen: string | null, sent: string[], views: (HeldInputView | null)[], forgotten: number, dropped: number, held: HeldInput;
 beforeEach(() => {
   vi.useFakeTimers();
-  screen = "question 1"; sent = []; views = []; forgotten = 0;
-  held = new HeldInput({ screen: () => screen, send: data => sent.push(data), changed: view => views.push(view), forgotten: () => { forgotten++; } });
+  screen = "question 1"; sent = []; views = []; forgotten = dropped = 0;
+  held = new HeldInput({ screen: () => screen, send: data => sent.push(data), changed: view => views.push(view), forgotten: characters => { forgotten++; dropped = characters; } });
 });
 afterEach(() => { vi.useRealTimers(); });
 const type = (...keys: string[]) => keys.map(key => held.add(key));
@@ -194,4 +194,9 @@ it("finds its place behind the texts that wait, also after one of them was dropp
   held.refuse(); type("A"); held.gap(); type("C"); held.gap(); const { place } = held; held.discard(); held.add("z"); // x went directly before z
   expect(held.takeBack(["x"], "question 1", Date.now(), false, false, { from: place, to: place })).toBe(true);
   held.sendNow(); expect(sent).toEqual(["C"]); held.sendNow(); expect(sent).toEqual(["C", "x", "z"]);
+});
+
+it("tells how much was forgotten, also what was typed later", () => {
+  type("abc"); held.refuse(); type("é\r"); vi.advanceTimersByTime(FORGET_MS);
+  expect([held.view, forgotten, dropped]).toEqual([null, 1, 5]);
 });
