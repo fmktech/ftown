@@ -1,9 +1,10 @@
 "use client";
 
-import { computerName, nameComputer } from "@/lib/computer-name";
+import { computerName } from "@/lib/computer-name";
 import { projectLabeler } from "@/lib/session-project";
 import { BridgeBadge } from "./BridgeBadge";
 import { useComputerList, useComputers, useOfflineComputers, useReachability } from "@/hooks/dashboard/useComputers";
+import { useAttentionActions } from "@/hooks/dashboard/useAttentionActions";
 import { useHookInstall } from "@/hooks/dashboard/useHookInstall";
 import { useHostReadings } from "@/hooks/dashboard/useHostReadings";
 import { InstructionsDialog } from "./InstructionsDialog";
@@ -36,11 +37,8 @@ import { SecurityPanel } from "./SecurityPanel";
 import { SecurityLockIcon } from "./SecurityLockIcon";
 import { MissingLists } from "./MissingLists";
 import { SessionList, SessionAccountBadge } from "./SessionList";
-import type { AttentionAnswerEntry } from "../../../bridge/src/attention-prompt-protocol";
-import type { AttentionAnswerSubmitResult } from "./AttentionAnswerForm";
-import { queueSessionReply } from "@/lib/session-reply";
 import { WorkspaceNotifications } from "./WorkspaceNotifications";
-import { SessionInboxPage, SessionInboxTrigger, inboxEntries, replyBlockedReason, useKeptDrafts, inboxItemKey, inboxSections, isWithParent, waitingInboxCount, noticeKey, attentionAnswerSubmitResult, type InboxEntry } from "./SessionInbox";
+import { SessionInboxPage, SessionInboxTrigger, useKeptDrafts, inboxItemKey, isWithParent } from "./SessionInbox";
 import { attentionLinkTarget, parseAttentionDeepLink } from "./child-attention";
 import { PullRequestStatusProvider } from "./PullRequestStatusProvider";
 import { SessionWorkspace } from "./SessionWorkspace";
@@ -351,40 +349,14 @@ export function Dashboard({ client, connectionStatus, connectionError, userId, t
   useEffect(() => {
     if (selectedSessionId && !projectSessions.some(session => session.id === selectedSessionId)) setSelectedSessionId(null);
   }, [projectSessions, selectedSessionId]);
-  const canReply = (bridgeId: string) => !!securityRuntime?.bridge(bridgeId)?.permissions.includes("control");
-  const inbox = inboxEntries(projectSessions, sessionActivity, bridges, new Set(), new Set(), commandReadyIds, canReply, peerRoutes, bridgeIdentities);
-  // Parent-routed non-escalated items wait "with parent": they never count toward needs-you counts or pushes.
-  const waitingCount = waitingInboxCount(inbox);
+  const { canReply, inbox, inboxRef, waitingCount, openAttentionBySession, jumpIds, describeClosed, replyToInbox, answerInbox, answerChildAttention, dismissChildAttention, replyChildAttention } = useAttentionActions({
+    account: accountId ?? userId, sendCommand: rpc.sendCommand, securityRuntime, commandReadyIds, bridges, peerRoutes, bridgeIdentities, sessions, projectSessions, sessionActivity,
+    answerSessionAttention, answerAttentionItem, clearSessionAttention, dismissAttentionItem, refreshSessionAttention });
   const openInboxFromNotification = useCallback(() => {
     setOpenBoard(null);
     setInboxOpen(true);
   }, []);
-  const inboxRef = useRef(inbox);
-  inboxRef.current = inbox;
-  // Open attention per session for the overview's children table, from the same entries the inbox renders.
-  const openAttentionBySession = useMemo(() => {
-    const counts = new Map<string, { open: number; withParent: number }>();
-    for (const entry of inbox) {
-      const current = counts.get(entry.session.id) ?? { open: 0, withParent: 0 };
-      current.open += 1;
-      if (isWithParent(entry.notice)) current.withParent += 1;
-      counts.set(entry.session.id, current);
-    }
-    return counts;
-  }, [inbox]);
-  // The jump key follows the Inbox page. Finished work only counts once no question is left: the key goes on from the selected session, so it would come before an older question.
-  const inboxGroups = inboxSections(inbox);
-  const jumpIds = (inboxGroups.waiting.length ? inboxGroups.waiting : inboxGroups.finished).map(entry => entry.session.id);
   const selectedWaitingEntry = selectedSession ? inbox.find(e => e.session.id === selectedSession.id && !isWithParent(e.notice)) ?? null : null;
-  /** An item with typed text after it closed, with what is known of its session now; null while it is still open. */
-  const describeClosed = (entry: InboxEntry): InboxEntry | null => {
-    const notice = sessionActivity.get(entry.session.id)?.attention;
-    if (notice && inboxItemKey({ ...entry, notice }) === inboxItemKey(entry)) return null;
-    const session = sessions.find(item => item.id === entry.session.id && item.bridgeId === entry.session.bridgeId);
-    const newer = !!notice && (notice.attentionSequence ?? notice.receivedAt) > (entry.notice.attentionSequence ?? entry.notice.receivedAt);
-    return { ...entry, session: session ?? entry.session, closed: newer ? "replaced" : "closed",
-      replyDisabledReason: session ? replyBlockedReason(session, bridgeIdentities.get(session.bridgeId)?.name || entry.bridgeName, commandReadyIds, canReply) : "This session is not available any more." };
-  };
   // The pane shows one item: a closed one with typed text stays in it before the next item takes the place.
   const { kept: keptWaiting, onDraft: onWaitingDraft } = useKeptDrafts(selectedWaitingEntry ? [selectedWaitingEntry] : [], describeClosed);
   const paneEntry = keptWaiting.find(entry => entry.session.id === selectedSession?.id && entry.session.bridgeId === selectedSession.bridgeId) ?? selectedWaitingEntry;
@@ -577,69 +549,6 @@ export function Dashboard({ client, connectionStatus, connectionError, userId, t
     previousShownAttention.current = shownAttention;
     if (shownAttention && shownAttention !== previous && !isDesktop && (mobileTab === "terminal" || mobileTab === "overview")) setMobileTab("preview");
   }, [shownAttention, isDesktop, mobileTab]);
-  /** Runs an inbox action; its messages then name the computer of the session. */
-  const namingComputer = <Input, Result extends void | AttentionAnswerSubmitResult>(run: (entry: InboxEntry, input: Input) => Promise<Result>) => async (entry: InboxEntry, input: Input): Promise<Result> => {
-    const named = (text: string) => nameComputer(text, bridgeIdentities.get(entry.session.bridgeId)?.name);
-    try {
-      const result = await run(entry, input);
-      return result && { ...result, message: named(result.message) };
-    } catch (error) { throw error instanceof Error ? new Error(named(error.message), { cause: error }) : error; }
-  };
-  const replyToInbox: (entry: InboxEntry, message: string) => Promise<void> = namingComputer(async (entry, message: string) => {
-    const current = sessions.find(session => session.id === entry.session.id && session.bridgeId === entry.session.bridgeId);
-    const notice = sessionActivity.get(entry.session.id)?.attention;
-    // A closed item says so itself; the text typed for it still goes to its session, under the item's own id.
-    if (entry.closed) return replyChildAttention(entry, message);
-    if (!current || !notice || noticeKey(current.id, notice) !== noticeKey(entry.session.id, entry.notice)) throw new Error("This message has changed. Review the latest notice.");
-    if (current.status !== "running") throw new Error("This session is no longer running. Open it to check.");
-    if (!commandReadyIds.has(current.bridgeId)) throw new Error("Reconnect the computer that runs this session before replying.");
-    if (!canReply(current.bridgeId)) throw new Error("This browser does not have permission to reply to this session.");
-    await queueSessionReply(rpc.sendCommand, accountId ?? userId, { ...entry, session: current }, message);
-    if (entry.notice.attentionId) await refreshSessionAttention(current.id);
-  });
-  const answerInbox = namingComputer(async (entry, answers: AttentionAnswerEntry[]): Promise<AttentionAnswerSubmitResult> => {
-    const current = sessions.find(session => session.id === entry.session.id && session.bridgeId === entry.session.bridgeId);
-    const notice = sessionActivity.get(entry.session.id)?.attention;
-    if (!current || !notice || noticeKey(current.id, notice) !== noticeKey(entry.session.id, entry.notice)) return { ok: false, message: "This message has changed. Review the latest notice." };
-    if (current.status !== "running") return { ok: false, message: "This session is no longer running. Open it to check." };
-    if (!commandReadyIds.has(current.bridgeId)) return { ok: false, message: "Reconnect the computer that runs this session before replying." };
-    if (!canReply(current.bridgeId)) return { ok: false, message: "This browser does not have permission to answer this session." };
-    const result = await answerSessionAttention(current.id, notice, answers);
-    return attentionAnswerSubmitResult(current.name || current.prompt?.slice(0, 36) || "Session", result);
-  });
-  /** The entry is the session's live inbox item (same guarded path as the inbox). */
-  const isLiveEntry = (entry: InboxEntry): boolean => {
-    const notice = sessionActivity.get(entry.session.id)?.attention;
-    return !!notice && !!entry.notice.attentionId && notice.attentionId === entry.notice.attentionId
-      && noticeKey(entry.session.id, notice) === noticeKey(entry.session.id, entry.notice);
-  };
-  const answerChildAttention = namingComputer(async (entry, answers: AttentionAnswerEntry[]): Promise<AttentionAnswerSubmitResult> => {
-    if (isLiveEntry(entry)) return answerInbox(entry, answers);
-    const current = sessions.find(session => session.id === entry.session.id && session.bridgeId === entry.session.bridgeId);
-    if (!current) return { ok: false, message: "The session is unavailable. Reconnect and try again." };
-    if (current.status !== "running") return { ok: false, message: "This session is no longer running. Open it to check." };
-    if (!commandReadyIds.has(current.bridgeId)) return { ok: false, message: "Reconnect the computer that runs this session before replying." };
-    if (!canReply(current.bridgeId)) return { ok: false, message: "This browser does not have permission to answer this session." };
-    // Same answer_session_attention RPC the inbox uses; the bridge allows a human answer to a parent-routed item.
-    const result = await answerAttentionItem(current.id, entry.notice, answers);
-    return attentionAnswerSubmitResult(current.name || current.prompt?.slice(0, 36) || "Session", result);
-  });
-  const dismissChildAttention = async (entry: InboxEntry) => {
-    if (isLiveEntry(entry)) { await clearSessionAttention(entry.session.id, entry.notice); return; }
-    if (!entry.notice.attentionId) throw new Error("This message has changed. Review the latest notice.");
-    await dismissAttentionItem(entry.session.id, entry.notice.attentionId);
-  };
-  const replyChildAttention: (entry: InboxEntry, message: string) => Promise<void> = namingComputer(async (entry, message: string) => {
-    if (!entry.closed && isLiveEntry(entry)) return replyToInbox(entry, message);
-    const current = sessions.find(session => session.id === entry.session.id && session.bridgeId === entry.session.bridgeId);
-    if (!current) throw new Error("The session is unavailable. Reconnect and try again.");
-    if (current.status !== "running") throw new Error("This session is no longer running. Open it to check.");
-    if (!commandReadyIds.has(current.bridgeId)) throw new Error("Reconnect the computer that runs this session before replying.");
-    if (!canReply(current.bridgeId)) throw new Error("This browser does not have permission to reply to this session.");
-    await queueSessionReply(rpc.sendCommand, accountId ?? userId, { ...entry, session: current }, message);
-    await refreshSessionAttention(current.id);
-  });
-
   const handleCreateSession = useCallback(
     async (prompt: string, options: CreateSessionOptions): Promise<void> => {
       if (ticketProject && options.projectName !== ticketProject.name) throw Error("Choose the ticket’s project to launch this worker.");
