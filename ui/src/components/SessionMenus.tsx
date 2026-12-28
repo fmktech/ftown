@@ -10,7 +10,7 @@ import { ProjectSettingsDialog } from "./ProjectSettingsDialog";
 import { HandoffDialog } from "./SessionBlockBadge";
 import { SidebarFormDialog } from "./SidebarFormDialog";
 
-type ContextMenuState = { kind: "session"; session: Session; x: number; y: number };
+type ContextMenuState = { kind: "session"; session: Session; x: number; y: number; /** Lines above the entries. */ details?: readonly string[] };
 
 const menuButtonStyle = {
   display: "block" as const,
@@ -208,6 +208,7 @@ function SessionContextMenu({
       className="w-[220px] max-w-[calc(100vw-16px)] md:w-auto md:max-w-none md:min-w-[120px]"
       style={{ ...contextMenuPanelStyle, minWidth: undefined, top: pos.top, left: pos.left, outline: "none" }}
     >
+      {!!menu.details?.length && <div className="mb-1 max-w-[280px] border-b border-[var(--border-muted)] px-3 pb-2 pt-1.5 text-xs text-[var(--text-muted)]" style={{ overflowWrap: "anywhere" }}>{menu.details.map((line, index) => <p key={index}>{line}</p>)}</div>}
       {pullRequest && onReviewPullRequest ? (
         <ContextMenuButton largeOnMobile label="Review pull request" color="var(--accent)" onClick={() => { onReviewPullRequest(menu.session.id); onClose(); }} />
       ) : pullRequest && (
@@ -281,7 +282,7 @@ export function useSessionMenu({ groups, onAddSession, onRenameSession, onReview
   const closeContextMenu = useCallback(() => {
     setContextMenu(null);
   }, []);
-  const openMenu = useCallback((session: Session, x: number, y: number) => setContextMenu({ kind: "session", session, x, y }), []);
+  const openMenu = useCallback((session: Session, x: number, y: number, details?: readonly string[]) => setContextMenu({ kind: "session", session, x, y, details }), []);
 
   function startEditing(session: Session): void {
     setEditingSessionId(session.id);

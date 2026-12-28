@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState, useCallback, useEffect, forwardRef, useImperativeHandle } from "react";
+import { useRef, useState, useCallback, useEffect, forwardRef, useImperativeHandle, type ReactNode } from "react";
 
 export interface MobileControlBarHandle {
   focusInput: () => void;
@@ -15,6 +15,8 @@ interface MobileControlBarProps {
   onSelectText: () => void;
   /** Present only for Claude Code sessions: send Ctrl+V so the agent pastes the host's clipboard (image or text). */
   onHostPaste?: () => void;
+  /** A button before all others in the second row, where a thumb reaches it: the way back. `icon` is hidden from screen readers. */
+  first?: { label: string; icon: ReactNode; onPress: () => void };
 }
 
 // PgUp/PgDn reach the bridge tmux server, which scrolls history via copy-mode
@@ -69,7 +71,7 @@ const keyButtonStyle: React.CSSProperties = {
 const wordKeyStyle = (word: string) => ({ ...keyButtonStyle, "--letters": word.length }) as React.CSSProperties;
 
 export const MobileControlBar = forwardRef<MobileControlBarHandle, MobileControlBarProps>(
-  function MobileControlBar({ onSendInput, onPaste, onSelectText, onHostPaste }, ref) {
+  function MobileControlBar({ onSendInput, onPaste, onSelectText, onHostPaste, first }, ref) {
     const inputRef = useRef<HTMLInputElement>(null);
     const pasteAreaRef = useRef<HTMLTextAreaElement>(null);
     const [pasteError, setPasteError] = useState("");
@@ -260,7 +262,7 @@ export const MobileControlBar = forwardRef<MobileControlBarHandle, MobileControl
           <div
             key={rowIndex}
             className="mobile-key-row flex items-center justify-around px-2 gap-1"
-            style={{ paddingTop: rowIndex === 0 ? 4 : 2, paddingBottom: 2, "--keys": row.length + (rowIndex === 0 ? 1 : onHostPaste ? 3 : 2) } as React.CSSProperties}
+            style={{ paddingTop: rowIndex === 0 ? 4 : 2, paddingBottom: 2, "--keys": row.length + (rowIndex === 0 ? 1 : (onHostPaste ? 3 : 2) + (first ? 1 : 0)) } as React.CSSProperties}
           >
             {rowIndex === 0 && (
               // Keyboard toggle button
@@ -272,6 +274,12 @@ export const MobileControlBar = forwardRef<MobileControlBarHandle, MobileControl
                 onClick={(e) => { e.preventDefault(); focusInput(); }}
               >
                 {"\u2328"}
+              </button>
+            )}
+            {rowIndex === 1 && first && (
+              // Leaves the terminal, so the keyboard may close: no preventDefault on mouse down.
+              <button type="button" className="mobile-ctrl-btn" aria-label={first.label} title={first.label} style={keyButtonStyle} onClick={first.onPress}>
+                <span aria-hidden="true">{first.icon}</span>
               </button>
             )}
             {rowIndex === 1 && (
