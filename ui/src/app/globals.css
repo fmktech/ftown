@@ -412,6 +412,12 @@ body {
   }
 }
 
+/* Touch area of at least 44 px around a button that looks smaller. It takes no room, so the neighbours need enough distance. */
+@media (max-width: 767px), (pointer: coarse) {
+  .touch-area { position: relative; }
+  .touch-area::after { content: ""; position: absolute; top: 50%; left: 50%; width: max(100%, 44px); height: max(100%, 44px); transform: translate(-50%, -50%); }
+}
+
 /* Session HTML preview */
 .session-workspace { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
 .session-workspace-panes { display: flex; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
