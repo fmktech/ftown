@@ -228,7 +228,9 @@ On remove, a clean worktree whose branch is merged or fully pushed is
 retired (worktree removed; the branch is deleted only when merged);
 otherwise it is retained and the command prints why (for example
 `worktree retained: 2 unpushed commits`). `--keep-worktree` always retains,
-`--force-worktree` forces removal. `prune` applies the same rule to archived
+`--force-worktree` forces removal. If the base branch is gone, the branch is
+compared with the default branch of `origin` as last fetched. If that is not
+known either, the worktree is retained. `prune` applies the same rule to archived
 sessions only.
 
 ## Preview session files
