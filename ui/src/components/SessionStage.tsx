@@ -1,0 +1,65 @@
+"use client";
+
+import type { DashboardController } from "@/hooks/dashboard/useDashboardController";
+import { MobileControlBar } from "./MobileControlBar";
+import { SelectedSessionActions } from "./SelectedSessionActions";
+import { SessionBarMenu } from "./SessionHeaderActions";
+import { SessionWorkspace } from "./SessionWorkspace";
+import { StatusDot } from "@/lib/StatusDot";
+import { Terminal } from "./Terminal";
+import { offlineLabel } from "@/lib/session-reachability";
+import { sessionRowStatus } from "./SessionRowStatus";
+
+/** The open agent: its terminal and what stands beside it. Stays at one place on the page, or the terminal would be built anew. */
+export function SessionStage({ c }: { c: DashboardController }) {
+  const {
+    answerChildAttention, answerInbox, attentionShown, bridgeIdentities, clearSessionAttention, client, closeReview, commandReadyIds, describeClosed,
+    dismissChildAttention, handleHandoff, handleHostPaste, handleMobilePaste, handleMobileSelectText, handleMobileTabFallback, handleOpenAttentionChange,
+    handleSelectSession, handleTerminalInterrupt, hideAttention, hostPasteAvailable, idleSince, inbox, inboxOpen, isDesktop, mobileControlRef, mobileTab, onHurryComputer,
+    onWaitingDraft, openAttention, openAttentionBySession, openAttentionId, openBoard, paneEntry, previewOpen, refitTerminal, replyChildAttention, replyToInbox,
+    reviewActivation, reviewOpen, rpc, securityGeneration, selectedComputer, selectedOffline, selectedOfflineBridge, selectedOfflineNotice, selectedSession,
+    selectedSessionId, sessionActionProps, sessionActivation, sessionActivity, sessionClipboard, sessions, setOpenAttentionFront, setOpenAttentionPane, setPreviewOpen,
+    setUsageViewSessionId, showAttention, terminalRef, transport, userId, workspaceFocusRef, workspacePath,
+  } = c;
+  const phoneSessionBar = !isDesktop && selectedSession && sessionActionProps ? {
+    // The name needs the room: only the dot here, the word stands behind the name.
+    status: selectedOfflineBridge ? <StatusDot kind="disconnected" pulse={false} title={offlineLabel(selectedOfflineBridge)} />
+      : sessionRowStatus(selectedSession, sessionActivity.get(selectedSession.id)).icon,
+    menu: (details: string[]) => <SessionBarMenu key={selectedSession.id} {...sessionActionProps}
+      details={selectedSession.account && selectedSession.account !== "default" ? [...details, `Account: ${selectedSession.account}`] : details} />,
+  } : undefined;
+
+  return (
+    <div ref={workspaceFocusRef} role="region" aria-label={`Session workspace: ${selectedSession?.name || selectedSession?.prompt?.slice(0, 48) || "Session"}`} tabIndex={-1} className="relative min-h-0 min-w-0 flex-1 flex-col focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--accent)]" style={{ display: inboxOpen || openBoard ? "none" : "flex" }} aria-hidden={inboxOpen || !!openBoard}>
+    <SessionWorkspace computerName={selectedSession ? bridgeIdentities.get(selectedSession.bridgeId)?.name : undefined} visible={!openBoard && !inboxOpen && (isDesktop || mobileTab !== "sessions")} onUsageVisibilityChange={setUsageViewSessionId} session={selectedSession} sessions={sessions} activity={selectedSessionId ? sessionActivity.get(selectedSessionId) : undefined} activityBySession={sessionActivity} openAttentionBySession={openAttentionBySession} idleSince={idleSince} client={client} userId={userId} readable={!!selectedSession && !selectedOffline && commandReadyIds.has(selectedSession.bridgeId)} offlineNotice={selectedOfflineNotice} securityGeneration={securityGeneration} sendCommand={rpc.sendCommand} open={previewOpen} onClose={() => setPreviewOpen(false)} isDesktop={isDesktop} mobileTab={mobileTab} onMobileTab={handleMobileTabFallback} sessionActivation={sessionActivation} onRefit={refitTerminal} reviewOpen={reviewOpen} reviewActivation={reviewActivation} onCloseReview={closeReview} onHandoff={handleHandoff} attentionEntries={inbox} openAttentionId={openAttentionId} openAttentionFront={openAttention?.front ?? true} onOpenAttentionChange={handleOpenAttentionChange} onOpenAttentionFront={setOpenAttentionFront} onOpenAttentionPane={setOpenAttentionPane} onDismissAttention={dismissChildAttention} onReplyAttention={replyChildAttention} onAnswerAttention={answerChildAttention} onOpenSessionById={handleSelectSession} describeClosed={describeClosed} attention={paneEntry ? { entry: paneEntry, onDraft: onWaitingDraft, shown: attentionShown, onShow: showAttention, onHide: hideAttention, onDismiss: entry => clearSessionAttention(entry.session.id, entry.notice), onReply: replyToInbox, onAnswer: answerInbox } : undefined}>
+    <Terminal
+      key={selectedComputer?.bridgeId}
+      connection={selectedComputer?.terminalGeneration}
+      workspacePath={workspacePath}
+      ref={terminalRef}
+      transport={transport}
+      sessionId={selectedSessionId}
+      bridgeId={selectedSession?.bridgeId ?? null}
+      isRunning={selectedSession?.status === "running" && !selectedOffline}
+      offlineNotice={selectedOfflineNotice}
+      waiting={selectedComputer?.waiting}
+      onHurry={onHurryComputer && selectedComputer ? () => onHurryComputer(selectedComputer.bridgeId) : undefined}
+      bridgeIdentity={selectedSession ? bridgeIdentities.get(selectedSession.bridgeId) : undefined}
+      headerActions={sessionActionProps && <SelectedSessionActions c={c} />}
+      phoneBar={phoneSessionBar}
+      sessionName={selectedSession?.name ?? selectedSession?.prompt?.slice(0, 48) ?? null}
+      pullRequestUrl={selectedSession?.pullRequestUrl}
+      usage={selectedSessionId ? sessionActivity.get(selectedSessionId)?.usage : undefined}
+      persistedUsage={selectedSession?.usage}
+      onMobileTap={() => mobileControlRef.current?.focusInput()}
+      shellType={selectedSession?.shellType}
+      onInterrupt={handleTerminalInterrupt}
+      clipboard={sessionClipboard}
+    />
+    {selectedSessionId && (
+      <MobileControlBar ref={mobileControlRef} onSendInput={(data) => terminalRef.current?.sendInput(data)} onPaste={handleMobilePaste} onHostPaste={hostPasteAvailable ? handleHostPaste : undefined} onSelectText={handleMobileSelectText} />
+    )}
+    </SessionWorkspace>
+    </div>
+  );
+}
