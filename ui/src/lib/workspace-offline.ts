@@ -28,8 +28,16 @@ export async function enableWorkspaceShell(build = process.env.FTOWN_UI_BUILD_ID
 const loaded = new Set<string>();
 const remember = (entries: { name: string }[]) => { for (const { name } of entries) if (/\/_next\/static\/[^?#]+\.(?:js|css)(?:\?|$)/.test(name)) loaded.add(name); };
 /** The browser's own list ends after 250 entries, and every question to a server is one. What comes later is only told to a listener. */
-const watch = typeof window === 'undefined' || typeof PerformanceObserver === 'undefined' ? undefined : new PerformanceObserver(list => remember(list.getEntries()));
-watch?.observe({ type: 'resource', buffered: true });
+const watch = listen();
+function listen(): PerformanceObserver | undefined {
+  if (typeof window === 'undefined') return undefined;
+  // This runs while the page starts: a browser that does not know it must only miss the listener, not the page.
+  try {
+    const observer = new PerformanceObserver(list => remember(list.getEntries()));
+    observer.observe({ type: 'resource', buffered: true });
+    return observer;
+  } catch { return undefined; }
+}
 
 let loadedMore = false;
 /** What the page loaded after its start and its HTML does not name is saved too, once the page itself is saved. */
