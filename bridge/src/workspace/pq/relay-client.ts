@@ -99,6 +99,10 @@ export interface RelayChannel {
   onPublication(listener: (data: unknown) => void): void;
 }
 
+/** The library's own limit for each answer of the relay. A dead relay is noticed by it, so it stays for everything but logins and new channels. */
+const LIBRARY_ANSWER_MS = 5_000;
+const FAR_ANSWER_MAX_MS = 12_000;
+
 export class RelayClient {
   private readonly endpoint: string;
   private readonly abort = new AbortController();
@@ -113,6 +117,8 @@ export class RelayClient {
   private connectionToken?: string;
   private readonly dialer?: RelaySocketClass;
   private readonly network?: EventTarget;
+  /** How long the relay may take to answer a login or a new channel. */
+  private answerWithinMs = LIBRARY_ANSWER_MS;
   private readonly offline = () => { if (this.dialer) dropWaitingSockets(this.dialer); };
 
   constructor(private readonly options: RelayClientOptions) {
@@ -190,8 +196,8 @@ export class RelayClient {
     }
     this.url = grant.url;
     this.connectionToken = grant.token;
-    const centrifuge = new Centrifuge(grant.url, {
-      token: grant.token,
+    const centrifuge: Centrifuge = new Centrifuge(grant.url, {
+      token: grant.token, timeout: LIBRARY_ANSWER_MS,
       getToken: async () => {
         // One broker request renews the connection and its first channel group together.
         const fresh = this.connection;
@@ -208,7 +214,10 @@ export class RelayClient {
         }
         throw new UnauthorizedError('Relay authorization expired');
       },
-      ...(this.dialer ? { websocket: patientSockets(this.dialer) } : {}),
+      ...(this.dialer ? { websocket: patientSockets(this.dialer, (tripMs, open) => {
+        this.answerWithinMs = Math.min(FAR_ANSWER_MAX_MS, Math.max(LIBRARY_ANSWER_MS, 2 * tripMs + 1_000));
+        this.withMoreTime(centrifuge, open);
+      }) } : {}),
       ...(this.options.networkEvents ? { networkEventTarget: this.options.networkEvents } : {}),
     });
     this.centrifuge = centrifuge;
@@ -232,7 +241,15 @@ export class RelayClient {
 
   async addPeers(peers: string[]): Promise<RelayChannel[]> {
     if (!this.centrifuge || peers.some(peer => this.subscriptions.has(peer))) throw new Error('Invalid relay subscription');
-    return this.subscribe(await this.request(peers));
+    const grant = await this.request(peers);
+    return this.withMoreTime(this.centrifuge, () => this.subscribe(grant));
+  }
+
+  /** The library reads its limit when it sends a command: what `send` sends gets the longer one, everything later the usual one. */
+  private withMoreTime<T>(centrifuge: Centrifuge, send: () => T): T {
+    const config = (centrifuge as unknown as { _config: { timeout: number } })._config;
+    config.timeout = this.answerWithinMs;
+    try { return send(); } finally { config.timeout = LIBRARY_ANSWER_MS; }
   }
 
   removePeer(peer: string): void {

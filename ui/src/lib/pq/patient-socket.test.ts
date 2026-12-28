@@ -7,7 +7,7 @@ const url = 'wss://relay.example/connection/websocket';
 /** Sockets on a line with `way` ms there and back: open after three trips, each answer after one. */
 class Socket {
   static readonly OPEN = 1;
-  static all: Socket[] = []; static way = 100; static dead = false;
+  static all: Socket[] = []; static way = 100; static dead = false; static busy = 0;
   readyState = 0; binaryType = ''; sent: string[] = []; at = Date.now(); openedAt?: number;
   onopen: ((event: unknown) => void) | null = null; onclose: ((event: unknown) => void) | null = null;
   onerror: ((event: unknown) => void) | null = null; onmessage: ((event: unknown) => void) | null = null;
@@ -21,7 +21,7 @@ class Socket {
     for (const line of data.split('\n').filter(Boolean)) {
       const command = JSON.parse(line); this.sent.push(...Object.keys(command).filter(key => key !== 'id'));
       const reply = command.connect ? { connect: { client: 'c', version: 'v' } } : command.subscribe ? { subscribe: {} } : null;
-      if (reply) setTimeout(() => { if (this.readyState === 1) this.onmessage?.({ data: JSON.stringify({ id: command.id, ...reply }) }); }, Socket.way);
+      if (reply) setTimeout(() => { if (this.readyState === 1) this.onmessage?.({ data: JSON.stringify({ id: command.id, ...reply }) }); }, Socket.way + Socket.busy);
     }
   }
 }
@@ -30,7 +30,7 @@ let RelayClient: typeof Client, relayPairChannel: (typeof import('../../../../br
 let made: Client[] = [], start = 0;
 const alive = () => Socket.all.filter(socket => socket.readyState < 2);
 beforeEach(async () => {
-  vi.useFakeTimers(); Object.assign(Socket, { all: [], way: 100, dead: false }); made = []; start = Date.now(); vi.stubGlobal('WebSocket', Socket);
+  vi.useFakeTimers(); Object.assign(Socket, { all: [], way: 100, dead: false, busy: 0 }); made = []; start = Date.now(); vi.stubGlobal('WebSocket', Socket);
   vi.resetModules(); ({ RelayClient, relayPairChannel } = await import('../../../../bridge/src/workspace/pq/relay-client')); await import('./early-socket');
 });
 afterEach(() => { for (const relay of made) relay.close(); vi.unstubAllGlobals(); vi.useRealTimers(); });
@@ -39,7 +39,7 @@ function dial(peers = [id()], permitMs = () => 0, broker = 'https://broker.examp
   const namespace = id(), own = id(), states: string[] = [];
   const relay = new RelayClient({ brokerOrigin: broker, peers, identity: { namespace, peer: own, secret: id() }, onState: state => states.push(state),
     fetch: (_url, init) => new Promise((resolve, reject) => {
-      const timer = setTimeout(() => resolve(Response.json({ url, token: 'a.b.c', expiresAt: Date.now() + 3_600_000, channels: peers.map(peer => ({ peer, channel: relayPairChannel(namespace, own, peer), token: 'a.b.c' })) })), permitMs());
+      const timer = setTimeout(() => resolve(Response.json({ url, token: 'a.b.c', expiresAt: Date.now() + 3_600_000, channels: (JSON.parse(init!.body as string).peers as string[]).map(peer => ({ peer, channel: relayPairChannel(namespace, own, peer), token: 'a.b.c' })) })), permitMs());
       init!.signal!.addEventListener('abort', () => { clearTimeout(timer); reject(init!.signal!.reason); }, { once: true });
     }) });
   made.push(relay);
@@ -48,8 +48,9 @@ function dial(peers = [id()], permitMs = () => 0, broker = 'https://broker.examp
   return { relay, states, result };
 }
 const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+const add = async (relay: Client) => { const adding = relay.addPeers([id()]); await pass(1); return adding; };
 
-it.each([1_000, 1_500, 2_000, 3_000, 4_900])('connects over a line with %i ms there and back, on the first socket', async way => {
+it.each([1_000, 1_500, 2_000, 3_000, 4_900, 5_000, 6_000])('connects over a line with %i ms there and back, on the first socket', async way => {
   Socket.way = way; const d = dial(); await pass(60_000);
   expect(d.result.how).toBe('ready');
   const used = Socket.all.filter(socket => socket.sent.length); expect(used).toEqual([Socket.all[0]]);
@@ -106,6 +107,27 @@ it('a permission that needs 14 s: the second request gets 20 s, at once and with
     const slow = () => 14_000, first = dial([id()], slow, 'https://far.example'); await pass(10_500); expect(first.result.how).toBe('failed');
     const second = dial([id()], slow, 'https://far.example'); await pass(15_000); expect(second.result.how).toBe('ready'); expect(limits).toEqual([10_000, 20_000]);
   } finally { vi.mocked(AbortSignal.timeout).mockRestore(); }
+});
+
+it('far away a channel that is added later also has time for its answer', async () => {
+  Socket.way = 5_500; const d = dial(); await pass(60_000); expect(d.result.how).toBe('ready');
+  const [added] = await add(d.relay); let ready = false; void added.ready().then(() => { ready = true; });
+  await pass(6_000); expect(ready).toBe(true); expect(alive()).toEqual([Socket.all[0]]);
+  expect(d.states.filter(state => state === 'connected')).toHaveLength(1);
+});
+
+it('near by the login keeps its 5 s, also when the relay is slow to answer', async () => {
+  Socket.busy = 4_500; const d = dial(); await pass(6_000); expect(d.result.how).toBe('ready'); expect(Socket.all).toHaveLength(1);
+});
+
+it('only the login has more time: a relay that dies later is noticed as quickly as on a good line', async () => {
+  const lost = async (way: number) => {
+    Socket.way = way; Socket.all = []; start = Date.now(); const [peer] = [id()], d = dial([peer]); await pass(60_000); expect(d.result.how).toBe('ready');
+    const [added] = await add(d.relay); await pass(way + 100);
+    Socket.all.find(socket => socket.sent.length)!.send = () => {}; // nothing comes back any more
+    const at = Date.now(); let failed = 0; void added.publish({ a: 1 }).catch(() => { failed = Date.now() - at; }); await pass(15_000); d.relay.close(); await pass(31_000); return failed;
+  };
+  const good = await lost(100); expect(good).toBeGreaterThan(0); expect(good).toBeLessThan(5_050); expect(await lost(4_000)).toBe(good);
 });
 
 it('two computers at the same time get a socket each', async () => {
