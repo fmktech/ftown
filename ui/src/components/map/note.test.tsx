@@ -101,7 +101,9 @@ describe("an opened note", () => {
   });
   it("stays with its agent when another one, further up, waits for a review too", () => {
     const { later, note } = open("review");
-    later(demo => { Object.assign(demo.sessions.find(item => item.id === "k0")!.card!, { state: "waiting_review", headline: "The kiosk is ready" }); });
+    later(demo => { Object.assign(demo.sessions.find(item => item.id === "k0")!.card!, { state: "waiting_review", headline: "The kiosk is ready" }); demo.activity.delete("k0");
+      const reviews = [...buildMapModel(demoInput(demo, [])).tiles.values()].flatMap(tile => tile.notes).filter(item => item.kind === "review");
+      expect(reviews.map(item => item.sessionId)).toEqual(["k0", "t2"]); });
     expect(screen.getByText(note.text)).toBeTruthy(); expect(screen.queryByText("The kiosk is ready")).toBeNull(); expect(screen.queryByRole("status")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Open the terminal" })); expect(actions.openAgent).toHaveBeenCalledWith("t2");
   });

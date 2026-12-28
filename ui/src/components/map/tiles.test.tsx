@@ -77,9 +77,10 @@ describe("a tile", () => {
     const tile = tileOf("t2"), at = (change: Partial<MapTile>, marked = false) => <Tile tile={{ ...tile, ...change }} detail="all" marked={marked} actions={actions} onOpenNote={openNote} />;
     const view = render(at({}));
     view.rerender(at({ sentence: "Reads the fourth page" })); expect(screen.getByText("Reads the fourth page")).toBeTruthy();
-    view.rerender(at({ stateText: "stuck until 14:20" })); expect(button("Website texts, stuck until 14:20. Open")).toBeTruthy();
+    const sentence = "Reads the fourth page";
+    view.rerender(at({ sentence, stateText: "stuck until 14:20" })); expect(button("Website texts, stuck until 14:20. Open")).toBeTruthy();
     expect(document.querySelector(".m2-marked")).toBeNull();
-    view.rerender(at({ stateText: "stuck until 14:20" }, true)); expect(document.querySelector(".m2-marked")).toBeTruthy();
+    view.rerender(at({ sentence, stateText: "stuck until 14:20" }, true)); expect(document.querySelector(".m2-marked")).toBeTruthy();
   });
 });
 
