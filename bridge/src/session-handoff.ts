@@ -15,6 +15,8 @@ import type { Session } from './types.js';
 const execFileAsync = promisify(execFile);
 const BRIEF_CHARS = 28_000;
 const SCREEN_LINES = 300;
+const SCREEN_CHARS = 12_000;
+const FIRST_READ_CHARS = 256 * 1024;
 const NAME_CHARS = 80;
 
 export interface GitResult { code: number; stdout: string; stderr: string }
@@ -53,7 +55,8 @@ export interface SessionHandoffDeps {
     get(parentId: string): Promise<SessionPlan | null>;
     patch(parentId: string, itemId: string, input: { sessionId: string }): Promise<PlanItem>;
   };
-  loadTerminalLog(id: string): Promise<string>;
+  /** The last `chars` characters of the terminal log. */
+  loadTerminalTail(id: string, chars: number): Promise<string>;
   routing?: HandoffRouting;
   git?: (cwd: string, args: string[]) => Promise<GitResult>;
   scanStagedSecrets?: (cwd: string) => Promise<GitResult | undefined>;
@@ -321,6 +324,19 @@ async function gitText(run: NonNullable<SessionHandoffDeps['git']>, dir: string 
   return result.stdout.trim();
 }
 
+/**
+ * As much of the end of the log as the brief can show. A program that only redraws its screen fills much of the log with little text, so
+ * the part grows until it is enough or is the whole log. Its first line is left out: the cut may have gone through it.
+ */
+export async function handoffScreen(loadTail: SessionHandoffDeps['loadTerminalTail'], sessionId: string): Promise<string> {
+  for (let chars = FIRST_READ_CHARS; ; chars *= 4) {
+    const part = await loadTail(sessionId, chars);
+    if (part.length < chars) return part;
+    const cut = part.indexOf('\n'), rest = cut < 0 ? '' : part.slice(cut + 1), text = screenTail(rest, SCREEN_LINES, SCREEN_CHARS);
+    if (text.length >= SCREEN_CHARS || text.split('\n').length >= SCREEN_LINES) return rest;
+  }
+}
+
 export function buildHandoffBrief(input: {
   session: Session;
   screen: string;
@@ -331,7 +347,7 @@ export function buildHandoffBrief(input: {
   skippedFiles?: string[];
 }): string {
   const { session } = input;
-  const screen = screenTail(input.screen, SCREEN_LINES, 12_000);
+  const screen = screenTail(input.screen, SCREEN_LINES, SCREEN_CHARS);
   const parts = [
     `Handoff from ${session.name} (${session.id})`,
     '',
@@ -418,7 +434,7 @@ export async function handoffSession(deps: SessionHandoffDeps, sessionId: string
   await deps.stopSession(session.id);
   const commit = await commitWork(session, deps, session.id);
   let screen = '';
-  try { screen = await deps.loadTerminalLog(sessionId); } catch { screen = ''; }
+  try { screen = await handoffScreen(deps.loadTerminalTail, sessionId); } catch { screen = ''; }
   const dir = session.worktree?.path ?? session.workingDir;
   const run = deps.git ?? defaultGit;
   const base = session.worktree?.base;

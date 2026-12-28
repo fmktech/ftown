@@ -54,7 +54,7 @@ function makeHarness(deps: Partial<TerminalPumpDeps> = {}): Harness {
         h.savedErrorReasons.push(session.errorReason);
       },
       // The "flushed log" is everything appended so far for the session.
-      loadTerminalLog: async (sessionId) =>
+      loadTerminalTail: async (sessionId) =>
         h.appended.filter((a) => a.sessionId === sessionId).map((a) => a.data).join(''),
     },
     terminalManager: {
@@ -180,6 +180,27 @@ describe('TerminalPump lifecycle handlers', () => {
     assert.ok(reason.endsWith('TAIL_MARKER_END'), reason.slice(-40));
     // Tail portion is capped at ~300 chars.
     assert.ok(reason.length - 'boom — '.length <= 300);
+  });
+
+  it('on error: a long log gives the same reason as its whole text, and only its end is asked for', async () => {
+    for (const [log, pending] of [['old line\n'.repeat(5000), '\u001b[31mlast words\u001b[0m\n'], ['old line\n', 'y'.repeat(3000) + ' END'], ['│ ─ '.repeat(4000), '']]) {
+      const reasons: Array<string | undefined> = [], asked: number[] = [];
+      for (const whole of [true, false]) {
+        const h: Harness = makeHarness();
+        const load = async (chars: number) => { asked.push(chars); const text = h.appended.map(a => a.data).join(''); return whole ? text : text.slice(-chars); };
+        (h.pump as unknown as { deps: { store: { loadTerminalTail(id: string, chars: number): Promise<string> } } }).deps.store.loadTerminalTail = (_id, chars) => load(chars);
+        const runner = makeRunnerStub();
+        h.pump.attach(runner as unknown as Pick<ProcessRunner, 'on'>);
+        h.appended.push({ sessionId: 's1', data: log });
+        if (pending) h.pump.handleData('s1', pending);
+        runner.emit('error', 's1', new Error('boom'));
+        await settle();
+        reasons.push(h.savedErrorReasons[0]);
+      }
+      assert.ok(reasons[0]!.length > 'boom — '.length);
+      assert.equal(reasons[1], reasons[0]);
+      assert.ok(asked.every(chars => chars > 0 && chars < 10_000), `${asked}`);
+    }
   });
 
   it('on error with no terminal output: errorReason is just the message', async () => {

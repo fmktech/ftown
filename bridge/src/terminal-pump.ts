@@ -6,7 +6,7 @@ import type { Session, SessionUsage } from './types.js';
 export type SyntheticStopReason = 'complete' | 'error' | 'stopped';
 
 export interface TerminalPumpDeps {
-  store: Pick<SessionStore, 'appendTerminalData' | 'loadSession' | 'saveSession' | 'loadTerminalLog'>;
+  store: Pick<SessionStore, 'appendTerminalData' | 'loadSession' | 'saveSession' | 'loadTerminalTail'>;
   terminalManager: Pick<TerminalManager, 'write' | 'destroy'> & Partial<Pick<TerminalManager, 'whenParsed'>>;
   publishTerminalData: (sessionId: string, data: string) => void;
   publishSessionUpdate: (session: Session) => Promise<void>;
@@ -356,7 +356,7 @@ export class TerminalPump {
   ): Promise<string> {
     let log = '';
     try {
-      log = await this.deps.store.loadTerminalLog(sessionId);
+      log = await this.deps.store.loadTerminalTail(sessionId, ERROR_TAIL_RAW_CHARS);
     } catch {
       // Tail is best-effort — fall back to whatever was buffered at error time.
     }

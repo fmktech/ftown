@@ -41,7 +41,7 @@ for (const [name, sequence, cursor] of [
   let raw = '';
   runner.on('data', (_id, data) => { raw += data; });
   const output = createTerminalOutput({
-    store: { appendTerminalData: async () => {}, loadSession: async () => null, saveSession: async () => {}, loadTerminalLog: async () => '', setPendingTerminalFlush: () => {} },
+    store: { appendTerminalData: async () => {}, loadSession: async () => null, saveSession: async () => {}, loadTerminalTail: async () => '', setPendingTerminalFlush: () => {} },
     terminalManager: manager, runner, watchRegistry: { hasWatchers: () => false },
     router: { hasAttachedPeers: () => viewers.length > 0, publishTerminalData: toViewers, publishTerminalScreen: toViewers },
     lifecycle: { publishSessionUpdate: async () => {}, publishHookEvent: async () => {}, unregisterSession: () => {} },

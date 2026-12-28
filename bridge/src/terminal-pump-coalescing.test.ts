@@ -40,7 +40,7 @@ function makeHarness(t: TestContext, deps: Partial<TerminalPumpDeps> = {}): Harn
       appendTerminalData: async (sessionId, data) => { h.appended.push({ sessionId, data }); },
       loadSession: async () => ({ ...session }),
       saveSession: async () => undefined,
-      loadTerminalLog: async () => h.appended.map((a) => a.data).join(''),
+      loadTerminalTail: async () => h.appended.map((a) => a.data).join(''),
     },
     terminalManager: {
       write: (_sid: string, data: string) => { h.screen += data; },
@@ -342,7 +342,7 @@ test('drain flushes every session and waits for the store before resolving', asy
       }),
       loadSession: async () => null,
       saveSession: async () => undefined,
-      loadTerminalLog: async () => '',
+      loadTerminalTail: async () => '',
     },
   });
   h.pump.handleData('s1', 'one');
@@ -369,7 +369,7 @@ test('drain also waits for appends started by an earlier flush', async (t) => {
       appendTerminalData: () => new Promise<void>((resolve) => { release = resolve; }),
       loadSession: async () => null,
       saveSession: async () => undefined,
-      loadTerminalLog: async () => '',
+      loadTerminalTail: async () => '',
     },
   });
   h.pump.handleData('s1', 'one');
@@ -388,7 +388,7 @@ test('a failed append does not block drain', async (t) => {
       appendTerminalData: async () => { throw new Error('disk full'); },
       loadSession: async () => null,
       saveSession: async () => undefined,
-      loadTerminalLog: async () => '',
+      loadTerminalTail: async () => '',
     },
   });
   t.mock.method(console, 'error', () => undefined);
