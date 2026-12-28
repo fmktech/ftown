@@ -363,8 +363,8 @@ describe('LoopbackPeerServer hello gating (L3)', () => {
 describe('LoopbackPeerServer numbered input', () => {
   const WRITER = 'writer-0123456789';
   async function numbered(onAttach?: (sessionId: string, deliver: (screen: string) => void) => string | void) {
-    const typed: string[] = []; const state = { accepts: true };
-    const writers = new InputWriters({ write: (_id, data) => { if (state.accepts) typed.push(data); return state.accepts; }, startOf: () => 1 });
+    const typed: string[] = []; const state = { accepts: true, start: 1 };
+    const writers = new InputWriters({ write: (_id, data) => { if (state.accepts) typed.push(data); return state.accepts; }, startOf: () => state.start });
     const h = await startHarness({ writers, ...(onAttach && { onAttach }) }); h.attachScreens.set('sess-1', 'SCREEN');
     const open = async () => {
       const socket = await handshake(h.port);
@@ -409,6 +409,20 @@ describe('LoopbackPeerServer numbered input', () => {
       t.h.loopback.sendOutput('sess-1', 'y'); const output = await page.next();
       assert.deepStrictEqual([output.kind, (output as { n?: number }).n], ['output', 1]);
       assert.deepStrictEqual(t.typed, ['x', 'x', 'x', 'x', 'x', 'y']);
+    } finally { await stopHarness(t.h); }
+  });
+
+  it('says that another program was started before the first output of it', async () => {
+    const t = await numbered();
+    try {
+      const one = await t.open(); one.attach(1, 0); await one.next(); await one.next(); one.input(1, 'a'); one.send({ kind: 'ping' }); await one.next();
+      t.state.start = 2; t.h.loopback.sendOutput('sess-1', 'new prompt'); t.h.loopback.sendOutput('sess-1', '$ ');
+      assert.deepStrictEqual(await one.next(), written(1, 1)); assert.strictEqual((await one.next() as { data: string }).data.slice(0, 10), 'new prompt');
+      one.input(2, 'for the one before'); one.send({ kind: 'ping' }); let last = await one.next(); while (last.kind === 'output') last = await one.next();
+      assert.strictEqual(last.kind, 'pong'); assert.deepStrictEqual(t.typed, ['a']);
+      // Not answered behind the news yet, so this attach may have crossed it.
+      one.attach(2, 1); let answer = await one.next(); while (answer.kind !== 'written') answer = await one.next();
+      assert.deepStrictEqual(answer, { ...written(2, 0), unknown: true });
     } finally { await stopHarness(t.h); }
   });
 

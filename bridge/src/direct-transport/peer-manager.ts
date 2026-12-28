@@ -1,5 +1,5 @@
 import { JoinedOutput } from './joined-output.js';
-import type { InputWriters } from './input-writers.js';
+import type { InputWriters, Written } from './input-writers.js';
 import { PeerConnection } from 'node-datachannel';
 import type { BridgeSecurityService } from '../security/bridge/security.js';
 import { EncryptedPeerChannel, type DirectCommands } from '../security/bridge/direct.js';
@@ -222,8 +222,14 @@ class DirectPeer {
   }
 
   sendOutput(sessionId: string, data: string): void {
-    if (this.attached.has(sessionId)) this.output.push(sessionId, data);
+    if (!this.attached.has(sessionId)) return;
+    const told = this.manager.writers?.startedAnew(this, sessionId);
+    if (told) this.refuse(told);
+    this.output.push(sessionId, data);
   }
+
+  /** The answer to the ping shows that the page has read it. */
+  private refuse(refused: Written): void { this.send(refused); this.send({ kind: 'ping' }, () => this.manager.writers?.refusalRead(this, refused)); }
 
   private sendChunks(sessionId: string, data: string): void {
     for (const chunk of chunkData(data)) {
@@ -335,7 +341,7 @@ class DirectPeer {
         if (!this.helloOk) return;
         if (this.attached.has(msg.sessionId)) this.output.typed(msg.sessionId);
         const refused = this.manager.deliverInput(this, device, msg);
-        if (refused) this.send(refused);
+        if (refused) this.refuse(refused);
         return;
       }
       case 'resize': {
@@ -369,10 +375,10 @@ class DirectPeer {
     }
   }
 
-  private send(msg: DirectMessage): void {
+  private send(msg: DirectMessage, answered?: () => void): void {
     if (this.closed || !this.dc || !this.dc.isOpen()) return;
     try {
-      this.secure?.send(msg);
+      this.secure?.send(msg, undefined, answered);
       this.output.sent();
     } catch {
       // Drop the frame rather than kill the connection; a genuinely dead
@@ -510,7 +516,7 @@ export class DirectPeerManager {
     return this.onAttachCb(sessionId, deliver);
   }
 
-  deliverInput(peer: object, device: string, input: Extract<DirectMessage, { kind: 'input' }>): DirectMessage | undefined {
+  deliverInput(peer: object, device: string, input: Extract<DirectMessage, { kind: 'input' }>): Written | undefined {
     if (this.writers) return this.writers.input(peer, device, input);
     this.onInputCb(input.sessionId, input.data);
     return undefined;

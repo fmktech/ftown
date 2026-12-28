@@ -10,6 +10,8 @@ beforeEach(() => {
 });
 const attach = (line: object, a: number, sent = 0, writer = W, device = DEVICE) => writers.attach(line, device, { sessionId: S, writer, a, sent });
 const input = (line: object, n: number, data = String(n), writer = W) => writers.input(line, DEVICE, { sessionId: S, writer, n, data });
+/** The page has read the refusal it got as this attach. */
+const read = (line: object, a: number, writer = W) => writers.refusalRead(line, { kind: 'written', sessionId: S, writer, a, n: 0 });
 const answer = (a: number, n: number) => ({ kind: 'written', sessionId: S, writer: W, a, n });
 const unknown = (a: number) => ({ kind: 'written', sessionId: S, writer: W, a, n: 0, unknown: true });
 
@@ -55,6 +57,39 @@ test('an older connection that brings its first attach only after that answer wr
   const one = {}, two = {}, three = {}; assert.deepEqual(attach(two, 2, 1), unknown(2));
   assert.equal(attach(one, 1), undefined); assert.equal(input(one, 1), undefined); assert.equal(input(two, 2), undefined); assert.deepEqual(typed, []);
   assert.deepEqual(attach(three, 3, 1), unknown(3)); assert.equal(input(three, 1), undefined); assert.deepEqual(typed, []); // the answer did not reach the page
+});
+
+test('a page is told once that another program was started, and what it still sends for the one before goes nowhere', () => {
+  const one = {}, two = {}; attach(one, 1); input(one, 1);
+  assert.equal(writers.startedAnew(one, S), undefined); start = 2;
+  assert.deepEqual(writers.startedAnew(one, S), answer(1, 1)); assert.equal(writers.startedAnew(one, S), undefined);
+  assert.equal(input(one, 2, 'for the one before'), undefined); assert.deepEqual(typed, ['1']);
+  assert.equal(writers.startedAnew(two, S), undefined); // never attached with a number
+  read(one, 1); assert.deepEqual(attach(one, 2, 2), answer(2, 1)); assert.equal(input(one, 2, 'for the new one'), undefined); assert.deepEqual(typed, ['1', 'for the new one']);
+});
+
+test('after that only the same connection goes on, and only with the program it was told about', () => {
+  const one = {}, two = {}; attach(one, 1); input(one, 1); start = 2; writers.startedAnew(one, S); read(one, 1);
+  assert.deepEqual(attach(two, 2, 2), unknown(2));
+  const other = 'writer-of-another-page', three = {}; attach(three, 1, 0, other); input(three, 1, 'x', other); start = 3; writers.startedAnew(three, S); read(three, 1, other); start = 4;
+  assert.deepEqual(attach(three, 2, 1, other), { ...unknown(2), writer: other });
+});
+
+test('input refused because of a new program is counted the same way', () => {
+  const one = {}; attach(one, 1); input(one, 1); start = 2; assert.deepEqual(input(one, 2), answer(1, 1)); read(one, 1);
+  assert.deepEqual(attach(one, 2, 2), answer(2, 1)); input(one, 2, 'again'); assert.deepEqual(typed, ['1', 'again']);
+});
+
+test('an attach that crossed the news of another program is not its answer, and what follows goes nowhere', () => {
+  const one = {}; attach(one, 1); input(one, 1); start = 2; writers.startedAnew(one, S);
+  assert.deepEqual(attach(one, 2, 1), unknown(2)); read(one, 1); assert.equal(input(one, 2, 'for the one before'), undefined); assert.deepEqual(typed, ['1']);
+  const two = {}, other = 'writer-of-another-page'; attach(two, 1, 0, other); input(two, 1, 'x', other); attach(two, 2, 1, other); start = 3; writers.startedAnew(two, S);
+  read(two, 1, other); assert.deepEqual(attach(two, 3, 1, other), { ...unknown(3), writer: other }); // only an earlier refusal was read
+});
+
+test('a page that has left the terminal, or was refused already, is not told of a new program', () => {
+  const one = {}; attach(one, 1); start = 2; writers.detach(one, S); assert.equal(writers.startedAnew(one, S), undefined);
+  start = 1; const two = {}, other = 'writer-of-another-page'; attach(two, 1, 0, other); start = 2; input(two, 1, 'x', other); assert.equal(writers.startedAnew(two, S), undefined);
 });
 
 test('a terminal started anew before anything was sent is simply taken', () => {

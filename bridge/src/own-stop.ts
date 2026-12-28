@@ -70,6 +70,9 @@ export class StopGate<T> {
     this.options.ask();
   }
 
+  /** Whether something is held: what arrives now can have been sent after it. */
+  get holds(): boolean { return this.asked !== undefined; }
+
   /** Whether this may go on now; otherwise it is held. */
   passes(item: T, bytes: number): boolean {
     const stop = this.stops();

@@ -35,6 +35,8 @@ export class EncryptedPeerChannel {
   /** The gate's own pings that are not answered yet: number of the ping, number of the question. */
   private readonly questions = new Map<number, number>();
   private asked = 0;
+  /** Whom the answer to a ping is told, by the number of the ping. */
+  private readonly answered = new Map<number, () => void>();
   constructor(private readonly security: BridgeSecurityService, private readonly route: InboundTransportContext,
     private readonly wireSend: (json: string) => void, private readonly deliver: (frame: DirectMessage, device: string) => void,
     private readonly authorized: () => void, private readonly teardown: () => void,
@@ -67,6 +69,9 @@ export class EncryptedPeerChannel {
         const pong = ++this.pongsReceived;
         const question = this.questions.get(pong);
         this.questions.delete(pong);
+        // While messages are held it would overtake what the page sent before it, and would be taken for older than it is.
+        if (!this.gate.holds) this.answered.get(pong)?.();
+        this.answered.delete(pong);
         // An answer to somebody else's ping moves nothing in a terminal and goes on at once.
         if (question === undefined) await this.take(packet, verified);
         else if (question === this.asked) for (const held of this.gate.answered()) await this.take(held.packet, held.verified);
@@ -84,8 +89,8 @@ export class EncryptedPeerChannel {
     // Nothing may be awaited between here and the write into the terminal: the check for a newer connection stands beside it.
     if (!this.closed) this.deliver(verified.application.data as unknown as DirectMessage, packet.senderId);
   }
-  /** `sent` is told the number of a ping that went out. */
-  send(frame: DirectMessage, sent?: (ping: number) => void): void {
+  /** `sent` is told the number of a ping that went out, `answered` that the page has read it and everything before it. */
+  send(frame: DirectMessage, sent?: (ping: number) => void, answered?: () => void): void {
     this.outbound = this.outbound.then(async () => {
       if (this.closed || !this.endpointId) return;
       const envelope = await this.security.sealTo(this.endpointId, { type: 'application', route: { kind: 'terminal',
@@ -95,7 +100,10 @@ export class EncryptedPeerChannel {
         try {
           this.wireSend(JSON.stringify(envelope));
           // Output that asks is answered by one pong, like a ping.
-          if (frame.kind === 'ping' || ('ask' in frame && frame.ask)) { this.pingsSent++; sent?.(this.pingsSent); }
+          if (frame.kind === 'ping' || ('ask' in frame && frame.ask)) {
+            this.pingsSent++; sent?.(this.pingsSent);
+            if (answered) this.answered.set(this.pingsSent, answered);
+          }
         } catch { /* Native send failure drops only this frame; keepalive detects dead peers. */ }
       }
     }).catch(() => { this.teardown(); });
