@@ -3,14 +3,14 @@
 import { computerName, nameComputer } from "@/lib/computer-name";
 import { projectLabeler } from "@/lib/session-project";
 import { BridgeBadge } from "./BridgeBadge";
-import { usePeerRoutes } from "@/hooks/usePeerRoutes";
-import { useBridgeIdentities } from "@/hooks/useBridgeIdentities";
+import { useComputerList, useComputers, useOfflineComputers, useReachability } from "@/hooks/dashboard/useComputers";
+import { useHookInstall } from "@/hooks/dashboard/useHookInstall";
+import { useHostReadings } from "@/hooks/dashboard/useHostReadings";
 import { InstructionsDialog } from "./InstructionsDialog";
 import { SkillsPage } from "./SkillsPage";
 import { ProjectBoardPanel } from "./ProjectBoardPanel";
 import { useProjectDirectory, type HomeProject } from "@/hooks/useProjectDirectory";
 import { BridgesDialog } from "./BridgesDialog";
-import { parseResources, type HostResources } from "@/lib/host-resources";
 import { useState, useCallback, useMemo, useEffect, useRef, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import type { WorkspaceSnapshot } from "../../../bridge/src/workspace/pq/ledger-core";
 import type { MessageClient } from "@/lib/message-client";
@@ -24,8 +24,7 @@ import { useBridgeRpc } from "@/hooks/useBridgeRpc";
 import { useSessionClipboard } from "@/hooks/useSessionClipboard";
 import { CopyModeSetting } from "./TerminalClipboardNotices";
 import { CopyStartDetails } from "./StartGuard";
-import { useBridges } from "@/hooks/useBridges";
-import { deriveOfflineBridges, offlineLabel, offlineNotice, reachableBridgeIds } from "@/lib/session-reachability";
+import { offlineLabel, offlineNotice } from "@/lib/session-reachability";
 import { sessionLineage } from "@/lib/session-lineage";
 import { supportsNestedSessionsAndProjectMoves, useBridgeUpdates } from "@/hooks/useBridgeUpdates";
 import { BridgeUpdatesDialog } from "./BridgeUpdatesDialog";
@@ -34,7 +33,6 @@ import { AppUpdateNotice } from "./AppUpdateNotice";
 import { useAllSessionEvents, type SessionActivity } from "@/hooks/useAllSessionEvents";
 import type { SecurityCommand, SecurityCommandResults } from "@security/protocol";
 import { SecurityPanel } from "./SecurityPanel";
-import type { SecurityBridge } from "@/lib/security-presentation";
 import { SecurityLockIcon } from "./SecurityLockIcon";
 import { MissingLists } from "./MissingLists";
 import { SessionList, SessionAccountBadge } from "./SessionList";
@@ -82,6 +80,8 @@ function NavigationIcon({ kind }: { kind: "bridge" | "local" | "p2p" | "cloud" |
   </svg>;
 }
 
+export { deriveCurrentComputerIds } from "@/hooks/dashboard/useComputers";
+
 interface DashboardProps {
   client: MessageClient | null;
   connectionStatus: ConnectionStatus;
@@ -109,20 +109,6 @@ interface DashboardProps {
    * unset, so their Security panel keeps the invitation flow.
    */
   accountId?: string | null;
-}
-
-/** Only validated same-machine paths identify the browser's current computer. */
-export function deriveCurrentComputerIds({ localMode, connectionStatus, localBridgeId, sessions, transport, bridges }: {
-  localMode: boolean; connectionStatus: ConnectionStatus; localBridgeId?: string;
-  sessions: readonly Pick<Session, "id" | "bridgeId">[]; transport: Pick<TerminalTransportApi, "getMode"> | null;
-  bridges: readonly SecurityBridge[];
-}): ReadonlySet<string> {
-  const current = new Set<string>();
-  if (connectionStatus !== "connected") return current;
-  const ready = new Set(bridges.filter(bridge => bridge.security.status === "ready").map(bridge => bridge.bridgeId));
-  if (localMode && localBridgeId && ready.has(localBridgeId)) current.add(localBridgeId);
-  for (const session of sessions) if (ready.has(session.bridgeId) && transport?.getMode(session.id) === "local") current.add(session.bridgeId);
-  return current;
 }
 
 async function writeToClipboard(text: string): Promise<void> {
@@ -199,12 +185,6 @@ export function Dashboard({ client, connectionStatus, connectionError, userId, t
   const [updateBridgeId, setUpdateBridgeId] = useState<string | null>(null);
   const [modelRoutingBridgeId, setModelRoutingBridgeId] = useState<string | null>(null);
   const [securityBridgeId, setSecurityBridgeId] = useState<string | undefined>(undefined);
-  const [securityGeneration, setSecurityGeneration] = useState(0);
-  const [localityGeneration, setLocalityGeneration] = useState(0);
-  const [directlyReachableBridgeIds, setDirectlyReachableBridgeIds] = useState<Set<string>>(
-    () => new Set()
-  );
-  const [directCommandBridgeIds, setDirectCommandBridgeIds] = useState<ReadonlySet<string>>(() => new Set());
   const terminalRef = useRef<TerminalHandle>(null);
   const inboxTriggerRef = useRef<HTMLButtonElement>(null);
   const workspaceFocusRef = useRef<HTMLDivElement>(null);
@@ -246,27 +226,8 @@ export function Dashboard({ client, connectionStatus, connectionError, userId, t
   } | null>(null);
   const sidebarRefitFrameRef = useRef<number | null>(null);
 
-  useEffect(() => {
-    if (!transport) {
-      setDirectlyReachableBridgeIds(new Set());
-      setDirectCommandBridgeIds(new Set());
-      return;
-    }
-
-    const unsubscribe = transport.onBridgeReachabilityChange((bridgeId, reachable) => {
-      setLocalityGeneration(value => value + 1);
-      setDirectlyReachableBridgeIds((current) => {
-        const next = new Set(current);
-        if (reachable) next.add(bridgeId);
-        else next.delete(bridgeId);
-        return next;
-      });
-    });
-    setDirectlyReachableBridgeIds(new Set(transport.getDirectlyReachableBridgeIds()));
-    const unsubscribeMode = transport.onModeChange(() => setLocalityGeneration(value => value + 1));
-    const unsubscribeCommands = transport.onDirectCommandBridgesChange(ids => setDirectCommandBridgeIds(new Set(ids)));
-    return () => { unsubscribe(); unsubscribeMode(); unsubscribeCommands(); };
-  }, [transport]);
+  const reachability = useReachability(transport);
+  const { directlyReachableBridgeIds } = reachability;
 
   const scheduleTerminalRenderAdjustment = useCallback(() => {
     const refit = () => terminalRef.current?.refit();
@@ -315,76 +276,9 @@ export function Dashboard({ client, connectionStatus, connectionError, userId, t
   const sessionClipboard = useSessionClipboard(rpc);
   const { sessions: rawSessions, listing, missingLists, refreshSessions, createSession, stopSession, retrySession, handoffSession, dismissSessionBlock, moveSessionToProject, renameSession, setSessionParent, removeSession } = useSessions(client, userId, rpc,
     !selectedBoard && !inboxOpen && selectedSessionId === usageViewSessionId && (isDesktop || mobileTab !== "sessions") ? usageViewSessionId : null);
-  const { bridges, presenceLoaded, lastSeen: bridgeLastSeen } = useBridges(client, userId, transport);
-  const securityRuntime = client?.securityRuntime;
-  useEffect(() => securityRuntime?.onChange(() => setSecurityGeneration(value => value + 1)), [securityRuntime]);
-  const { routes: peerRoutes, lastSeen: peerLastSeen } = usePeerRoutes(client, directCommandBridgeIds, securityGeneration, refreshSessions);
-  const workspaceById = useMemo(() => workspaceComputers && new Map(workspaceComputers.map(b => [b.bridgeId, b])), [workspaceComputers]);
-  const readyBridges = useMemo(() => {
-    if (workspaceById) return bridges.filter(b => workspaceById.get(b.bridgeId)?.online && securityRuntime?.state(b.bridgeId).status === "ready");
-    const ready = bridges.filter(({ bridgeId, directOnly }) => {
-      const status = securityRuntime?.state(bridgeId).status;
-      if (!accountId && connectionStatus === "connected" && !directOnly && status === "ready") return true;
-      return (directCommandBridgeIds.has(bridgeId) || peerRoutes.has(bridgeId)) && !!securityRuntime?.bridge(bridgeId) &&
-        (status === "ready" || status === "connecting" || status === "offline");
-    });
-    const present = new Set(ready.map(bridge => bridge.bridgeId));
-    for (const [bridgeId, route] of peerRoutes) if (!present.has(bridgeId)) {
-      ready.push({ bridgeId, clientId: bridgeId, hostname: route.label, connectedAt: "", directOnly: true });
-    }
-    return ready;
-  }, [workspaceById, accountId, bridges, securityRuntime, securityGeneration, connectionStatus, directCommandBridgeIds, peerRoutes]);
-  const commandReadyIds = useMemo(() => new Set(readyBridges.map(bridge => bridge.bridgeId)), [readyBridges]);
-  const directOnlyCommandIds = useMemo(() => new Set(readyBridges.filter(bridge =>
-    accountId || connectionStatus !== "connected" || bridge.directOnly || peerRoutes.has(bridge.bridgeId)).map(bridge => bridge.bridgeId)
-  ), [accountId, readyBridges, connectionStatus, peerRoutes]);
-  const [resourcesByBridge, setResourcesByBridge] = useState(new Map<string, HostResources>());
-  const statsCommand = useRef(rpc.sendCommand);
-  statsCommand.current = rpc.sendCommand;
-  // A new connection to a computer: what was asked over the old one may never be answered.
-  const connections = useMemo(() => new Map(workspaceComputers?.map(computer => [computer.bridgeId, computer.terminalGeneration])), [workspaceComputers]);
-  const statsTargets = JSON.stringify(showNewSession || showBridges ? readyBridges.map(b => b.bridgeId).sort().map(id => [id, connections.get(id) ?? 0]) : []);
-  const statsPollers = useRef(new Map<string, { connection: number; stop: () => void }>());
-  useEffect(() => {
-    const pollers = statsPollers.current;
-    return () => {
-      for (const { stop } of pollers.values()) stop();
-      pollers.clear();
-    };
-  }, [client, userId]);
-  useEffect(() => {
-    const pollers = statsPollers.current;
-    const targets = new Map<string, number>(JSON.parse(statsTargets));
-    const retained = new Set([...pollers.keys()].filter(id => targets.has(id)));
-    for (const [id, { connection, stop }] of pollers) if (targets.get(id) !== connection) { stop(); pollers.delete(id); }
-    setResourcesByBridge(previous => new Map([...previous].filter(([id]) => retained.has(id))));
-    for (const [bridgeId, connection] of targets) {
-      if (pollers.has(bridgeId)) continue;
-      let active = true;
-      let pending = false;
-      let missed = 0;
-      const refresh = async () => {
-        // An old reading would keep calling a computer busy.
-        if (++missed > 3) setResourcesByBridge(previous => { if (!previous.has(bridgeId)) return previous; const next = new Map(previous); next.delete(bridgeId); return next; });
-        if (pending) return;
-        pending = true;
-        try {
-          const reply = await statsCommand.current({ type: "get_host_resources", requestId: crypto.randomUUID(), payload: { bridgeId } });
-          const data = reply.data as { bridgeId?: string; hostResources?: unknown } | undefined;
-          if (active && reply.success && data?.bridgeId === bridgeId) {
-            const sample = parseResources(data.hostResources);
-            if (!sample) return;
-            missed = 0;
-            setResourcesByBridge(previous => new Map(previous).set(bridgeId, sample));
-          }
-        } catch { /* Retry on the next sampling interval. */ }
-        finally { pending = false; }
-      };
-      const timer = window.setInterval(refresh, 15_000);
-      pollers.set(bridgeId, { connection, stop: () => { active = false; window.clearInterval(timer); } });
-      void refresh();
-    }
-  }, [statsTargets, client, userId]);
+  const computers = useComputers({ client, userId, accountId, transport, connectionStatus, workspaceComputers, refreshSessions, reachability });
+  const { bridges, activeBridgeIds, securityRuntime, securityGeneration, peerRoutes, peerLastSeen, workspaceById, readyBridges, commandReadyIds, directOnlyCommandIds, connections } = computers;
+  const resourcesByBridge = useHostReadings({ client, userId, sendCommand: rpc.sendCommand, wanted: showNewSession || showBridges, readyBridges, connections });
   const updateIds = [...commandReadyIds];
   const projectDirectory = useProjectDirectory(accountId ?? userId, updateIds, rpc.sendCommand, selectedBoard, connections);
   const openBoard = selectedBoard && (projectDirectory.projects.find(p => p.id === selectedBoard.id) ?? selectedBoard);
@@ -395,25 +289,8 @@ export function Dashboard({ client, connectionStatus, connectionError, userId, t
   const updates = useBridgeUpdates(rpc.sendCommand, updateIds);
   const upgradedBridges = new Set(updateIds.filter(id => supportsNestedSessionsAndProjectMoves(updates.get(id).status?.currentVersion)));
 
-  const hasBridges = readyBridges.length > 0;
-  // Until the computers are known and one has listed its sessions, an empty list does not mean that there are none.
-  const connecting = hasBridges ? listing === "waiting" : workspaceComputers
-    ? workspaceComputers.some(computer => computer.connecting || computer.path === "Reconnecting")
-    : connectionStatus === "connecting" || (connectionStatus === "connected" && !presenceLoaded) || bridges.some(bridge => securityRuntime?.state(bridge.bridgeId).status === "connecting");
-  const computerCount = workspaceComputers?.length ?? bridges.length;
-  const onlineComputers = workspaceComputers ? workspaceComputers.filter(computer => computer.online).length : computerCount;
-  const securityBridges = useMemo(() => {
-    if (workspaceComputers) return workspaceComputers.map(({ bridgeId, label }) => ({ bridgeId, label,
-      security: securityRuntime?.state(bridgeId) ?? { bridgeId, status: "offline" as const, endpoint: null } }));
-    const known = new Map(bridges.map(bridge => [bridge.bridgeId, { bridgeId: bridge.bridgeId, label: bridge.hostname,
-      security: securityRuntime?.state(bridge.bridgeId) ?? { bridgeId: bridge.bridgeId, status: "unpaired" as const, endpoint: null } }]));
-    for (const state of securityRuntime?.snapshot() ?? []) if (!known.has(state.bridgeId)) known.set(state.bridgeId, { bridgeId: state.bridgeId, label: peerRoutes.get(state.bridgeId)?.label || state.bridgeId, security: state });
-    return [...known.values()];
-  }, [workspaceComputers, bridges, securityRuntime, securityGeneration, peerRoutes]);
-  const bridgeIdentities = useBridgeIdentities(accountId ?? userId, securityBridges, rawSessions);
-  const currentComputerIds = useMemo(() => workspaceComputers ? new Set<string>() : deriveCurrentComputerIds({ localMode, connectionStatus,
-    localBridgeId: client?.sessionSnapshotBridgeId, sessions: rawSessions, transport, bridges: securityBridges }),
-  [localMode, workspaceComputers, connectionStatus, client, rawSessions, transport, securityBridges, localityGeneration]);
+  const { hasBridges, connecting, computerCount, onlineComputers, securityBridges, bridgeIdentities, currentComputerIds } = useComputerList({
+    client, accountId, userId, transport, connectionStatus, workspaceComputers, localMode, listing, rawSessions, computers, reachability });
   const executeSecurity = useCallback(<C extends SecurityCommand>(command: C): Promise<SecurityCommandResults[C["type"]]> => {
     if (!client?.executeSecurity) return Promise.reject({ code: "security_setup_required" });
     return client.executeSecurity(command);
@@ -434,80 +311,9 @@ export function Dashboard({ client, connectionStatus, connectionError, userId, t
   // (hook events and optimistic interrupts) and kept for the Overview's `idle <n>m`.
   const [idleSince, setIdleSince] = useState<Record<string, string>>({});
   useEffect(() => { setIdleSince(previous => trackIdleSince(previous, sessionActivity)); }, [sessionActivity]);
-  const installedHookBridges = useRef(new Set<string>());
+  useHookInstall(readyBridges, bridgeExec);
 
-  useEffect(() => {
-    for (const bridge of readyBridges) {
-      if (installedHookBridges.current.has(bridge.bridgeId)) continue;
-      installedHookBridges.current.add(bridge.bridgeId);
-
-      const script = `
-NOTIFY="$HOME/.ftown/notify.sh"
-if [ ! -x "$NOTIFY" ]; then
-  echo "ftown notify.sh missing (run ftown setup on this machine to install hooks)"
-  exit 0
-fi
-python3 << 'PY'
-import json, os
-
-notify = os.path.expanduser("~/.ftown/notify.sh")
-
-def is_ftown_notify(cmd):
-    return isinstance(cmd, str) and cmd.endswith("notify.sh") and (
-        ".ftown/" in cmd or "/ftown/bridge/hooks/" in cmd or cmd.endswith("/hooks/notify.sh")
-    )
-
-# Claude ~/.claude/settings.json
-claude_path = os.path.expanduser("~/.claude/settings.json")
-claude = {}
-try:
-    with open(claude_path) as f:
-        claude = json.load(f)
-except FileNotFoundError:
-    pass
-hooks = claude.setdefault("hooks", {})
-entry = {"matcher": "", "hooks": [{"type": "command", "command": notify, "async": True}]}
-for ev in ["UserPromptSubmit", "Stop", "PreToolUse", "PostToolUse", "Notification"]:
-    hooks[ev] = [entry]
-os.makedirs(os.path.dirname(claude_path), exist_ok=True)
-with open(claude_path, "w") as f:
-    json.dump(claude, f, indent=2)
-
-# Cursor ~/.cursor/hooks.json
-cursor_path = os.path.expanduser("~/.cursor/hooks.json")
-cursor = {"version": 1, "hooks": {}}
-try:
-    with open(cursor_path) as f:
-        cursor = json.load(f)
-except FileNotFoundError:
-    pass
-cursor.setdefault("version", 1)
-ch = cursor.setdefault("hooks", {})
-for ev in [
-    "sessionStart", "preToolUse", "postToolUse", "beforeShellExecution",
-    "afterShellExecution", "afterFileEdit", "stop", "beforeSubmitPrompt",
-]:
-    ch[ev] = [{"command": notify}]
-os.makedirs(os.path.dirname(cursor_path), exist_ok=True)
-with open(cursor_path, "w") as f:
-    json.dump(cursor, f, indent=2)
-
-print("ftown hooks point at", notify)
-PY`;
-      bridgeExec(script, "~", bridge.bridgeId).catch(() => {});
-    }
-  }, [readyBridges, bridgeExec]);
-
-  const activeBridgeIds = useMemo(() => new Set(bridges.map((b) => b.bridgeId)), [bridges]);
-  // Reachability is display-only: a session's real status is untouched so it is right again the moment its computer returns.
-  // Any path counts: relay presence (incl. directly attached bridges), a direct attachment, a gateway peer route, or the local workspace.
-  const offlineBridges = useMemo(() => {
-    const reachable = reachableBridgeIds(activeBridgeIds, directlyReachableBridgeIds, peerRoutes.keys(),
-      (workspaceComputers ?? []).filter(computer => computer.online).map(computer => computer.bridgeId));
-    const lastSeen = new Map(bridgeLastSeen);
-    for (const [bridgeId, at] of peerLastSeen ?? []) if (at > (lastSeen.get(bridgeId) ?? 0)) lastSeen.set(bridgeId, at);
-    return deriveOfflineBridges(rawSessions.map(session => session.bridgeId), { presenceLoaded, reachableBridgeIds: reachable }, lastSeen);
-  }, [activeBridgeIds, directlyReachableBridgeIds, peerRoutes, workspaceComputers, bridgeLastSeen, peerLastSeen, rawSessions, presenceLoaded]);
+  const offlineBridges = useOfflineComputers({ rawSessions, workspaceComputers, computers, reachability });
 
   const sessions = useMemo(() => {
     const mapped = rawSessions;
