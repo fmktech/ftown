@@ -513,7 +513,10 @@ class PeerLink {
     return pending;
   }
 
-  /** The connection ended without this side closing it. A refusal of the secure link travels over the raw channel, so before that opened it is none. */
+  /**
+   * The connection ended without this side closing it. A refusal of the secure link travels over the raw channel, so it comes after that
+   * opened. The other side may still have closed on purpose; then it refuses the second offer.
+   */
   private lost(reason: string): void {
     if (this.closed) return;
     this.broken = this.pathFound && !this.rawOpened;
