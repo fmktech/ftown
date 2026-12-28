@@ -5,26 +5,27 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AttentionDraftsProvider } from "../AttentionDrafts";
 import type { InboxEntry } from "../SessionInbox";
 import { demoInput, smallDemo } from "./demo";
+import { InboxPanel } from "./InboxPanel";
 import { MapPage, type MapPageProps } from "./MapPage";
 import { buildMapModel } from "./model";
 import type { SurfaceHandle } from "./Surface";
 import type { MapActions } from "./types";
 
 const actions = Object.fromEntries(["openAgent", "openPreview", "openReview", "openAgentMenu", "toggleWorkers", "newAgent", "openBoard", "openProjectSettings", "openComputers", "openInbox"].map(name => [name, vi.fn()])) as unknown as MapActions;
-const onAllWorkers = vi.fn(), onSearch = vi.fn(), onDismiss = vi.fn(async () => {}), onReply = vi.fn(async () => {}), onAnswer = vi.fn<MapPageProps["notes"]["onAnswer"]>(async () => ({ ok: true, message: "Answer delivered to Receipt printer." }));
+const onAllWorkers = vi.fn(), onSearch = vi.fn(), onCloseInbox = vi.fn(), onDismiss = vi.fn(async () => {}), onReply = vi.fn(async () => {}), onAnswer = vi.fn<MapPageProps["notes"]["onAnswer"]>(async () => ({ ok: true, message: "Answer delivered to Receipt printer." }));
 const menu: MapPageProps["menu"] = { computers: 4, offline: 1, updates: 0, hiddenProjects: [], leaveLabel: "Disconnect", actions: { openComputers: vi.fn(), showProject: vi.fn(), openList: vi.fn() } };
 beforeEach(() => vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} }));
 afterEach(() => { cleanup(); vi.clearAllMocks(); vi.unstubAllGlobals(); });
 
 type Demo = ReturnType<typeof smallDemo>;
 /** The page beside a terminal, as the dashboard has them. */
-function show(first: { hidden?: boolean; phone?: boolean } = {}) {
+function show(first: { hidden?: boolean; phone?: boolean; inboxOpen?: boolean } = {}) {
   const surface = createRef<SurfaceHandle>();
-  const at = ({ hidden = false, phone = false, change }: { hidden?: boolean; phone?: boolean; change?: (demo: Demo) => void }) => {
+  const at = ({ hidden = false, phone = false, inboxOpen = false, change }: { hidden?: boolean; phone?: boolean; inboxOpen?: boolean; change?: (demo: Demo) => void }) => {
     const demo = smallDemo(); change?.(demo);
-    const input = demoInput(demo, []);
+    const input = demoInput(demo, []), inbox = { entries: input.inbox as InboxEntry[], onDismiss, onReply, onAnswer, onClose: onCloseInbox, onOpenSession: () => {} };
     return <AttentionDraftsProvider><textarea aria-label="Terminal input" />
-      <MapPage model={buildMapModel(input)} actions={actions} look="light" hidden={hidden} phone={phone} menu={menu} onAllWorkers={onAllWorkers} inboxOpen={false} inbox={null} onSearch={onSearch} notes={{ entries: input.inbox as InboxEntry[], onDismiss, onReply, onAnswer }} surface={surface} />
+      <MapPage model={buildMapModel(input)} actions={actions} look="light" hidden={hidden} phone={phone} menu={menu} onAllWorkers={onAllWorkers} inboxOpen={inboxOpen} inbox={<InboxPanel {...inbox} />} onSearch={onSearch} notes={inbox} surface={surface} />
     </AttentionDraftsProvider>;
   };
   const view = render(at(first));
@@ -116,4 +117,39 @@ it("goes one agent further with each press on a count, and then round again", ()
   const count = screen.getByRole("button", { name: /^2 .*review.*Go to the next one$/ }), at = () => { fireEvent.click(count); return (document.activeElement as HTMLElement).closest<HTMLElement>("[data-tile]")?.dataset.tile; };
   const [first, second, third] = [at(), at(), at()];
   expect([first, second].sort()).toEqual(["k0", "t2"]); expect(third).toBe(first);
+});
+
+describe("letters without a field", () => {
+  const letters = ["n", "m", "q", "/", "0", " "];
+  /** A real browser takes the focus from a field that is switched off; jsdom leaves it there, also after `blur`. */
+  const loseFocus = () => act(() => { const other = document.body.appendChild(document.createElement("button")); other.focus(); other.remove(); });
+  const closes = (demo: Demo) => { demo.inbox = demo.inbox.filter(entry => entry.session.id !== "k1"); demo.activity.delete("k1"); };
+  const computerGoes = (demo: Demo) => { demo.inbox = demo.inbox.map(entry => entry.session.id === "k1" ? { ...entry, replyDisabledReason: "Its computer is offline." } : entry); };
+  const places = [["a note", {}], ["the phone's sheet", { phone: true }], ["the inbox", { inboxOpen: true }]] as const;
+  const events = [["a newer question comes", asksAgain], ["the question closes", closes], ["the computer goes away", computerGoes]] as const;
+  it.each(places.flatMap(([place, at]) => events.map(([event, change]) => ({ place, at, event, change }))))("are no commands of the map and no answer: somebody types in $place and $event", ({ place, at, change }) => {
+    const { later } = show(at);
+    if (place !== "the inbox") fireEvent.click(note(FIRST));
+    const panel = screen.getByRole("dialog"), item = within(place === "the inbox" ? panel.querySelector<HTMLElement>('[data-inbox-entry="k1"]')! : panel);
+    fireEvent.click(item.getByRole("button", { name: /^Other/ }));
+    const field = item.getByRole("textbox");
+    act(() => field.focus()); fireEvent.change(field, { target: { value: "76 m" } });
+    later({ change });
+    expect((screen.getByDisplayValue("76 m") as HTMLTextAreaElement).matches(":disabled")).toBe(true);
+    loseFocus();
+    for (const key of letters) { fireEvent.keyDown(document.activeElement!, { key }); loseFocus(); }
+    for (const command of [actions.newAgent, actions.openInbox, onSearch, onAnswer, onReply, onDismiss, onCloseInbox]) expect(command).not.toHaveBeenCalled();
+    expect(screen.getAllByRole("dialog")).toEqual([panel]);
+    expect(screen.getByDisplayValue("76 m")).toBeTruthy();
+    if (at === places[1][1]) return; // The phone has no keys of the map: there the focus stays where the browser puts it.
+    fireEvent.keyDown(document.body, { key: "n" }); expect(document.activeElement).toBe(panel);
+    loseFocus(); fireEvent.keyDown(document.body, { key: "Escape" });
+    if (place === "the inbox") expect(onCloseInbox).toHaveBeenCalledTimes(1); else expect(screen.queryByRole("dialog")).toBeNull();
+  });
+  it("are commands of the map again without a panel", () => {
+    show();
+    loseFocus();
+    fireEvent.keyDown(document.body, { key: "n" });
+    expect(actions.newAgent).toHaveBeenCalledTimes(1);
+  });
 });
