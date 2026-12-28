@@ -3,8 +3,8 @@
 import { createRef, type ComponentProps } from "react";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
-import { Terminal, type TerminalHandle } from "@/components/Terminal";
-import type { TerminalDataHandlers, TerminalInputEvent, TerminalTransportApi, TerminalTransportMode } from "@/lib/direct-transport/contract";
+import { Terminal, missedInputText, type TerminalHandle } from "@/components/Terminal";
+import type { HeldInputTerminal, TerminalDataHandlers, TerminalInputEvent, TerminalTransportApi, TerminalTransportMode } from "@/lib/direct-transport/contract";
 
 beforeAll(() => {
   window.matchMedia ??= ((q: string) => ({ matches: false, media: q, onchange: null, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent: () => false })) as unknown as typeof window.matchMedia;
@@ -97,4 +97,20 @@ it("announces the line in a box that was there before, shared with the clipboard
   expect(box.textContent).toBe("");
   emit("lost");
   expect(box.isConnected).toBe(true); expect(box.contains(screen.getByText(LOST))).toBe(true);
+});
+
+it("says how much an earlier page did not bring to the computer, until the line is closed", () => {
+  let terminal!: HeldInputTerminal; const { transport, change } = show();
+  Object.assign(transport, { showTerminal: (_s: string, _b: string, shown: HeldInputTerminal) => { terminal = shown; return () => {}; }, dismissMissedInput: vi.fn() });
+  change("s2"); const at = new Date(); at.setHours(14, 2, 0, 0);
+  act(() => terminal.missedInput!({ state: "missing", characters: 1377, at: at.getTime() })); expect(screen.getByText("1,377 characters from 14:02 did not arrive.")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss" })); expect((transport as unknown as { dismissMissedInput: unknown }).dismissMissedInput).toHaveBeenCalledWith("s2");
+  act(() => terminal.missedInput!(null)); expect(screen.queryByText(/did not arrive/)).toBeNull();
+});
+
+it("claims only what is known about input from an earlier page", () => {
+  const at = new Date(2026, 11, 27, 23, 58).getTime(), next = new Date(2026, 11, 28, 0, 5), same = new Date(2026, 11, 27, 23, 59);
+  expect(missedInputText({ state: "missing", characters: 1, at }, same)).toBe("1 character from 23:58 did not arrive.");
+  expect(missedInputText({ state: "unsure", characters: 9, at }, next)).toBe("Up to 9 characters from yesterday 23:58 may not have arrived.");
+  expect(missedInputText({ state: "asking", characters: 9, at }, same)).toBe("9 characters from 23:58 not confirmed yet");
 });

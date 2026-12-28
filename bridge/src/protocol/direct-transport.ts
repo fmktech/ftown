@@ -77,8 +77,9 @@ export type DirectMessage =
   /**
    * A terminal that numbers its input names itself by a random `writer`, counts its attaches in `a`, and says the last number it has
    * `sent`. It is answered with `written`, and from then on its input is taken only from this connection.
+   * `question`: only the answer is wanted, no screen, because the terminal's own attach follows. Older bridges send one.
    */
-  | { kind: 'attach'; sessionId: string; writer?: string; a?: number; sent?: number }
+  | { kind: 'attach'; sessionId: string; writer?: string; a?: number; sent?: number; question?: true }
   /**
    * Client → bridge: answered with `settled` once all output printed before it, or a newer screen, is on its way: that comes first.
    * A client that knows this says so with its first one, right after `capabilities`; from then on its pings are answered at once.
