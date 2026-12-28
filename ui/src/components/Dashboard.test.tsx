@@ -2377,7 +2377,10 @@ describe("room for the terminal on a phone", () => {
       dashboard();
       fireEvent.click(screen.getByRole("button", { name: /Flaky test/ }));
       const bar = within(screen.getByRole("region", { name: "Terminal session header" }));
-      expect(bar.getByRole("status", { name: /offline/i })).toBeTruthy();
+      // Only the dot stands before the name, so that the name can be read.
+      const dot = bar.getByRole("img", { name: /offline/i });
+      expect(dot.textContent).toBe(""); expect(dot.closest("section")!.querySelector("[data-offline-badge]")).toBeNull();
+      expect(document.querySelectorAll("[data-offline-badge]").length).toBeGreaterThan(0); // the list keeps its words
       fireEvent.click(bar.getByRole("button", { name: "Session details and actions" }));
       expect((bar.getByRole("menuitem", { name: "Stop session…" }) as HTMLButtonElement).disabled).toBe(true);
     } finally { state.bridges = bridges; }

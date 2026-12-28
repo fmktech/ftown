@@ -49,48 +49,48 @@ export function ProjectBoardSettingsDialog({ columns, tickets, projectName, edit
     onCancel={event => { event.preventDefault(); close(); }}>
     <header className="mb-4 flex items-center justify-between gap-3">
       <h2 id="board-settings-title" className="text-lg font-semibold">Board settings</h2>
-      <button className="btn-ghost" aria-label="Close board settings" onClick={close}>×</button>
+      <button className="btn-ghost touch-size" aria-label="Close board settings" onClick={close}>×</button>
     </header>
     {error && <p role="alert" className="mb-3">{error}</p>}
     {notice}
     {conflict && <p role="alert" className="mb-3">The board columns changed while you were editing.
-      <button className="btn-ghost ml-2" onClick={() => { setOriginal(columns); setDraft(columns); setDestinations({}); }}>Reload columns</button></p>}
+      <button className="btn-ghost touch-size ml-2" onClick={() => { setOriginal(columns); setDraft(columns); setDestinations({}); }}>Reload columns</button></p>}
     <form className="space-y-4" onSubmit={async event => {
       event.preventDefault();
       if (valid && dirty && !conflict && await change({ action: "configure_columns", columns: trimmed, previousColumns: original, moveTo })) close();
     }}>
-      <fieldset className="space-y-2" disabled={!editable || conflict}>
+      <fieldset className="min-w-0 space-y-2" disabled={!editable || conflict}>
         <legend className="mb-2 font-semibold">Columns</legend>
         {draft.map((column, index) => <div className="flex items-center gap-1" key={column.id}>
-          <input className="min-w-0 flex-1 rounded border border-[var(--border-muted)] bg-[var(--bg-base)] p-2 text-sm"
+          <input className="touch-height min-w-0 flex-1 rounded border border-[var(--border-muted)] bg-[var(--bg-base)] p-2 text-sm"
             aria-label={`Column ${index + 1} name`} maxLength={64} value={column.label} onChange={e =>
               setDraft(draft.map(c => c.id === column.id ? { ...c, label: e.target.value } : c))} required />
-          <button type="button" className="btn-ghost" title="Move up" aria-label={`Move ${column.label} up`} disabled={index === 0} onClick={() => reorder(index, -1)}>↑</button>
-          <button type="button" className="btn-ghost" title="Move down" aria-label={`Move ${column.label} down`} disabled={index === draft.length - 1} onClick={() => reorder(index, 1)}>↓</button>
-          <button type="button" className="btn-ghost" title="Remove column" aria-label={`Remove ${column.label}`} disabled={draft.length === 1}
+          <button type="button" className="btn-ghost touch-size" title="Move up" aria-label={`Move ${column.label} up`} disabled={index === 0} onClick={() => reorder(index, -1)}>↑</button>
+          <button type="button" className="btn-ghost touch-size" title="Move down" aria-label={`Move ${column.label} down`} disabled={index === draft.length - 1} onClick={() => reorder(index, 1)}>↓</button>
+          <button type="button" className="btn-ghost touch-size" title="Remove column" aria-label={`Remove ${column.label}`} disabled={draft.length === 1}
             onClick={() => setDraft(draft.filter(c => c.id !== column.id))}>×</button>
         </div>)}
-        <button type="button" className="btn-ghost" disabled={draft.length >= 32} onClick={() =>
+        <button type="button" className="btn-ghost touch-size" disabled={draft.length >= 32} onClick={() =>
           setDraft([...draft, { id: crypto.randomUUID(), label: "" }])}>Add column</button>
         {duplicate && <p role="alert" className="text-sm">Give each column a unique name.</p>}
         {occupied.map(column => <label className="block text-sm" key={column.id}>
           Move tickets from {column.label} ({tickets.filter(ticket => ticket.stage === column.id).length}) to
-          <select className="btn-ghost ml-2" value={moveTo[column.id] ?? ""} onChange={event =>
+          <select className="btn-ghost touch-size ml-2" value={moveTo[column.id] ?? ""} onChange={event =>
             setDestinations({ ...destinations, [column.id]: event.target.value })}>
             <option value="" disabled>Choose a destination</option>
             {draft.map((c, index) => <option key={c.id} value={c.id}>{c.label || `Column ${index + 1}`}</option>)}
           </select>
         </label>)}
       </fieldset>
-      <button className="btn-accent" disabled={!editable || !dirty || !valid || conflict}>Save columns</button>
+      <button className="btn-accent touch-size" disabled={!editable || !dirty || !valid || conflict}>Save columns</button>
     </form>
     <div className="mt-5 border-t border-[var(--border-subtle)] pt-4">
       {confirmDelete ? <div className="space-y-2">
         <p>Delete the board for “{projectName}”? This permanently deletes its columns, tickets and comments. The project and its sessions stay available.</p>
-        <div className="flex gap-2"><button className="btn-danger" disabled={!editable} onClick={async () => {
+        <div className="flex gap-2"><button className="btn-danger touch-size" disabled={!editable} onClick={async () => {
           if (await change({ action: "delete_board" })) close();
-        }}>Confirm delete board</button><button className="btn-ghost" onClick={() => setConfirmDelete(false)}>Cancel</button></div>
-      </div> : <button className="btn-danger" disabled={!editable} onClick={() => setConfirmDelete(true)}>Delete board</button>}
+        }}>Confirm delete board</button><button className="btn-ghost touch-size" onClick={() => setConfirmDelete(false)}>Cancel</button></div>
+      </div> : <button className="btn-danger touch-size" disabled={!editable} onClick={() => setConfirmDelete(true)}>Delete board</button>}
     </div>
   </dialog>;
 }

@@ -743,7 +743,10 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
     return () => typed?.dispose();
   }, [offline]);
 
-  const connection = mode && (mode === "connecting" ? "Connecting" : (stalled ? STALLED_BADGE : transportModeBadge(mode, workspacePath)).label);
+  // Nothing is attached while the computer is away: what is known of the last connection no longer counts.
+  const path = offline ? null : mode;
+  const connection = offline ? "Offline" : path && (path === "connecting" ? "Connecting" : (stalled ? STALLED_BADGE : transportModeBadge(path, workspacePath)).label);
+  const problem = path === "unavailable" ? "Not connected" : stalled ? STALLED_BADGE.label : path && workspacePath === CHECKING ? CHECKING : null;
   const tokens = usage && (usage.inputTokens > 0 || usage.outputTokens > 0) ? `${formatTokens(usage.inputTokens)} in · ${formatTokens(usage.outputTokens)} out`
     : persistedUsage ? formatUsage(persistedUsage) : null;
 
@@ -757,7 +760,9 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
         <div data-testid="terminal-header" className="relative z-20 flex h-11 shrink-0 items-center gap-2 pl-3 has-[[aria-expanded=true]]:z-[45]" style={{ borderBottom: "1px solid var(--border-subtle)", background: "var(--bg-surface)" }}>
           <span className="inline-flex shrink-0 items-center justify-center" style={{ minWidth: 14 }}>{phoneBar.status}</span>
           <span className="min-w-0 flex-1 truncate" style={{ fontSize: 13, color: "var(--text-primary)" }}>{sessionName}</span>
-          {(mode === "unavailable" || stalled || (mode && workspacePath === CHECKING)) && <span className="shrink-0" style={{ fontSize: 11, color: "var(--status-pending)" }}>{mode === "unavailable" ? "Not connected" : stalled ? STALLED_BADGE.label : CHECKING}</span>}
+          {/* The notice over the terminal is read out, and says since when. */}
+          {offline ? <span aria-hidden="true" className="shrink-0" style={{ fontSize: 11, color: "var(--text-muted)" }}>Offline</span>
+            : problem && <span className="shrink-0" style={{ fontSize: 11, color: "var(--status-pending)" }}>{problem}</span>}
           <PullRequestLink url={pullRequestUrl} />
           {phoneBar.menu([sessionName, [bridgeIdentity?.name, connection].filter(Boolean).join(" · "), tokens].filter(line => !!line) as string[])}
         </div>
@@ -800,7 +805,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
               </div>
 
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0 max-w-full py-1">
-                <TransportModeBadge stalled={stalled} workspacePath={workspacePath} mode={mode} fallbackReason={fallbackReason} />
+                <TransportModeBadge stalled={stalled} workspacePath={workspacePath} mode={path} fallbackReason={fallbackReason} />
                 {usage && (usage.inputTokens > 0 || usage.outputTokens > 0) ? (
                   <span
                     title="Input tokens / Output tokens (live)"

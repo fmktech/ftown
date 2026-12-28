@@ -310,6 +310,9 @@ const STYLE_SHEET = `
 .ov-row:hover,.ov-row:focus-within{background:var(--bg-hover)}
 .ov-age{opacity:0}
 .ov-row:hover .ov-age,.ov-row:focus-within .ov-age,.ov-row[data-open="true"] .ov-age{opacity:1}
+.ov-toggle{padding:5px 4px}
+.ov-action{min-height:36px}
+@media (max-width:767px),(pointer:coarse){.ov-line{flex-wrap:wrap}.ov-action{min-height:44px;min-width:44px}.ov-toggle{flex-wrap:wrap;padding-block:13px;padding-inline-start:24px}.ov-glyph{margin-inline-start:-20px}.ov-headline{flex-basis:7em!important}.ov-toggle + .ov-action{margin-inline-start:16px!important}.ov-row:not([data-open="true"]) .ov-age{display:none}}
 `;
 
 function GroupLabel({ children, accent = false }: { children: ReactNode; accent?: boolean }) {
@@ -389,35 +392,36 @@ function OverviewRow({ entry, owner, open, onToggle, context, onHandoff }: {
 
   return (
     <li className="ov-row" data-open={open} style={{ listStyle: "none" }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 4, minWidth: 0 }}>
+      <div className="ov-line" style={{ display: "flex", alignItems: "center", gap: 4, minWidth: 0 }}>
       <button
         type="button"
+        className="ov-toggle"
         data-overview-row={entry.id}
         aria-expanded={open}
         onClick={onToggle}
         onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); onToggle(); } }}
-        style={{ ...resetButton, display: "flex", alignItems: "baseline", gap: 8, width: "100%", minWidth: 0, padding: "5px 4px", fontSize: 13, lineHeight: 1.4 }}
+        style={{ ...resetButton, display: "flex", alignItems: "baseline", gap: 8, width: "100%", minWidth: 0, padding: undefined, fontSize: 13, lineHeight: 1.4 }}
       >
-        <span aria-hidden style={{ color: glyphColor, width: 12, flexShrink: 0 }}>{glyph.icon}</span>
-        <span style={{ color: "var(--text-primary)", fontWeight: loud ? 600 : 500, flexShrink: 0 }}>{entry.name}</span>
-        <span title={headline} style={{ color: loud ? "var(--text-primary)" : "var(--text-muted)", flex: 1, minWidth: 0, ...(open ? { overflowWrap: "anywhere" } : { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }) }}>{headline}</span>
+        <span aria-hidden className="ov-glyph" style={{ color: glyphColor, width: 12, flexShrink: 0 }}>{glyph.icon}</span>
+        <span style={{ color: "var(--text-primary)", fontWeight: loud ? 600 : 500, minWidth: 0, maxWidth: "100%", ...(open ? { overflowWrap: "anywhere" } : { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }) }}>{entry.name}</span>
+        <span title={headline} className="ov-headline" style={{ color: loud ? "var(--text-primary)" : "var(--text-muted)", flex: 1, minWidth: 0, ...(open ? { overflowWrap: "anywhere" } : { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }) }}>{headline}</span>
         {entry.block && <SessionBlockBadge block={entry.block} />}
         {prBadge && <span style={{ ...MONO, color: prBadge.color, flexShrink: 0 }}>{prBadge.label}</span>}
         {card && <span className="ov-age" style={{ ...MONO, color: "var(--text-faint)", flexShrink: 0 }}>{relativeTime(card.updatedAt, now)}</span>}
         {owner && <span style={{ ...MONO, color: owner === "you" ? "var(--status-pending)" : "var(--text-faint)", flexShrink: 0 }}>{owner === "you" ? "you" : managerName}</span>}
       </button>
       {forUser && (
-        <button type="button" aria-label={`${forUser.prompt ? "Answer" : "View"} ${entry.name}`} onClick={event => onOpenAttention(forUser.id, event.currentTarget)} style={{ ...resetButton, flexShrink: 0, minHeight: 36, padding: "4px 8px", fontSize: 12, color: "var(--accent)" }}>
+        <button type="button" className="ov-action" aria-label={`${forUser.prompt ? "Answer" : "View"} ${entry.name}`} onClick={event => onOpenAttention(forUser.id, event.currentTarget)} style={{ ...resetButton, flexShrink: 0, padding: "4px 8px", fontSize: 12, color: "var(--accent)" }}>
           {forUser.prompt ? "Answer" : "View"}
         </button>
       )}
       {inSession && (
-        <button type="button" aria-label={`Open session ${entry.name}`} onClick={() => onOpenSession(entry.id)} style={{ ...resetButton, flexShrink: 0, minHeight: 36, padding: "4px 8px", fontSize: 12, color: "var(--accent)" }}>
+        <button type="button" className="ov-action" aria-label={`Open session ${entry.name}`} onClick={() => onOpenSession(entry.id)} style={{ ...resetButton, flexShrink: 0, padding: "4px 8px", fontSize: 12, color: "var(--accent)" }}>
           Open session
         </button>
       )}
       {entry.block && onHandoff && (
-        <button type="button" aria-label={`Hand off ${entry.name}`} onClick={onHandoff} style={{ ...resetButton, flexShrink: 0, minHeight: 36, padding: "4px 8px", fontSize: 12, color: "var(--status-pending)" }}>
+        <button type="button" className="ov-action" aria-label={`Hand off ${entry.name}`} onClick={onHandoff} style={{ ...resetButton, flexShrink: 0, padding: "4px 8px", fontSize: 12, color: "var(--status-pending)" }}>
           Hand off
         </button>
       )}

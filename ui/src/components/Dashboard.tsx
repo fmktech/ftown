@@ -25,7 +25,7 @@ import { useSessionClipboard } from "@/hooks/useSessionClipboard";
 import { CopyModeSetting } from "./TerminalClipboardNotices";
 import { CopyStartDetails } from "./StartGuard";
 import { useBridges } from "@/hooks/useBridges";
-import { deriveOfflineBridges, offlineNotice, reachableBridgeIds } from "@/lib/session-reachability";
+import { deriveOfflineBridges, offlineLabel, offlineNotice, reachableBridgeIds } from "@/lib/session-reachability";
 import { sessionLineage } from "@/lib/session-lineage";
 import { supportsNestedSessionsAndProjectMoves, useBridgeUpdates } from "@/hooks/useBridgeUpdates";
 import { BridgeUpdatesDialog } from "./BridgeUpdatesDialog";
@@ -50,6 +50,7 @@ import { childSessionsOf } from "./SessionOverview";
 import { parsePullRequestUrl } from "@/lib/pull-request-url";
 import { usePreviewDismissal } from "@/hooks/usePreviewDismissal";
 import { Terminal, TerminalHandle } from "./Terminal";
+import { followVisibleArea } from "@/lib/visible-area";
 import { MobileControlBar, MobileControlBarHandle } from "./MobileControlBar";
 import { TerminalCopySheet } from "./TerminalCopySheet";
 import { NewSessionModal, SessionDefaults } from "./NewSessionModal";
@@ -283,18 +284,8 @@ export function Dashboard({ client, connectionStatus, connectionError, userId, t
 
   // Resize layout when mobile keyboard opens/closes
   useEffect(() => {
-    const vv = window.visualViewport;
-    if (!vv) return;
-
-    const onResize = () => {
-      if (rootRef.current) {
-        rootRef.current.style.height = `${vv.height}px`;
-      }
-      terminalRef.current?.refit();
-    };
-
-    vv.addEventListener("resize", onResize);
-    return () => vv.removeEventListener("resize", onResize);
+    const seen = window.visualViewport, root = rootRef.current;
+    return seen && root ? followVisibleArea(seen, root, () => terminalRef.current?.refit()) : undefined;
   }, []);
 
   const [isDesktop, setIsDesktop] = useState(false);
@@ -686,7 +677,9 @@ PY`;
     onPreview: () => { setPreviewOpen(true); setOpenAttentionFront(false); if (attentionShown) hideAttention(false); }, onStop: handleStopSession, onRelaunch: handleRelaunchSession, hasReview: !!reviewIdentity, onReview: openReview, hasWaiting: attentionMarker !== null && !inboxOpen && !attentionShown, onWaiting: () => { setOpenAttentionFront(false); showAttention(); }, offline: offlineBridges.has(selectedSession.bridgeId) };
   const sessionHeaderActions = selectedSession && sessionActionProps ? <><SessionAccountBadge account={selectedSession.account} /><SessionHeaderActions {...sessionActionProps} /></> : null;
   const phoneSessionBar = !isDesktop && selectedSession && sessionActionProps ? {
-    status: sessionRowStatus(selectedSession, sessionActivity.get(selectedSession.id), selectedOfflineBridge).icon,
+    // The name needs the room: only the dot here, the word stands behind the name.
+    status: selectedOfflineBridge ? <StatusDot kind="disconnected" pulse={false} title={offlineLabel(selectedOfflineBridge)} />
+      : sessionRowStatus(selectedSession, sessionActivity.get(selectedSession.id)).icon,
     menu: (details: string[]) => <SessionBarMenu key={selectedSession.id} {...sessionActionProps}
       details={selectedSession.account && selectedSession.account !== "default" ? [...details, `Account: ${selectedSession.account}`] : details} />,
   } : undefined;
@@ -1053,19 +1046,19 @@ PY`;
         <button className="btn-ghost" onClick={() => setBoardLinkError("")}>Dismiss</button></div>}
       {/* ── Top Chrome ── */}
       <header
-        className="shrink-0 flex items-center justify-between px-4"
+        className="page-header shrink-0 flex items-center justify-between"
         style={{
           position: "relative", zIndex: 40,
           height: "calc(44px + env(safe-area-inset-top))",
           paddingTop: "env(safe-area-inset-top)",
-          paddingLeft: "max(16px, env(safe-area-inset-left))",
-          paddingRight: "max(16px, env(safe-area-inset-right))",
+          paddingLeft: "max(var(--header-side), env(safe-area-inset-left))",
+          paddingRight: "max(var(--header-side), env(safe-area-inset-right))",
           borderBottom: "1px solid var(--border-muted)",
           background: "linear-gradient(180deg, var(--bg-surface) 0%, var(--bg-base) 100%)",
         }}
       >
         {/* Left cluster */}
-        <div className="flex items-center gap-3">
+        <div className="flex shrink-0 items-center gap-3 max-[399px]:gap-2">
           {/* Wordmark */}
           <div className="flex items-center gap-1.5" style={{ userSelect: "none" }}>
             <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="20" height="20">
@@ -1098,11 +1091,11 @@ PY`;
             </span>
           </div>
 
-          <span style={{ width: 1, height: 16, background: "var(--border-muted)" }} />
+          <span className="max-[399px]:hidden" style={{ width: 1, height: 16, background: "var(--border-muted)" }} />
 
           <HeaderTooltip label={hasBridges ? "Create a new session" : "No computers connected — start ftown on one first"} focusable={!hasBridges}>
           <button
-            className="btn-accent"
+            className="btn-accent header-new"
             aria-label="Create a new session"
             onClick={() => setShowNewSession(true)}
             disabled={!hasBridges}
@@ -1141,12 +1134,12 @@ PY`;
         </div>
 
         <div className="ml-auto flex min-w-0 items-center gap-1.5 md:gap-2">
-          <div role="group" aria-label="Connection overview" className={`flex items-center gap-1.5 text-[var(--text-muted)] ${workspaceStatus ? "min-w-0" : "shrink-0"}`}>
-            <HeaderTooltip label={workspaceComputers ? `Computers: ${onlineComputers} online · ${computerCount} total` : `Computers: ${computerCount} connected`} className="flex shrink-0 items-center">
-              <button type="button" className="btn-ghost min-h-11 min-w-11" aria-label="Computers" aria-haspopup="dialog" onClick={() => setShowBridges(true)}><span role="img" aria-label={`${computerCount} computers; ${readyBridges.length} encrypted connections ready`} className="flex items-center gap-1 text-[11px]">
+          <div role="group" aria-label="Connection overview" className={`flex items-center gap-1.5 text-[var(--text-muted)] min-w-0`}>
+            <HeaderTooltip label={workspaceComputers ? `Computers: ${onlineComputers} online · ${computerCount} total` : `Computers: ${computerCount} connected`} className="flex min-w-0 items-center">
+              <button type="button" className="btn-ghost min-h-11 min-w-11" aria-label="Computers" aria-haspopup="dialog" onClick={() => setShowBridges(true)}><span role="img" aria-label={`${computerCount} computers; ${readyBridges.length} encrypted connections ready`} className="flex min-w-0 items-center gap-1 text-[11px]">
                 <span className="hidden items-center gap-1 md:flex"><NavigationIcon kind="bridge" /><span>{computerCount}</span></span>
-                <span className="flex items-center gap-1.5 whitespace-nowrap md:hidden"><StatusDot kind={onlineComputers > 0 ? "running" : "disconnected"} pulse={false} />
-                  <span>{workspaceComputers ? `${onlineComputers} of ${computerCount}` : computerCount}<span className="max-[359px]:hidden"> computer{computerCount === 1 ? "" : "s"}</span></span></span>
+                <span className="flex min-w-0 items-center gap-1.5 whitespace-nowrap md:hidden"><StatusDot kind={onlineComputers > 0 ? "running" : "disconnected"} pulse={false} />
+                  <span className="header-count"><span>{workspaceComputers ? `${onlineComputers} of ${computerCount}` : computerCount}</span><span className="max-[374px]:hidden">{" "}computer{computerCount === 1 ? "" : "s"}</span></span></span>
               </span></button>
             </HeaderTooltip>
             {workspaceStatus ? <span role="status" className="min-w-0 truncate text-[11px] max-md:sr-only">{workspaceStatus}</span> : <>
