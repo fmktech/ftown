@@ -308,6 +308,7 @@ class DirectPeer {
         // Before the screen, which can take a while or never come.
         const written = this.manager.writers?.attach(this, device, msg);
         if (written) this.send(written);
+        if (msg.question) return;
         const request = {};
         this.attaching.set(sessionId, request);
         const deliver = (screen: string): void => {

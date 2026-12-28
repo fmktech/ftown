@@ -110,6 +110,71 @@ it('a round the computers left unanswered is repeated after a minute over the op
   } finally { held.workspace = {}; vi.useRealTimers(); }
 });
 
+/** Adds `late.ms` to what the page reads as the time, and leaves the timers where they are: a callback that runs late. */
+function lateClock() {
+  const late = { ms: 0 }, clock = Date.now.bind(Date);
+  const spy = vi.spyOn(Date, 'now').mockImplementation(() => clock() + late.ms);
+  return { late, restore: () => spy.mockRestore() };
+}
+const passes = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+const comesBack = () => act(async () => { fireEvent(document, new Event('visibilitychange')); fireEvent(window, new Event('pageshow')); });
+
+it('asks an open computer every five minutes, also after a check that ran late, and not on a return before that', async () => {
+  vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(true);
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const { late, restore } = lateClock(), asked = vi.fn(async () => roster(['Laptop'], 2));
+  held.workspace = { hasOpenSession: () => true, rosterFromOpenSession: asked };
+  try {
+    vi.mocked(refreshDeviceRoster).mockReset().mockImplementation(async (_device, _signal, publish, enter) => { publish(roster(['Laptop'], 2), 'Laptop'); enter?.('Laptop'); return true; });
+    render(<PqWorkspace savedGateway={false} invitation={null} onInvitation={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Connected' }));
+    expect(await screen.findByRole('button', { name: 'Disconnect' })).toBeTruthy();
+    late.ms = 20;
+    await passes(5 * 60_000 + 500); expect(asked).toHaveBeenCalledTimes(1);
+    late.ms = 0;
+    await passes(5 * 60_000); expect(asked).toHaveBeenCalledTimes(2);
+    await passes(4 * 60_000 + 55_000); await comesBack(); expect(asked).toHaveBeenCalledTimes(2);
+    await passes(6_000); expect(asked).toHaveBeenCalledTimes(3);
+  } finally { held.workspace = {}; restore(); vi.useRealTimers(); }
+});
+
+it('asks over the relay every twenty minutes, however long the open computers were waited for before', async () => {
+  vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(true);
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const { late, restore } = lateClock();
+  let wait = 0;
+  held.workspace = { hasOpenSession: () => true, rosterFromOpenSession: async () => { if (wait) await new Promise(done => setTimeout(done, wait)); return undefined; } };
+  try {
+    vi.mocked(refreshDeviceRoster).mockReset().mockImplementation(async (_device, _signal, publish, enter) => { publish(roster(['Laptop'], 2), 'Laptop'); enter?.('Laptop'); return true; });
+    render(<PqWorkspace savedGateway={false} invitation={null} onInvitation={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Connected' }));
+    expect(await screen.findByRole('button', { name: 'Disconnect' })).toBeTruthy();
+    expect(refreshDeviceRoster).toHaveBeenCalledTimes(1);
+    await passes(19 * 60_000); expect(refreshDeviceRoster).toHaveBeenCalledTimes(1);
+    wait = 4_000; late.ms = 20;
+    await passes(70_000); expect(refreshDeviceRoster).toHaveBeenCalledTimes(2);
+    wait = 0; late.ms = 0;
+    await passes(19 * 60_000); expect(refreshDeviceRoster).toHaveBeenCalledTimes(2);
+    await passes(60_000); expect(refreshDeviceRoster).toHaveBeenCalledTimes(3);
+  } finally { held.workspace = {}; restore(); vi.useRealTimers(); }
+});
+
+it('without an open computer it asks again after twenty minutes, also when the first time was late, and not on a return before that', async () => {
+  vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(true);
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const { late, restore } = lateClock();
+  try {
+    vi.mocked(refreshDeviceRoster).mockReset().mockImplementation(async (_device, _signal, publish, enter) => { publish(roster(['Laptop'], 2), 'Laptop'); enter?.('Laptop'); return true; });
+    late.ms = 20;
+    render(<PqWorkspace savedGateway={false} invitation={null} onInvitation={vi.fn()} />);
+    await screen.findByRole('button', { name: 'Laptop' });
+    await passes(500); expect(refreshDeviceRoster).toHaveBeenCalledTimes(1);
+    late.ms = 0;
+    await passes(19 * 60_000 + 55_000); await comesBack(); expect(refreshDeviceRoster).toHaveBeenCalledTimes(1);
+    await passes(6_000); expect(refreshDeviceRoster).toHaveBeenCalledTimes(2);
+  } finally { restore(); vi.useRealTimers(); }
+});
+
 it('says that it opens while the storage of the device has not answered', async () => {
   vi.mocked(listDevices).mockReturnValueOnce(new Promise(() => {}));
   render(<PqWorkspace savedGateway={false} invitation={null} onInvitation={vi.fn()} />);

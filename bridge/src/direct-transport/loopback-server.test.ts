@@ -362,7 +362,7 @@ describe('LoopbackPeerServer hello gating (L3)', () => {
 
 describe('LoopbackPeerServer numbered input', () => {
   const WRITER = 'writer-0123456789';
-  async function numbered(onAttach?: () => string | void) {
+  async function numbered(onAttach?: (sessionId: string, deliver: (screen: string) => void) => string | void) {
     const typed: string[] = []; const state = { accepts: true };
     const writers = new InputWriters({ write: (_id, data) => { if (state.accepts) typed.push(data); return state.accepts; }, startOf: () => 1 });
     const h = await startHarness({ writers, ...(onAttach && { onAttach }) }); h.attachScreens.set('sess-1', 'SCREEN');
@@ -389,6 +389,26 @@ describe('LoopbackPeerServer numbered input', () => {
       one.input(3, 'late'); one.send({ kind: 'ping' }); assert.strictEqual((await one.next()).kind, 'pong');
       two.input(3, 'c'); two.send({ kind: 'ping' }); assert.strictEqual((await two.next()).kind, 'pong');
       assert.deepStrictEqual(t.typed, ['a', 'b', 'c']);
+    } finally { await stopHarness(t.h); }
+  });
+
+  it('a page that asks for the writer of the page before it gets both answers, one screen, and its own numbers', async () => {
+    let screens = 0;
+    const t = await numbered(() => { screens++; return 'SCREEN'; }); // ready at once: the case in which two went out
+    try {
+      const old = await t.open(); old.attach(1, 0); assert.deepStrictEqual(await old.next(), written(1, 0)); assert.strictEqual((await old.next()).kind, 'screen');
+      for (let n = 1; n <= 5; n++) old.input(n, 'x');
+      old.send({ kind: 'ping' }); assert.strictEqual((await old.next()).kind, 'pong');
+      const page = await t.open(), OWN = 'writer-of-the-new-page';
+      page.send({ kind: 'attach', sessionId: 'sess-1', writer: WRITER, a: 2 ** 41, sent: 8, question: true }); page.send({ kind: 'attach', sessionId: 'sess-1', writer: OWN, a: 1, sent: 0 });
+      assert.deepStrictEqual(await page.next(), written(2 ** 41, 5));
+      assert.deepStrictEqual(await page.next(), { ...written(1, 0), writer: OWN });
+      assert.strictEqual((await page.next()).kind, 'screen'); assert.strictEqual(screens, 2);
+      page.send({ kind: 'input', sessionId: 'sess-1', writer: OWN, n: 1, data: 'y' }); page.send({ kind: 'ping' }); assert.strictEqual((await page.next()).kind, 'pong');
+      old.input(6, 'late'); old.send({ kind: 'ping' }); assert.strictEqual((await old.next()).kind, 'pong');
+      t.h.loopback.sendOutput('sess-1', 'y'); const output = await page.next();
+      assert.deepStrictEqual([output.kind, (output as { n?: number }).n], ['output', 1]);
+      assert.deepStrictEqual(t.typed, ['x', 'x', 'x', 'x', 'x', 'y']);
     } finally { await stopHarness(t.h); }
   });
 

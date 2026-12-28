@@ -184,6 +184,46 @@ it("returns the focus to the computer's menu button after its security log", () 
   expect(document.activeElement).toBe(more);
 });
 
+describe("a computer that is away keeps its name", () => {
+  const present = state.bridges;
+  afterEach(() => { state.bridges = present; });
+  const menu = () => { fireEvent.click(screen.getByRole("button", { name: "Computers" })); };
+  const updates = (name: string) => { fireEvent.click(screen.getByRole("button", { name: `More actions for ${name}` })); fireEvent.click(screen.getByRole("menuitem", { name: "Updates…" })); };
+
+  it("in the update window that is open while it goes", async () => {
+    const { rerender, shown } = dashboard();
+    menu(); updates("alpha");
+    const text = () => screen.getByRole("dialog", { name: "ftown updates" }).textContent;
+    expect(text()).toContain("alpha");
+    state.bridges = [];
+    await act(async () => { rerender(cloneElement(shown)); });
+    expect(text()).toContain("alpha");
+    expect(text()).not.toContain("bridge-a");
+  });
+
+  it("in the model routing window that is open while it goes", async () => {
+    const { rerender, shown } = dashboard();
+    menu(); fireEvent.click(screen.getByRole("button", { name: "Models" }));
+    const text = () => screen.getByRole("dialog", { name: /routing/i }).textContent;
+    expect(text()).toContain("alpha");
+    state.bridges = [];
+    await act(async () => { rerender(cloneElement(shown)); });
+    expect(text()).toContain("alpha");
+    expect(text()).not.toContain("bridge-a");
+  });
+
+  it("in the Inbox, also when the page is loaded while it is away", () => {
+    localStorage.setItem("ftown:computerNumbers:user", JSON.stringify([["bridge-a", "alpha"]]));
+    state.bridges = [];
+    state.activity = new Map([["ordinary", { activity: "idle", attention: { type: "agent_needs_input", title: "Which port?", message: "", receivedAt: 1 } }]]);
+    dashboard();
+    fireEvent.click(screen.getAllByRole("button", { name: /^Inbox/ })[0]);
+    const inbox = document.body.textContent;
+    expect(inbox).toContain("Reconnect alpha before replying.");
+    expect(inbox).not.toContain("Reconnect bridge-a");
+  });
+});
+
 it("drops the load of a computer that stops reporting it, and shows it again later", async () => {
   vi.useFakeTimers();
   try {

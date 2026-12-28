@@ -4,6 +4,7 @@ import { useCallback, useEffect, useId, useRef, useState, type ReactNode, type R
 import type { ManualInputNotice } from "@/lib/hook-events";
 import { isWithParentNotice } from "@/lib/hook-events";
 import { relativeTime } from "@/lib/relative-time";
+import { computerName } from "@/lib/computer-name";
 import { copyText } from "@/lib/copy-text";
 import type { SessionActivity } from "@/hooks/useAllSessionEvents";
 import type { BridgeInfo } from "@/hooks/useBridges";
@@ -66,11 +67,12 @@ export function inboxItemKey(entry: InboxEntry): string {
 export function replyBlockedReason(session: Session, computer: string, ready: ReadonlySet<string>, canControl: (bridgeId: string) => boolean): string | undefined {
   return session.status !== "running" ? "This session is not running." : !ready.has(session.bridgeId) ? `Reconnect ${computer} before replying.` : !canControl(session.bridgeId) ? `This browser does not have control permission for ${computer}.` : undefined;
 }
-export function inboxEntries(sessions: readonly Session[], activity: ReadonlyMap<string, SessionActivity>, bridges: readonly BridgeInfo[], hiddenSessions: ReadonlySet<string>, hiddenBridges: ReadonlySet<string>, ready: ReadonlySet<string>, canControl: (bridgeId: string) => boolean, peerRoutes?: ReadonlyMap<string, { label: string }>): InboxEntry[] {
+export function inboxEntries(sessions: readonly Session[], activity: ReadonlyMap<string, SessionActivity>, bridges: readonly BridgeInfo[], hiddenSessions: ReadonlySet<string>, hiddenBridges: ReadonlySet<string>, ready: ReadonlySet<string>, canControl: (bridgeId: string) => boolean, peerRoutes?: ReadonlyMap<string, { label: string }>, known: ReadonlyMap<string, { name: string }> = new Map()): InboxEntry[] {
   return sessions.flatMap(session => {
     const notice = activity.get(session.id)?.attention;
     if (!notice || hiddenSessions.has(session.id) || hiddenBridges.has(session.bridgeId)) return [];
-    const bridgeName = bridges.find(bridge => bridge.bridgeId === session.bridgeId)?.hostname || peerRoutes?.get(session.bridgeId)?.label || session.bridgeId;
+    const named = computerName(session.bridgeId, known, bridges);
+    const bridgeName = named === session.bridgeId ? peerRoutes?.get(session.bridgeId)?.label || named : named;
     const replyDisabledReason = replyBlockedReason(session, bridgeName, ready, canControl);
     const routedParent = notice.route === "parent" && notice.routedTo ? sessions.find(candidate => candidate.id === notice.routedTo) : undefined;
     const parentName = notice.route === "parent" && notice.routedTo

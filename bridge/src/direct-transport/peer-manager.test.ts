@@ -301,6 +301,9 @@ describe('DirectPeerManager numbered input', async () => {
     accepts = false; await two.receive({ kind: 'input', sessionId, writer, n: 3, data: 'c' });
     assert.deepStrictEqual(typed, ['a', 'b']);
     assert.deepStrictEqual(two.sent.filter(f => f.kind === 'written').map(f => [f.a, f.n]), [[2, 1], [2, 2]]);
+    // A page that only asks for the writer of the page before it gets the answer and no screen.
+    const before = two.sent.length; await two.receive({ kind: 'attach', sessionId, writer: 'writer-of-an-old-page', a: 1, sent: 7, question: true });
+    assert.deepStrictEqual(two.sent.slice(before).map(f => f.kind), ['written']);
     manager.closeAll();
   });
 

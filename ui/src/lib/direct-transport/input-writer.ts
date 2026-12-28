@@ -24,6 +24,8 @@ interface Kept {
   at: number;
   screen: string | null;
   place: number;
+  /** The computer has said that it did not write it. */
+  denied?: boolean;
 }
 
 /** Where input belongs among what waits: the earliest place of its parts, since a text sent later can have been typed before, and the place of the last one. */
@@ -37,8 +39,8 @@ export interface NotWritten {
   at: number;
   /** The computer refused it, so it must not go by itself again. */
   refused: boolean;
-  /** Something behind it was too large to keep: what was typed later does not follow on it. */
-  cut: boolean;
+  /** Characters behind it that were too much to keep: what was typed later does not follow on it. */
+  cut: number;
   span: Span;
 }
 
@@ -62,6 +64,8 @@ export class InputWriter {
   private sentBefore = 0;
   private kept: Kept[] = [];
   private size = 0;
+  /** Dropped because of its age, while the person has not been told or has not read it. Only its counts: the text is gone. */
+  private aged: Kept[] = [];
   private disposed = false;
   /** Letters that go together and have not gone: the last input, with its number. */
   private open?: { input: Kept; go: () => void };
@@ -74,8 +78,8 @@ export class InputWriter {
     /** Where what is sent now belongs if it comes back. */
     place(): number;
     notWritten(rest: NotWritten): void;
-    /** Nobody can say any more whether typed input arrived. */
-    lost(): void;
+    /** Nobody can say any more whether typed input arrived. `gone`: what `counts` does not tell any more, and when the first of it was typed. */
+    lost(gone?: { characters: number; at: number }): void;
     /** `free` or `unconfirmed` may have changed. */
     changed(): void;
   }) {}
@@ -87,13 +91,40 @@ export class InputWriter {
   get numbers(): boolean { return this.numbered; }
 
   /** Characters that may or may not have arrived, while this is being found out. */
-  get unconfirmed(): number { return this.free ? 0 : this.kept.reduce((sum, input) => sum + input.characters, 0); }
+  get unconfirmed(): number { return this.free ? 0 : sum(this.kept); }
 
   /** Where the input belongs that `unconfirmed` counts. */
   get span(): Span | null { return this.free || !this.kept.length ? null : spanOf(this.kept); }
 
   /** Whether this finds out, or has found out, what became of numbered input on a connection that ended. */
   get follows(): boolean { return !this.disposed && this.mode !== 'plain'; }
+
+  /** Typed input that is not confirmed, in numbers only. */
+  get counts(): { writer: string; n: number; sent: [number, number][]; unsent: number; at: number } {
+    const all = [...this.aged, ...this.kept], sent = all.filter(input => input.n !== Infinity);
+    return { writer: this.id, n: this.n, sent: sent.map(input => [input.n, input.characters]), unsent: sum(all) - sum(sent), at: lostOf(all).at };
+  }
+
+  get name(): string { return this.id; }
+
+  /** What was given up because of its age. */
+  get givenUp(): { unsent: number; maybe: number; answered: boolean; at: number } {
+    const { characters, at } = lostOf(this.aged), maybe = sum(this.aged.filter(input => input.n !== Infinity));
+    return { unsent: characters - maybe, maybe, answered: this.aged.some(input => input.denied), at };
+  }
+
+  /** The person has read that input was lost. */
+  told(): void { this.aged = []; }
+
+  /** Another tab has told the person about all this input, and the computer takes no more under this name. The next attach begins anew. */
+  renew(): void {
+    clearTimeout(this.retry);
+    this.open = undefined; this.aged = []; this.clear();
+    this.id = newId(); this.a = this.n = 0; this.state = 'refused';
+  }
+
+  /** Whether this answers the last attach. */
+  isAnswer(line: object, { writer, a }: Written): boolean { return line === this.line && writer === this.id && a === this.a; }
 
   /** What the attach on this connection carries. */
   attach(line: object): { writer?: string; a?: number; sent?: number } {
@@ -182,6 +213,8 @@ export class InputWriter {
     this.answered = true;
     if (unknown) { this.start(this.sentBefore === 0, again); return; }
     this.settle(input => input.n <= n);
+    // The numbers after `n` are used again.
+    this.aged = this.aged.map(input => input.n === Infinity ? input : { ...input, n: Infinity, mark: Infinity, denied: true });
     if (first && !this.kept.some(input => input.a < a)) {
       if (!this.free) { this.n = n; this.state = 'open'; this.deps.changed(); }
       return;
@@ -200,7 +233,10 @@ export class InputWriter {
     if (full) { this.mode = 'plain'; this.numbered = false; this.state = 'refused'; this.giveBack(true); }
     else {
       this.id = newId(); this.a = this.n = 0; this.state = 'refused';
-      if (this.drop()) this.deps.lost();
+      const gone = lostOf([...this.aged.filter(input => input.n !== Infinity), ...this.kept]);
+      this.aged = this.aged.filter(input => input.n === Infinity);
+      this.drop();
+      if (gone.characters) this.deps.lost(gone);
     }
     again();
     this.deps.changed();
@@ -210,9 +246,9 @@ export class InputWriter {
   old(line: object): void {
     if (line !== this.line) return;
     this.mode = 'old'; this.numbered = false; this.state = 'open';
-    const before = this.kept.some(input => input.a < this.a);
-    this.clear();
-    if (before) this.deps.lost();
+    const gone = lostOf([...this.aged.filter(input => input.n !== Infinity), ...this.kept.filter(input => input.a < this.a)]);
+    this.aged = this.aged.filter(input => input.n === Infinity); this.clear();
+    if (gone.characters) this.deps.lost(gone);
     this.deps.changed();
   }
 
@@ -239,6 +275,7 @@ export class InputWriter {
   private clear(): void { clearTimeout(this.timer); this.kept = []; this.size = 0; }
 
   private settle(done: (input: Kept) => boolean): void {
+    this.aged = this.aged.filter(input => !done(input));
     this.kept = this.kept.filter(input => {
       if (!done(input)) return true;
       this.size -= input.data?.length ?? 0;
@@ -252,17 +289,22 @@ export class InputWriter {
     if (!rest.length) return;
     const end = rest.findIndex(input => input.data === null);
     const parts = (end < 0 ? rest : rest.slice(0, end)).map(input => input.data!);
-    this.deps.notWritten({ parts, screen: rest[0].screen, at: rest[0].at, refused, cut: end >= 0, span: spanOf(rest) });
+    this.deps.notWritten({ parts, screen: rest[0].screen, at: rest[0].at, refused, cut: end < 0 ? 0 : sum(rest.slice(end)), span: spanOf(rest) });
   }
 
   private look(): void {
     clearTimeout(this.timer);
     if (this.free || !this.kept.length) return;
     const left = this.kept.at(-1)!.at + KEEP_MS - Date.now();
-    if (left <= 0) { this.drop(); this.deps.lost(); this.deps.changed(); }
+    if (left <= 0) {
+      this.aged = [...this.aged, ...this.kept.map(input => ({ ...input, data: null, screen: null }))];
+      this.drop(); this.deps.lost(); this.deps.changed();
+    }
     else this.timer = setTimeout(() => this.look(), Math.min(LOOK_MS, left));
   }
 }
 
 function spanOf(inputs: Kept[]): Span { return { from: inputs.reduce((least, input) => Math.min(least, input.place), Infinity), to: inputs.at(-1)!.place }; }
+function sum(inputs: Kept[]): number { return inputs.reduce((all, input) => all + input.characters, 0); }
+function lostOf(inputs: Kept[]) { return { characters: sum(inputs), at: inputs.reduce((first, input) => Math.min(first, input.at), Infinity) }; }
 function newId(): string { return crypto.randomUUID(); }

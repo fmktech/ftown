@@ -35,6 +35,9 @@ export const ROSTER_SESSION_AGAIN_MS = 60_000;
 // Without one, each refresh dials the relay broker (one hosted request per bridge tried), so it is spaced widely; a
 // return to the page, a restore or connectivity coming back refreshes once that spacing has passed.
 export const ROSTER_BROKER_REFRESH_MS = 20 * 60_000;
+/** So much may be missing to a spacing. The interval keeps its beat, but each callback runs some ms late: after a late one the next
+ * comes less than a spacing later, and would be left out. */
+const TIMER_EARLY_MS = 1_000;
 export const pairStorageKey = () => 'ftown.workspace.pair.v1.' + appContext();
 
 const TooManyTabs = () => <p role="status">ftown is open in too many tabs of this browser. Close one, and this one opens by itself.</p>;
@@ -176,7 +179,9 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
       if (refreshing || document.hidden || navigator.onLine === false) return;
       setReach(previous => previous === 'offline' ? '' : previous);
       const open = active.current?.hasOpenSession() ? active.current : null;
-      if (!retry && (open ? Date.now() - lastSessionRefresh < ROSTER_SESSION_REFRESH_MS : Date.now() - lastRefresh < ROSTER_BROKER_REFRESH_MS)) return;
+      // One time for the whole round: how long the open computers are waited for differs from round to round.
+      const now = Date.now(), brokerDue = now - lastRefresh >= ROSTER_BROKER_REFRESH_MS - TIMER_EARLY_MS;
+      if (!retry && !(open ? now - lastSessionRefresh >= ROSTER_SESSION_REFRESH_MS - TIMER_EARLY_MS : brokerDue)) return;
       clearTimeout(retryTimer); retryTimer = undefined; clearTimeout(localTimer);
       refreshing = true;
       if (way === 'any') gaveUp = false;
@@ -184,18 +189,18 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(REFRESH_TIMEOUT_MS)]);
       try {
         if (open) {
-          lastSessionRefresh = Date.now();
+          lastSessionRefresh = now;
           const next = await open.rosterFromOpenSession(signal);
           if (next === 'later') {
             // Not over the broker: new connections would cost more than the list.
-            lastSessionRefresh = Date.now() - ROSTER_SESSION_REFRESH_MS + ROSTER_SESSION_AGAIN_MS - 1_000; // a timer may be a little early
+            lastSessionRefresh = now - ROSTER_SESSION_REFRESH_MS + ROSTER_SESSION_AGAIN_MS;
             retryTimer = window.setTimeout(() => void refresh(), ROSTER_SESSION_AGAIN_MS);
             return;
           }
           if (next && !signal.aborted) { acceptRoster(next); failures = 0; setWarning(''); return; }
-          if (!retry && Date.now() - lastRefresh < ROSTER_BROKER_REFRESH_MS) return;
+          if (!retry && !brokerDue) return;
         }
-        if (way === 'any') lastRefresh = Date.now();
+        if (way === 'any') lastRefresh = now;
         if (!active.current && way === 'any') setReach(listing() ? 'listing' : 'trying');
         let latest: WorkspaceSnapshot | undefined;
         const enters = () => !signal.aborted && !active.current && entryAttempt.current !== device.key;

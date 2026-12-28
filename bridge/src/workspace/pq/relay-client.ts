@@ -1,7 +1,8 @@
 // Relay connection for workspace pair channels. Runs in browsers and Node: no Node-only imports. rendezvous-wire.ts
 // imports node:crypto, so the relay naming and response checks it defines are mirrored here and kept equal by tests.
 import { Centrifuge, errorCodes, State, SubscriptionState, UnauthorizedError, type Subscription } from 'centrifuge';
-import { brokerFetch } from './broker-gate.js';
+import { brokerAnswerWithinMs, brokerFetch } from './broker-gate.js';
+import { dropUnusedSockets, dropWaitingSockets, patientSockets, reserveSocket, SOCKET_OPENS_WITHIN_MS, type RelaySocketClass } from './patient-socket.js';
 import { decodeBase64Url, RelayConfirmationLate } from './relay-stream.js';
 
 export const RELAY_PATH = '/api/workspace/rendezvous';
@@ -98,6 +99,19 @@ export interface RelayChannel {
   onPublication(listener: (data: unknown) => void): void;
 }
 
+/** The library's own limit for each answer of the relay. A dead relay is noticed by it, so it stays for everything but logins and new channels. */
+const LIBRARY_ANSWER_MS = 5_000;
+const FAR_ANSWER_MAX_MS = 12_000;
+
+/** Where each broker's relay was the last time, for each way to dial. */
+const relayAddresses = new WeakMap<RelaySocketClass, Map<string, string>>();
+function addressesBy(dialer: RelaySocketClass | undefined): Map<string, string> {
+  if (!dialer) return new Map();
+  let known = relayAddresses.get(dialer);
+  if (!known) relayAddresses.set(dialer, known = new Map());
+  return known;
+}
+
 export class RelayClient {
   private readonly endpoint: string;
   private readonly abort = new AbortController();
@@ -110,6 +124,11 @@ export class RelayClient {
   /** The newest connection token a channel renewal returned, and the one the socket uses now. */
   private connection?: { token: string; expiresAt: number };
   private connectionToken?: string;
+  private readonly dialer?: RelaySocketClass;
+  private readonly network?: EventTarget;
+  /** How long the relay may take to answer a login or a new channel. */
+  private answerWithinMs = LIBRARY_ANSWER_MS;
+  private readonly offline = () => { if (this.dialer) dropWaitingSockets(this.dialer); };
 
   constructor(private readonly options: RelayClientOptions) {
     const origin = new URL(options.brokerOrigin);
@@ -119,6 +138,9 @@ export class RelayClient {
         !peers.every(peer => address(peer) && peer !== options.identity.peer)) throw new Error('Relay peers must be distinct other addresses');
     if (!address(options.identity.namespace) || !address(options.identity.peer)) throw new Error('Relay identities must be rendezvous addresses');
     this.endpoint = new URL(RELAY_PATH, origin).href;
+    this.dialer = (options.websocket ?? (globalThis as { WebSocket?: unknown }).WebSocket) as RelaySocketClass | undefined;
+    this.network = options.networkEvents ?? (typeof window === 'undefined' ? undefined : window);
+    this.network?.addEventListener('offline', this.offline);
   }
 
   private adopt(token: string): string { this.connectionToken = token; return token; }
@@ -130,21 +152,23 @@ export class RelayClient {
   private stop(state: RelayState, detail?: { code?: number; reason?: string }): void {
     if (this.stopped) return;
     this.stopped = true;
+    this.network?.removeEventListener('offline', this.offline);
     this.abort.abort();
     this.centrifuge?.disconnect();
     this.state(state, detail);
   }
 
-  private async request(peers: string[]): Promise<RelayGrant> {
+  /** `sending`: the request goes out now, no pause holds it back. */
+  private async request(peers: string[], sending?: () => void): Promise<RelayGrant> {
     if (this.stopped) throw new RelayAuthorizationError();
     if (!peers.length || peers.length > RELAY_MAX_PEERS || new Set(peers).size !== peers.length ||
         !peers.every(peer => address(peer) && peer !== this.options.identity.peer)) throw new Error('Invalid relay peers');
     const { namespace, peer, secret } = this.options.identity;
     const response = await brokerFetch(this.endpoint, {
       method: 'POST', credentials: 'omit', redirect: 'error', cache: 'no-store',
-      signal: AbortSignal.any([this.abort.signal, AbortSignal.timeout(10_000)]), headers: { 'Content-Type': 'application/json' },
+      signal: AbortSignal.any([this.abort.signal, AbortSignal.timeout(brokerAnswerWithinMs(this.endpoint))]), headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ type: 'relay', namespace, peer, secret, peers, lifetime: 'long' }),
-    }, this.options.fetch);
+    }, (input, init) => { sending?.(); return this.options.fetch(input, init); }, true);
     if (response.status === 400 || response.status === 401 || response.status === 403) {
       await response.body?.cancel();
       throw new RelayAuthorizationError(response.status);
@@ -175,15 +199,22 @@ export class RelayClient {
 
   async connect(): Promise<RelayChannel[]> {
     if (this.centrifuge) throw new Error('The relay client is already connected');
-    let grant: RelayGrant;
-    try { grant = await this.request(this.options.peers); } catch (error) {
-      if (error instanceof RelayAuthorizationError) this.stop('unauthorized');
+    let grant: RelayGrant, release: (() => void) | undefined;
+    // On a far line the socket takes as long as the permission: both begin together once the address of the relay is known.
+    const dialer = this.dialer, addresses = addressesBy(dialer), before = addresses.get(this.endpoint);
+    const dial = () => { if (dialer && before) try { release = reserveSocket(dialer, before); } catch { /* It is dialled with the permission. */ } };
+    try { grant = await this.request(this.options.peers, dial); } catch (error) {
+      release?.();
+      // Without a permission no socket is needed: the next request goes out alone.
+      if (error instanceof RelayAuthorizationError) { addresses.delete(this.endpoint); this.stop('unauthorized'); }
       throw error;
     }
+    if (dialer && before && before !== grant.url) { release?.(); dropUnusedSockets(dialer, before); }
+    addresses.set(this.endpoint, grant.url);
     this.url = grant.url;
     this.connectionToken = grant.token;
-    const centrifuge = new Centrifuge(grant.url, {
-      token: grant.token,
+    const centrifuge: Centrifuge = new Centrifuge(grant.url, {
+      token: grant.token, timeout: LIBRARY_ANSWER_MS,
       getToken: async () => {
         // One broker request renews the connection and its first channel group together.
         const fresh = this.connection;
@@ -200,7 +231,10 @@ export class RelayClient {
         }
         throw new UnauthorizedError('Relay authorization expired');
       },
-      ...(this.options.websocket ? { websocket: this.options.websocket } : {}),
+      ...(this.dialer ? { websocket: patientSockets(this.dialer, (tripMs, open) => {
+        this.answerWithinMs = Math.min(FAR_ANSWER_MAX_MS, Math.max(LIBRARY_ANSWER_MS, 2 * tripMs + 1_000));
+        this.withMoreTime(centrifuge, open);
+      }) } : {}),
       ...(this.options.networkEvents ? { networkEventTarget: this.options.networkEvents } : {}),
     });
     this.centrifuge = centrifuge;
@@ -208,7 +242,7 @@ export class RelayClient {
     centrifuge.on('connected', () => { if (!this.stopped) this.state('connected'); });
     centrifuge.on('disconnected', ctx => {
       if (this.stopped) return;
-      this.stopped = true; this.abort.abort();
+      this.stopped = true; this.network?.removeEventListener('offline', this.offline); this.abort.abort();
       this.state(ctx.code === 1 || (ctx.code >= 3500 && ctx.code < 4000) ? 'unauthorized' : 'disconnected', { code: ctx.code, reason: ctx.reason });
     });
     const channels = this.subscribe(grant);
@@ -216,9 +250,23 @@ export class RelayClient {
     return channels;
   }
 
+  /** The relay has let this client in. On a far line that takes much longer than its later answers. */
+  async connected(): Promise<void> {
+    if (!this.centrifuge) throw new Error('The relay client is not connected');
+    await this.centrifuge.ready(SOCKET_OPENS_WITHIN_MS + 5_000);
+  }
+
   async addPeers(peers: string[]): Promise<RelayChannel[]> {
     if (!this.centrifuge || peers.some(peer => this.subscriptions.has(peer))) throw new Error('Invalid relay subscription');
-    return this.subscribe(await this.request(peers));
+    const grant = await this.request(peers);
+    return this.withMoreTime(this.centrifuge, () => this.subscribe(grant));
+  }
+
+  /** The library reads its limit when it sends a command: what `send` sends gets the longer one, everything later the usual one. */
+  private withMoreTime<T>(centrifuge: Centrifuge, send: () => T): T {
+    const config = (centrifuge as unknown as { _config: { timeout: number } })._config;
+    config.timeout = this.answerWithinMs;
+    try { return send(); } finally { config.timeout = LIBRARY_ANSWER_MS; }
   }
 
   removePeer(peer: string): void {

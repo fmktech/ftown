@@ -68,7 +68,7 @@ export function workspaceBridges(roster: WorkspaceSnapshot) {
 export class WorkspaceDashboard {
   private readonly security: SecureEndpointRuntime;
   readonly client: WorkspaceMessageClient;
-  readonly terminals = new WorkspaceTerminalTransport();
+  readonly terminals: WorkspaceTerminalTransport;
   private readonly pending = new Map<string, { member: WorkspaceMember; controller: AbortController; quietly?: boolean }>();
   /** These did not say which member list they have, nor did another: the next round fetches the list whole, from these last. */
   private silentOwners?: Set<Owner>;
@@ -95,6 +95,7 @@ export class WorkspaceDashboard {
 
   constructor(readonly device: StoredDevice, roster: WorkspaceSnapshot) {
     this.roster = roster;
+    this.terminals = new WorkspaceTerminalTransport(device.workspaceId);
     this.security = new SecureEndpointRuntime(device.endpoint, []);
     this.client = new WorkspaceMessageClient(this.security);
     this.updateRoster(roster);

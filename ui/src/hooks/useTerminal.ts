@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useCallback, useState } from "react";
-import { FallbackReason, TerminalInputEvent, TerminalInputNotice, TerminalSize, TerminalTransportApi, TerminalTransportMode } from "@/lib/direct-transport/contract";
+import { FallbackReason, LostInput, TerminalInputEvent, TerminalInputNotice, TerminalSize, TerminalTransportApi, TerminalTransportMode } from "@/lib/direct-transport/contract";
 
 interface UseTerminalResult {
   /** `size` of the terminal on the page, if it has one yet. */
@@ -18,6 +18,8 @@ interface UseTerminalResult {
   stalled: boolean;
   /** The last typed input may be lost, or was certainly not sent; null once later input is confirmed. */
   inputNotice: TerminalInputNotice | null;
+  /** Goes before `inputNotice`, and stays until the person closes the line. */
+  lostInput: LostInput | null;
   noteUnsentInput: (notice?: TerminalInputNotice) => void;
   dismissInputNotice: () => void;
 }
@@ -126,6 +128,15 @@ export function useTerminal(
     setInputState(sessionId, { notice });
     notices?.noteUnsentInput?.(sessionId, notice);
   }, [notices, sessionId, setInputState]);
+  const [, lostChanged] = useState(0);
+  useEffect(() => {
+    if (!sessionId || !notices?.onLostInputChange) return;
+    const again = () => lostChanged(count => count + 1);
+    const stop = notices.onLostInputChange(id => { if (id === sessionId) again(); });
+    again(); // it may have changed since this was drawn
+    return stop;
+  }, [notices, sessionId]);
+  const lostInput = sessionId ? notices?.lostInput?.(sessionId) ?? null : null;
   const dismissInputNotice = useCallback(() => {
     if (!sessionId) return;
     setInputState(sessionId, { notice: null });
@@ -134,5 +145,5 @@ export function useTerminal(
   const inputState = sessionId ? inputStates[sessionId] : undefined;
   const stalled = !!inputState?.stalled && mode !== "unavailable", inputNotice = inputState?.notice ?? null;
 
-  return { subscribe, sendInput, sendResize, mode, fallbackReason, stalled, inputNotice, noteUnsentInput, dismissInputNotice };
+  return { subscribe, sendInput, sendResize, mode, fallbackReason, stalled, inputNotice, lostInput, noteUnsentInput, dismissInputNotice };
 }
