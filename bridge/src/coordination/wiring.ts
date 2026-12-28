@@ -35,7 +35,7 @@ export interface CoordinationSessionStore {
 }
 
 export interface CoordinationAttentionStore {
-  list(id: string): Promise<{ activity: Activity; openCount: number }>;
+  list(id: string): Promise<{ activity: Activity; openCount: number; waitingCount?: number }>;
   listRouted?(childId: string): Promise<AttentionItem[]>;
   setRoute?(
     sessionId: string,
@@ -330,7 +330,7 @@ export function createCoordination(deps: CoordinationDeps): Coordination {
     remoteChildren: deps.remoteChildren,
     attention: async (id) => {
       const page = await deps.attention.list(id);
-      return { activity: page.activity, openCount: page.openCount };
+      return { activity: page.activity, openCount: page.waitingCount ?? page.openCount };
     },
     prStatus: (url) => deps.prStatus(url),
     unreadMail: (id) => deps.mail.unreadCount(id),

@@ -61,7 +61,9 @@ const ledgerSchema = z.object({
 type Ledger = z.infer<typeof ledgerSchema>;
 type StoredItem = Ledger['events'][number];
 export interface AttentionPage {
-  events: AttentionItem[]; cursor: string; hasMore: boolean; cursorReset: boolean; activity: Activity; openCount: number; latest?: AttentionItem;
+  events: AttentionItem[]; cursor: string; hasMore: boolean; cursorReset: boolean; activity: Activity; openCount: number;
+  /** The open entries without those that only report finished work. */
+  waitingCount: number; latest?: AttentionItem;
 }
 export interface AttentionReadOptions { cursor?: string; limit?: number; includeResolved?: boolean; actionableOnly?: boolean }
 export interface ExplicitAttentionSnapshot { attention: AttentionItem | null; sequence: number }
@@ -423,7 +425,9 @@ export class AttentionStore implements AttentionRoutingStoreApi {
       const hasMore = eligible.length > events.length;
       // Do not skip records omitted by this page; filtered-out rows do not block later actionable events.
       const sequence = hasMore ? events.at(-1)!.sequence : ledger.sequence;
-      return { events: events.map(publicItem), cursor: this.cursor(id, ledger, sequence), hasMore, cursorReset, activity: { ...ledger.activity }, openCount: ledger.events.filter((event) => !event.resolvedAt).length, ...(ledger.events.filter((event) => !event.resolvedAt).at(-1) ? { latest: publicItem(ledger.events.filter((event) => !event.resolvedAt).at(-1)!) } : {}) };
+      const open = ledger.events.filter(event => !event.resolvedAt), latest = open.at(-1);
+      return { events: events.map(publicItem), cursor: this.cursor(id, ledger, sequence), hasMore, cursorReset, activity: { ...ledger.activity },
+        openCount: open.length, waitingCount: open.filter(event => !isFinishedNotice(event)).length, ...(latest ? { latest: publicItem(latest) } : {}) };
     });
   }
   /** The item a session shows: the newest open question or request, and a finished note only when none is open. */

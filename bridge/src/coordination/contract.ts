@@ -63,6 +63,7 @@ export interface CardDerived {
   activity: Activity['state'];
   /** activity.lastActivityAt when activity === 'idle'. */
   idleSince?: string;
+  /** Open entries that wait for an answer or a permission. A note about finished work does not count. */
   openAttention: number;
   /** inbox messages without deliveredAt */
   unreadMail: number;

@@ -1077,6 +1077,18 @@ test('commands that go on in the background keep no permission question open', a
   assert.equal(await openAfter(f.store, call('PreToolUse', 'next'), asks, call('PostToolUse', 'next')), 0);
 });
 
+test('a note about finished work is open but does not wait for an answer', async t => {
+  const f = await fixture(t);
+  const counts = async () => { const { openCount, waitingCount } = await f.store.list('s1'); return [openCount, waitingCount]; };
+  const note = (title: string, message: string) => f.store.record('s1', 'Notification', { notification_type: 'agent_needs_input', title, message });
+  await note('Work complete', 'The tests pass and the branch is pushed.');
+  assert.deepEqual(await counts(), [1, 0]);
+  await note('Work complete', 'The tests pass. Should I merge the branch?');
+  assert.deepEqual(await counts(), [2, 1], 'a request under the same title waits');
+  await f.store.record('s1', ...asks);
+  assert.deepEqual(await counts(), [3, 2]);
+});
+
 test('the end of a turn closes permission questions only', async t => {
   const f = await fixture(t);
   await f.store.record('s1', 'Notification', notice('Choose', { notification_type: 'agent_needs_input' }));
