@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { HeldInputView, TerminalDataHandlers, TerminalTransportApi } from "../direct-transport/contract";
+import type { HeldInputView, TerminalDataHandlers, TerminalInputEvent, TerminalTransportApi } from "../direct-transport/contract";
 import { FORGET_MS, HOLD_MS } from "./held-input";
 import { HANDOVER_MS, RUN_MS, TERMINAL_FIRST_MS, WorkspaceTerminalTransport } from "./workspace-terminal-transport";
 
@@ -19,9 +19,9 @@ function connection() {
 /** The page's end: draws only when told to, as xterm draws later than it is written to. */
 function page(router: WorkspaceTerminalTransport) {
   let drawnText: string | null = null, waiting: Array<() => void> = [];
-  const views: (HeldInputView | null)[] = [], events: string[] = [];
+  const views: (HeldInputView | null)[] = [], events: TerminalInputEvent[] = [];
   const draw = () => { for (const step of waiting.splice(0)) step(); };
-  const hide = router.showTerminal("s", "b", { screen: () => drawnText, drawn: done => { waiting.push(done); }, heldInput: view => { views.push(view); }, unsent: () => { events.push("unsent"); } });
+  const hide = router.showTerminal("s", "b", { screen: () => drawnText, drawn: done => { waiting.push(done); }, heldInput: view => { views.push(view); }, unsent: notice => { events.push(notice ?? "unsent"); } });
   const cancel = router.subscribeTerminal("s", "b", {
     onScreen: data => { waiting.push(() => { drawnText = data; }); }, onOutput: data => { waiting.push(() => { drawnText = (drawnText ?? "") + data; }); }, onInputEvent: event => { events.push(event); } });
   return { views, events, draw, close() { cancel(); hide(); }, get view() { return views.at(-1); } };
@@ -176,8 +176,15 @@ const DROPPED: [string, () => void | Promise<void>][] = [
 it.each(DROPPED)("never sends the end of a line whose beginning was dropped %s", async (_name, drop) => {
   await drop(); type("*", "\r");
   const next = reconnect("question 1"); term.draw();
-  expect(next.sent).toEqual([]); expect(term.events).toContain("unsent");
+  expect(next.sent).toEqual([]); expect(term.events).toContainEqual(_name === "by its age" ? { dropped: 12 } : "unsent");
   later(RUN_MS + 1); type("x"); expect(next.sent).toEqual(["x"]);
+});
+
+it("tells how much was dropped by its age, also a terminal that is not attached", () => {
+  router.remove("b"); term.close(); const events: TerminalInputEvent[] = [];
+  router.showTerminal("s", "b", { screen: () => "question 1", drawn() {}, heldInput() {}, unsent: notice => { events.push(notice!); } });
+  type("rm -r build/"); vi.advanceTimersByTime(HOLD_MS + FORGET_MS);
+  expect(events).toEqual([{ dropped: 12 }]); expect(router.getInputNotice("s")).toEqual({ dropped: 12 });
 });
 
 it("holds nothing after a lock, also when nothing was held then", () => {

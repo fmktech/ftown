@@ -55,7 +55,7 @@ it("does not attach to an offline computer, blocks input, and attaches once it r
   act(() => { ref.current?.sendInput("ls\r"); });
   expect(transport.sendInput).not.toHaveBeenCalled();
   expect(screen.getByText("Not connected: your input was not sent")).toBeTruthy();
-  expect(transport.noteUnsentInput).toHaveBeenCalledWith("s1");
+  expect(transport.noteUnsentInput).toHaveBeenCalledWith("s1", "unsent");
 
   rerender(<Terminal {...props} isRunning offlineNotice={null} />);
   expect(screen.queryByText(notice)).toBeNull();

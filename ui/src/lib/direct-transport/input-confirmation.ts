@@ -50,6 +50,12 @@ export class InputConfirmation {
     /** All input up to this number has arrived, typed or not. */
     private readonly arrived: (upTo: number) => void = () => {}) {}
 
+  /** How long the last confirmation took; 0: nobody knows yet. */
+  get answerMs(): number { return this.took === Infinity ? 0 : this.took; }
+
+  /** How much typed input is not confirmed. */
+  get open(): number { return this.unconfirmed.length; }
+
   /** The number the next input gets. */
   get next(): number { return this.latest + 1; }
 
