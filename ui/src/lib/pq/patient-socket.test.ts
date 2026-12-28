@@ -130,6 +130,45 @@ it('only the login has more time: a relay that dies later is noticed as quickly 
   const good = await lost(100); expect(good).toBeGreaterThan(0); expect(good).toBeLessThan(5_050); expect(await lost(4_000)).toBe(good);
 });
 
+it('after the first time the socket is dialled together with the request for the permission', async () => {
+  const first = dial(); await pass(1_000); first.relay.close();
+  Socket.way = 3_000; Socket.all = []; start = Date.now(); const again = dial([id()], () => 9_000); await pass(13_000);
+  expect(again.result).toEqual({ how: 'ready', at: 12_000 }); // permission and socket 9 s together, then one trip
+  expect(Socket.all.filter(socket => socket.sent.length)).toEqual([Socket.all[0]]); expect(alive()).toHaveLength(1);
+});
+
+it('six with a slow permission get a socket each, and on a good line exactly one', async () => {
+  const first = dial(); await pass(1_000); first.relay.close(); Socket.all = [];
+  const all = Array.from({ length: 6 }, () => dial([id()], () => 300)); await pass(2_000);
+  expect(all.map(one => one.result.how)).toEqual(Array(6).fill('ready')); expect(Socket.all).toHaveLength(6); expect(alive()).toHaveLength(6);
+  for (const one of all) one.relay.close(); await pass(31_000);
+  Socket.way = 3_000; Socket.all = []; start = Date.now(); const far = Array.from({ length: 6 }, () => dial([id()], () => 9_000)); await pass(13_000);
+  expect(far.map(one => one.result.at)).toEqual(Array(6).fill(12_000));
+});
+
+it('the relay has moved: the socket to the old address ends at once', async () => {
+  const first = dial(); await pass(1_000); first.relay.close(); await pass(100); Socket.all = [];
+  const json = Response.json.bind(Response), spy = vi.spyOn(Response, 'json').mockImplementation(body => json({ ...body as object, url: 'wss://other.example/connection/websocket' }));
+  const again = dial([id()], () => 1_000); await pass(5_000); spy.mockRestore();
+  expect(again.result.how).toBe('ready'); expect(alive().map(socket => socket.address)).toEqual(['wss://other.example/connection/websocket']);
+});
+
+it('refused by the server: the next request goes out without a socket', async () => {
+  const first = dial(); await pass(1_000); first.relay.close(); Socket.all = [];
+  const spy = vi.spyOn(Response, 'json').mockImplementation(() => new Response('{}', { status: 403 }));
+  dial(); await pass(31_000); expect(Socket.all).toHaveLength(1); expect(alive()).toEqual([]);
+  dial(); await pass(100); expect(Socket.all).toHaveLength(1); spy.mockRestore();
+});
+
+it('no permission: nothing is sent on the socket, the next try takes it, else it ends by itself', async () => {
+  const first = dial(); await pass(1_000); first.relay.close(); Socket.all = [];
+  const refused = () => { const one = dial([id()], () => 60_000); return one; };
+  const one = refused(); await pass(10); one.relay.close(); await pass(1_000); expect(Socket.all).toHaveLength(1);
+  const two = dial(); await pass(1_000); expect(two.result.how).toBe('ready'); expect(Socket.all).toHaveLength(1); two.relay.close();
+  Socket.all = []; const three = refused(); await pass(10); three.relay.close(); await pass(31_000);
+  expect(alive()).toEqual([]); expect(Socket.all.flatMap(socket => socket.sent)).toEqual([]);
+});
+
 it('two computers at the same time get a socket each', async () => {
   Socket.way = 2_500; const a = dial(), b = dial(); await pass(40_000);
   expect([a.result.how, b.result.how]).toEqual(['ready', 'ready']); expect(alive()).toHaveLength(2);

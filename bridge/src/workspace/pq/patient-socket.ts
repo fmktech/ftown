@@ -71,6 +71,14 @@ class Waiting {
   /** Before anybody asks for it. */
   prepare(): void { if (!this.lines.length) this.dial(); }
 
+  /** Somebody will ask soon, as soon as it has its permission. Returns how to take that back; what is dialled stays for the next one. */
+  reserve(): () => void {
+    const until = Date.now() + SOCKET_OPENS_WITHIN_MS;
+    this.pausing.push(until);
+    if (this.lines.length < this.needed) this.dial();
+    return () => { const place = this.pausing.indexOf(until); if (place >= 0) this.pausing.splice(place, 1); };
+  }
+
   /** What nobody waits for. With `now`, what nobody waits for in this moment. */
   dropUnused(now = false): void {
     if (now) this.pausing = [];
@@ -189,6 +197,9 @@ export function patientSockets(dialer: RelaySocketClass, onReady?: SocketReady):
 
 /** Dials before anybody needs it. */
 export function prepareSocket(dialer: RelaySocketClass, url: string): void { waiting(dialer, url).prepare(); }
+
+/** Dials for one that waits for its permission. */
+export function reserveSocket(dialer: RelaySocketClass, url: string): () => void { return waiting(dialer, url).reserve(); }
 
 /** The network is gone: what is still opening on it leads nowhere. */
 export function dropWaitingSockets(dialer: RelaySocketClass): void { for (const group of all.get(dialer)?.values() ?? []) group.dropAll(); }

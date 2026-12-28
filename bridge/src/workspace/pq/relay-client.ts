@@ -2,7 +2,7 @@
 // imports node:crypto, so the relay naming and response checks it defines are mirrored here and kept equal by tests.
 import { Centrifuge, errorCodes, State, SubscriptionState, UnauthorizedError, type Subscription } from 'centrifuge';
 import { brokerAnswerWithinMs, brokerFetch } from './broker-gate.js';
-import { dropWaitingSockets, patientSockets, SOCKET_OPENS_WITHIN_MS, type RelaySocketClass } from './patient-socket.js';
+import { dropUnusedSockets, dropWaitingSockets, patientSockets, reserveSocket, SOCKET_OPENS_WITHIN_MS, type RelaySocketClass } from './patient-socket.js';
 import { decodeBase64Url, RelayConfirmationLate } from './relay-stream.js';
 
 export const RELAY_PATH = '/api/workspace/rendezvous';
@@ -103,6 +103,15 @@ export interface RelayChannel {
 const LIBRARY_ANSWER_MS = 5_000;
 const FAR_ANSWER_MAX_MS = 12_000;
 
+/** Where each broker's relay was the last time, for each way to dial. */
+const relayAddresses = new WeakMap<RelaySocketClass, Map<string, string>>();
+function addressesBy(dialer: RelaySocketClass | undefined): Map<string, string> {
+  if (!dialer) return new Map();
+  let known = relayAddresses.get(dialer);
+  if (!known) relayAddresses.set(dialer, known = new Map());
+  return known;
+}
+
 export class RelayClient {
   private readonly endpoint: string;
   private readonly abort = new AbortController();
@@ -149,7 +158,8 @@ export class RelayClient {
     this.state(state, detail);
   }
 
-  private async request(peers: string[]): Promise<RelayGrant> {
+  /** `sending`: the request goes out now, no pause holds it back. */
+  private async request(peers: string[], sending?: () => void): Promise<RelayGrant> {
     if (this.stopped) throw new RelayAuthorizationError();
     if (!peers.length || peers.length > RELAY_MAX_PEERS || new Set(peers).size !== peers.length ||
         !peers.every(peer => address(peer) && peer !== this.options.identity.peer)) throw new Error('Invalid relay peers');
@@ -158,7 +168,7 @@ export class RelayClient {
       method: 'POST', credentials: 'omit', redirect: 'error', cache: 'no-store',
       signal: AbortSignal.any([this.abort.signal, AbortSignal.timeout(brokerAnswerWithinMs(this.endpoint))]), headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ type: 'relay', namespace, peer, secret, peers, lifetime: 'long' }),
-    }, this.options.fetch, true);
+    }, (input, init) => { sending?.(); return this.options.fetch(input, init); }, true);
     if (response.status === 400 || response.status === 401 || response.status === 403) {
       await response.body?.cancel();
       throw new RelayAuthorizationError(response.status);
@@ -189,11 +199,18 @@ export class RelayClient {
 
   async connect(): Promise<RelayChannel[]> {
     if (this.centrifuge) throw new Error('The relay client is already connected');
-    let grant: RelayGrant;
-    try { grant = await this.request(this.options.peers); } catch (error) {
-      if (error instanceof RelayAuthorizationError) this.stop('unauthorized');
+    let grant: RelayGrant, release: (() => void) | undefined;
+    // On a far line the socket takes as long as the permission: both begin together once the address of the relay is known.
+    const dialer = this.dialer, addresses = addressesBy(dialer), before = addresses.get(this.endpoint);
+    const dial = () => { if (dialer && before) try { release = reserveSocket(dialer, before); } catch { /* It is dialled with the permission. */ } };
+    try { grant = await this.request(this.options.peers, dial); } catch (error) {
+      release?.();
+      // Without a permission no socket is needed: the next request goes out alone.
+      if (error instanceof RelayAuthorizationError) { addresses.delete(this.endpoint); this.stop('unauthorized'); }
       throw error;
     }
+    if (dialer && before && before !== grant.url) { release?.(); dropUnusedSockets(dialer, before); }
+    addresses.set(this.endpoint, grant.url);
     this.url = grant.url;
     this.connectionToken = grant.token;
     const centrifuge: Centrifuge = new Centrifuge(grant.url, {
