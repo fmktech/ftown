@@ -200,11 +200,11 @@
 @container discussion (max-width: 610px) {
   .discussion-layout { display: flex; flex-direction: column; }
   .discussion-rail { flex: 0 1 auto; max-height: 38%; padding: 10px 12px; border-inline-end: none; border-bottom: 1px solid var(--border-default); }
-  :is(.project-discussion, .discussion-dialog) :is(.btn-accent, .btn-ghost, .btn-danger) { min-height: 40px; }
-  .project-discussion .discussion-icon-button { width: 40px; }
+  :is(.project-discussion, .discussion-dialog) :is(.btn-accent, .btn-ghost, .btn-danger) { min-height: 44px; }
+  .project-discussion .discussion-icon-button { width: 44px; }
   .discussion-rail header { margin: 0 0 5px; }
   .discussion-rail nav, .discussion-archived-channels { display: flex; overflow-x: auto; gap: 5px; padding: 3px; }
-  .discussion-channel { flex: none; max-width: 90%; min-height: 40px; border-color: var(--border-default); }
+  .discussion-channel { flex: none; max-width: 90%; min-height: 44px; border-color: var(--border-default); }
   .discussion-pane { flex: 1; min-height: 0; scrollbar-gutter: auto; }
   .discussion-thread-list button { gap: 9px; padding: 10px; }
   .discussion-toolbar { row-gap: 10px; }

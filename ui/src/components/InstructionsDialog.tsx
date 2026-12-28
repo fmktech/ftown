@@ -45,9 +45,9 @@ function InstructionField({ bridgeId, scope, name, send }: Pick<Props, "bridgeId
       placeholder={saved === null && !message ? "Loading…" : undefined}
       value={draft} onChange={event => { setDraft(event.target.value); setMessage(""); }} />
     <div className="flex items-center gap-2">
-      <button className="btn-accent" disabled={saved === null || saving || saved === draft} onClick={() => void save()}>Save {label.toLowerCase()}</button>
+      <button className="btn-accent touch-size" disabled={saved === null || saving || saved === draft} onClick={() => void save()}>Save {label.toLowerCase()}</button>
       <span role="status">{message}</span>
-      {saved === null && message && <button className="btn-ghost" onClick={() => setAttempt(n => n + 1)}>Retry</button>}
+      {saved === null && message && <button className="btn-ghost touch-size" onClick={() => setAttempt(n => n + 1)}>Retry</button>}
     </div>
   </section>;
 }
@@ -62,7 +62,7 @@ export function InstructionsDialog({ bridgeId, name, send, close }: Props) {
   return <dialog ref={ref} className="computers-dialog p-5" aria-labelledby="instruction-title" onCancel={event => { event.preventDefault(); close(); }}>
     <header className="flex items-center justify-between gap-2">
       <h2 id="instruction-title" className="text-lg font-semibold">Agent instructions · {name}</h2>
-      <button className="btn-ghost" onClick={close} aria-label="Close agent instructions">×</button>
+      <button className="btn-ghost touch-size" onClick={close} aria-label="Close agent instructions">×</button>
     </header>
     {(["global", "bridge"] as const).map(scope => <InstructionField key={bridgeId + scope} bridgeId={bridgeId} scope={scope} name={name} send={send} />)}
   </dialog>;

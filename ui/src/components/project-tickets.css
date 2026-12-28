@@ -282,3 +282,8 @@ textarea.ticket-input { resize: vertical; }
   .ticket-detail-header, .ticket-detail-content { padding: 16px; }
   .ticket-edit-form { grid-template-columns: 1fr; }
 }
+
+@media (max-width: 767px), (pointer: coarse) {
+  .ticket-select, .ticket-start, .ticket-detail .btn-ghost { min-height: 44px; }
+  .ticket-start { width: 44px; }
+}
