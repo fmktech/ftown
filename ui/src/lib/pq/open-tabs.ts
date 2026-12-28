@@ -26,6 +26,9 @@ export async function connectedTabs(workspaceId: string): Promise<number> {
   try { return (await locks()?.query())?.held?.filter(lock => lock.name === lockName(workspaceId)).length ?? 0; } catch { return 0; }
 }
 
+/** Computers of older versions let two tabs in, others more. With so many other connected ones a refusal has this reason. */
+export const MANY_TABS = 2;
+
 /** While this tab waits for another one to be closed. The question stays inside the browser. */
 export const TABS_LOOK_MS = 1_000;
 

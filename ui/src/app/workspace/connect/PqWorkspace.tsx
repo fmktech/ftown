@@ -4,7 +4,7 @@ import { lastLocalTry, localTryText, nobodyNearbyText, onLocalTry } from '@/lib/
 import { useWebSilent } from '@/hooks/useWebSilent';
 import { askWeb, onWebBack, onWebReach, webSilent, webTrouble } from '@/lib/pq/web-reach';
 import { seenLately } from '@/lib/pq/seen-computers';
-import { connectedTabs, holdTab, onTabClosed } from '@/lib/pq/open-tabs';
+import { connectedTabs, holdTab, MANY_TABS, onTabClosed } from '@/lib/pq/open-tabs';
 import { connectionProblem } from '@/lib/pq/connection-problem';
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { CopyStartDetails, Opening, ReloadButton } from '@/components/StartGuard';
@@ -26,8 +26,6 @@ import { enableWorkspaceShell, offlineShellEnabled, removeWorkspaceShell } from 
 const button = 'btn-accent min-h-11 px-4';
 const REFRESH_TIMEOUT_MS = 45_000;
 const REFRESH_RETRY_DELAYS_MS = [2_000, 5_000, 15_000];
-/** Computers of older versions let two tabs in, others more. With so many connected ones a refusal has this reason. */
-const MANY_TABS = 2;
 /** After those, while a newer roster is known and still missing. */
 const AWAITED_ROSTER_RETRY_MS = 30_000;
 // While a bridge session is open the roster is fetched over it, with no hosted request.
