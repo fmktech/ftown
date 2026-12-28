@@ -43,7 +43,7 @@ async function open(names: string[], answers: Record<string, () => Answer>, chan
       return answer;
     }) },
     tunnel: { open: true, close() {}, fetchRoster: vi.fn(async () => { fetched.push(name); return `list of ${name}`; }) } }));
-  Object.assign(dashboard, { openOwners: () => owners });
+  Object.assign(dashboard, { openOwners: () => [...owners] });
   const stored = { current: roster };
   // As the real one: the place in the history has to be the same, and the lease must still run.
   vi.mocked(acceptStoredRoster).mockImplementation(async (_id, view) => {
@@ -119,7 +119,7 @@ it.each<[string, () => Answer]>([
   ['refuses an unknown question', () => new SecurityError('permission_denied', 'Encrypted local command was rejected')],
   ['failed at it', () => new SecurityError('outcome_unknown', 'The computer failed after it had begun')],
   ['says no', () => ({ success: false, error: 'Unknown command type' })],
-])('asks a computer that %s only once per connection, and fetches as before', async (_name, answer) => {
+])('asks a computer that %s only once while it stays connected or reconnects, and fetches as before', async (_name, answer) => {
   const d = await open(['Old'], { Old: answer });
   for (let i = 0; i < 3; i++) expect(await d.dashboard.rosterFromOpenSession(signal())).toBe(d.later);
   expect(d.asked).toEqual(['Old']); expect(d.fetched).toEqual(['Old', 'Old', 'Old']);
@@ -133,7 +133,7 @@ it('a connection that was lost or is locked is no refusal: asked again next time
   d.dashboard.dispose();
 });
 
-it('asks the next computer after 20 s of silence, never more than two, and fetches whole at the next round', async () => {
+it('asks the next computer after 20 s of silence, never more than two, and fetches whole at the next round, from the silent ones last', async () => {
   expect(2 * LIST_MARK_WAIT_MS).toBeLessThan(45_000); // the limit of a round
   vi.useFakeTimers();
   const d = await open(['Air', 'Mini', 'Old'], { Air: () => 'silent', Mini: () => 'silent', Old: () => named(d.roster) });
@@ -144,7 +144,9 @@ it('asks the next computer after 20 s of silence, never more than two, and fetch
   await vi.advanceTimersByTimeAsync(LIST_MARK_WAIT_MS); expect(done).toBe('later');
   expect(d.asked).toEqual(['Air', 'Mini']); expect(d.fetched).toEqual([]);
   expect(await d.dashboard.rosterFromOpenSession(abort.signal)).toBe(d.later);
-  expect(d.asked).toEqual(['Air', 'Mini']); expect(d.fetched).toEqual(['Air']);
+  expect(d.asked).toEqual(['Air', 'Mini']); expect(d.fetched).toEqual(['Old']);
+  // Only for that one round.
+  void d.dashboard.rosterFromOpenSession(abort.signal); await vi.advanceTimersByTimeAsync(0); expect(d.asked).toEqual(['Air', 'Mini', 'Air']);
   d.dashboard.dispose();
 });
 
@@ -185,7 +187,7 @@ it('when a newer list is named but cannot be fetched, the round ends as before a
   d.dashboard.dispose();
 });
 
-it('the refusal of an older computer, as it comes through the real client, ends the questions on that connection', async () => {
+it('the refusal of an older computer, as it comes through the real client, ends the questions to it', async () => {
   // The body is the one that security.test.ts of the computer gets for an unknown command.
   const request = vi.fn(async () => ({ status: 403, body: { error: 'permission_denied', code: 'permission_denied', outcomeUnknown: false } }));
   const lost = vi.fn(), runtime = { state: () => ({ status: 'ready' }), request, disconnected: lost, epoch: () => 'e' } as unknown as SecureEndpointRuntime;

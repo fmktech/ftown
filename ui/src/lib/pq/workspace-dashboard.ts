@@ -30,7 +30,7 @@ type Owner = {
   checking?: boolean;
   online: boolean;
   terminalGeneration: number;
-  /** It refused the question which member list it has: an older one. */
+  /** It refused the question which member list it has: an older one. Stays while this entry does, also over a reconnection. */
   namesNoList?: boolean;
 };
 /** So long the page waits for the few bytes that say which member list a computer has. Nobody waits for it, and a slow line is silent for a while. */
@@ -67,8 +67,8 @@ export class WorkspaceDashboard {
   readonly client: WorkspaceMessageClient;
   readonly terminals = new WorkspaceTerminalTransport();
   private readonly pending = new Map<string, { member: WorkspaceMember; controller: AbortController; quietly?: boolean }>();
-  /** No computer said which member list it has: the next round fetches the list whole. */
-  private listDue = false;
+  /** These did not say which member list they have, nor did another: the next round fetches the list whole, from these last. */
+  private silentOwners?: Set<Owner>;
   private readonly lockedMembers = new Map<string, WorkspaceMember>();
   /** Automatic dials that ended locked or failed wait before they are tried again. */
   private readonly autoRetry = new RetryTimes(id => webTrouble() || seenLately(id));
@@ -126,16 +126,19 @@ export class WorkspaceDashboard {
    */
   async rosterFromOpenSession(signal: AbortSignal): Promise<WorkspaceSnapshot | 'later' | null> {
     const wasm = await loadPageWasm();
-    const ask = !this.listDue && !rosterAwaited(this.device.workspaceId) && this.roster.leaseUntil > Date.now() + LEASE_LEFT_MS;
-    this.listDue = false;
-    let silent = 0;
-    for (const owner of this.openOwners()) {
+    const before = this.silentOwners;
+    const ask = !before && !rosterAwaited(this.device.workspaceId) && this.roster.leaseUntil > Date.now() + LEASE_LEFT_MS;
+    this.silentOwners = undefined;
+    const silent = new Set<Owner>();
+    const owners = this.openOwners();
+    if (before) owners.sort((a, b) => Number(before.has(a)) - Number(before.has(b)));
+    for (const owner of owners) {
       signal.throwIfAborted();
       try {
         if (ask && !owner.namesNoList) {
           const kept = await this.storedListIfCurrent(owner, wasm, signal);
           if (this.closed) return null;
-          if (kept === 'silent') { if (++silent >= SILENT_AT_MOST) break; continue; }
+          if (kept === 'silent') { silent.add(owner); if (silent.size >= SILENT_AT_MOST) break; continue; }
           if (kept) {
             rosterArrived(kept);
             this.updateRoster(kept); // another tab may have stored it
@@ -154,7 +157,7 @@ export class WorkspaceDashboard {
         if (error instanceof RosterQuarantinedError || signal.aborted) throw error;
       }
     }
-    if (silent) { this.listDue = true; return 'later'; }
+    if (silent.size) { this.silentOwners = silent; return 'later'; }
     return null;
   }
 
