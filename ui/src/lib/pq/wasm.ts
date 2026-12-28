@@ -8,20 +8,22 @@ export class WasmLoadError extends Error { name = "WasmLoadError"; }
 
 /** On a dead line a request can stay without an answer for good. How long the whole file takes says nothing: only a silence this long ends it. */
 export const SILENT_MS = 15_000;
+/** Once a part is here: a new request begins from zero, and a weak line often stands still for a while. */
+export const STALLED_MS = 30_000;
 
 /** The module's bytes, or an error once nothing more arrives. */
 async function download(url: string): Promise<Uint8Array> {
   const silent = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const heard = () => { clearTimeout(timer); timer = setTimeout(() => silent.abort(new Error(`nothing arrived for ${SILENT_MS / 1000} s`)), SILENT_MS); };
+  const wait = (ms: number) => { clearTimeout(timer); timer = setTimeout(() => silent.abort(new Error(`nothing arrived for ${ms / 1000} s`)), ms); };
   try {
-    heard();
+    wait(SILENT_MS);
     const response = await fetch(url, { credentials: "same-origin", signal: silent.signal });
     if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`);
     const parts: Uint8Array[] = [], reader = response.body.getReader();
     let length = 0;
     for (;;) {
-      heard();
+      wait(length ? STALLED_MS : SILENT_MS);
       const { done, value } = await reader.read();
       if (done) break;
       parts.push(value); length += value.length;
