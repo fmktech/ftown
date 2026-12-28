@@ -35,10 +35,13 @@ beforeEach(async () => {
 });
 afterEach(() => { for (const relay of made) relay.close(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
-function dial(peers = [id()]) {
+function dial(peers = [id()], permitMs = () => 0, broker = 'https://broker.example') {
   const namespace = id(), own = id(), states: string[] = [];
-  const relay = new RelayClient({ brokerOrigin: 'https://broker.example', peers, identity: { namespace, peer: own, secret: id() }, onState: state => states.push(state),
-    fetch: async () => Response.json({ url, token: 'a.b.c', expiresAt: Date.now() + 3_600_000, channels: peers.map(peer => ({ peer, channel: relayPairChannel(namespace, own, peer), token: 'a.b.c' })) }) });
+  const relay = new RelayClient({ brokerOrigin: broker, peers, identity: { namespace, peer: own, secret: id() }, onState: state => states.push(state),
+    fetch: (_url, init) => new Promise((resolve, reject) => {
+      const timer = setTimeout(() => resolve(Response.json({ url, token: 'a.b.c', expiresAt: Date.now() + 3_600_000, channels: peers.map(peer => ({ peer, channel: relayPairChannel(namespace, own, peer), token: 'a.b.c' })) })), permitMs());
+      init!.signal!.addEventListener('abort', () => { clearTimeout(timer); reject(init!.signal!.reason); }, { once: true });
+    }) });
   made.push(relay);
   const result: { how?: string; at?: number } = {};
   void relay.connect().then(async ([first]) => { await relay.connected(); await first.ready(10_000); }).then(() => 'ready', () => 'failed').then(how => { result.how = how; result.at = Date.now() - start; });
@@ -93,6 +96,16 @@ it.each([2_000, 3_000, 4_500])('six computers at %i ms there and back: none is m
     for (const one of all) one.relay.close();
     await pass(31_000); expect(alive()).toEqual([]);
   }
+});
+
+it('a permission that needs 14 s: the second request gets 20 s, at once and without a pause', async () => {
+  // The clock of the test does not move AbortSignal.timeout, and a DOMException is no Error in jsdom.
+  const limits: number[] = []; vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms => {
+    limits.push(ms); const end = new AbortController(); setTimeout(() => end.abort(Object.assign(new Error('late'), { name: 'TimeoutError' })), ms); return end.signal; });
+  try {
+    const slow = () => 14_000, first = dial([id()], slow, 'https://far.example'); await pass(10_500); expect(first.result.how).toBe('failed');
+    const second = dial([id()], slow, 'https://far.example'); await pass(15_000); expect(second.result.how).toBe('ready'); expect(limits).toEqual([10_000, 20_000]);
+  } finally { vi.mocked(AbortSignal.timeout).mockRestore(); }
 });
 
 it('two computers at the same time get a socket each', async () => {

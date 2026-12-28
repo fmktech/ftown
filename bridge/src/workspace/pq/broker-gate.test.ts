@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test, { beforeEach } from 'node:test';
-import { brokerFetch, BrokerCooldownError, endBrokerPause, MAX_BROKER_COOLDOWN_MS, resetBrokerGates } from './broker-gate.js';
+import { brokerAnswerWithinMs, brokerFetch, BrokerCooldownError, endBrokerPause, MAX_BROKER_COOLDOWN_MS, resetBrokerGates } from './broker-gate.js';
 
 beforeEach(resetBrokerGates);
 const url = 'https://broker.example/api';
@@ -171,4 +171,35 @@ test('a pause that is over when the signal comes: the others still wait for the 
   resetBrokerGates(); await brokerFetch(url, {}, late).catch(() => {}); endBrokerPause(url);
   await brokerFetch(url, {}, late).catch(() => {}); // the second pause: 8 to 12 s
   const wait = endBrokerPause(url); assert.ok(wait > 0 && wait <= 12_000, String(wait));
+});
+
+test('a permission that runs out of time gets more time at once; only the longer try counts as a failure', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000_000_000 });
+  let now = 0; t.mock.method(performance, 'now', () => now);
+  const answers = (ms: number) => async () => { now += ms; return new Response(); };
+  const permit = (fetcher: () => Promise<Response>) => brokerFetch(url, {}, fetcher, true);
+  assert.equal(brokerAnswerWithinMs(url), 10_000);
+  // Two at the same time are one.
+  await Promise.all([assert.rejects(permit(late), /late/), assert.rejects(permit(late), /late/)]);
+  assert.equal(brokerAnswerWithinMs(url), 20_000);
+  await assert.rejects(permit(late), /late/);
+  await assert.rejects(permit(answers(1)), BrokerCooldownError); // now it does count
+  t.mock.timers.tick(6_001);
+  await permit(answers(12_000)); assert.equal(brokerAnswerWithinMs(url), 20_000); // still a far line
+  await permit(answers(400)); assert.equal(brokerAnswerWithinMs(url), 10_000);
+  // Everything else begins its pause with the first one, as before.
+  await assert.rejects(brokerFetch(url, {}, late), /late/);
+  await assert.rejects(permit(answers(1)), BrokerCooldownError); assert.equal(brokerAnswerWithinMs(url), 10_000);
+});
+
+test('a server that answers nothing gets one more request than before, then the pauses grow', async t => {
+  t.mock.method(Math, 'random', () => 0.5);
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000_000_000 });
+  let calls = 0; const dead = async () => { calls++; throw new DOMException('late', 'TimeoutError'); };
+  const count = async (patient: boolean) => {
+    resetBrokerGates(); calls = 0;
+    for (let second = 0; second < 3600; second++) { await brokerFetch(url, {}, dead, patient).catch(() => {}); t.mock.timers.tick(1000); }
+    return calls;
+  };
+  const before = await count(false); assert.equal(await count(true), before + 1);
 });

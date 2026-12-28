@@ -48,6 +48,8 @@ async function openRelay(wasm: FtownTls, workspaceId: string, namespace: string,
   };
   window.addEventListener('pagehide', pageHidden);
   signal.addEventListener('abort', close, { once: true });
+  // Permission and socket may take longer over a far line. Meanwhile the other ways need not wait for this one.
+  slow = setTimeout(() => late?.(), 10_000);
   try {
     const [ch] = await relay.connect().catch(error => {
       // No answer at all, or a pause because of that. An answer with an error is one.
@@ -61,8 +63,6 @@ async function openRelay(wasm: FtownTls, workspaceId: string, namespace: string,
       if (typeof data === 'object' && data !== null && 'd' in data && data.d === 1) mux!.receive(data);
       else mux!.receiveEcho(data);
     });
-    // A socket over a far line may take longer. Meanwhile the other ways need not wait for this one.
-    slow = setTimeout(() => late?.(), 10_000);
     await relay.connected();
     await ch.ready(10_000);
     clearTimeout(slow); early?.drop();

@@ -22,6 +22,9 @@ export class BrokerCooldownError extends Error {
 
 const RATE_WINDOW_MS = 60_000;
 
+/** A new connection needs four trips to the broker before the answer is there: too much for 10 s when one takes 3 s. */
+const ANSWER_WITHIN_MS = 10_000, SLOW_ANSWER_WITHIN_MS = 20_000;
+
 /** A pause that is ended early leaves no chance for a second one within this time. */
 const END_AGAIN_MS = 60_000;
 
@@ -30,12 +33,19 @@ interface Gate {
   /** Since the last success nothing was heard at all: no error and no limit. */
   unanswered: boolean;
   endedAt: number;
+  /** The last answer took long, or did not come within the usual time. */
+  slow: boolean;
   /** Counts the signals of `endBrokerPause`. What was sent before one and gets no answer says nothing about the time after it. */
   signals: number;
   /** After an early end one request goes first. The others wait here for its result. */
   first?: 'free' | Promise<void>;
 }
 const gates = new Map<string, Gate>();
+
+/** How long a request to the broker may take: longer after one that ran out of time. */
+export function brokerAnswerWithinMs(endpoint: string | URL): number {
+  return gates.get(new URL(String(endpoint)).origin)?.slow ? SLOW_ANSWER_WITHIN_MS : ANSWER_WITHIN_MS;
+}
 
 /** Tests share one process and often one broker origin. */
 export function resetBrokerGates(): void { gates.clear(); }
@@ -64,13 +74,14 @@ export function endBrokerPause(endpoint: string | URL): number {
   return 0;
 }
 
+/** `patient`: the caller limits its request to `brokerAnswerWithinMs`. The first one that runs out of time then begins no pause: the next has more time. */
 export async function brokerFetch(
-  endpoint: string | URL, init: RequestInit, fetcher: (input: string, init: RequestInit) => Promise<Response>,
+  endpoint: string | URL, init: RequestInit, fetcher: (input: string, init: RequestInit) => Promise<Response>, patient = false,
 ): Promise<Response> {
   const url = String(endpoint);
   const { origin } = new URL(url);
   let gate = gates.get(origin);
-  if (!gate) { gate = { failures: 0, until: 0, round: 0, sent: [], unanswered: true, endedAt: -Infinity, signals: 0 }; gates.set(origin, gate); }
+  if (!gate) { gate = { failures: 0, until: 0, round: 0, sent: [], unanswered: true, endedAt: -Infinity, signals: 0, slow: false }; gates.set(origin, gate); }
   const current = gate;
   if (current.first instanceof Promise) {
     // Its own time is no failure of the server, nor is it a try.
@@ -90,10 +101,10 @@ export async function brokerFetch(
     const mine = current.first = new Promise<void>(resolve => { settled = resolve; });
     void mine.then(() => { if (current.first === mine) current.first = undefined; });
   }
-  try { return await ask(current, url, init, fetcher); } finally { settled(); }
+  try { return await ask(current, url, init, fetcher, patient); } finally { settled(); }
 }
 
-async function ask(current: Gate, url: string, init: RequestInit, fetcher: (input: string, init: RequestInit) => Promise<Response>): Promise<Response> {
+async function ask(current: Gate, url: string, init: RequestInit, fetcher: (input: string, init: RequestInit) => Promise<Response>, patient: boolean): Promise<Response> {
   const { round, signals } = current;
   const failed = (answered?: 'error' | number) => {
     // Requests already in flight when the broker failed count as one failure.
@@ -110,10 +121,14 @@ async function ask(current: Gate, url: string, init: RequestInit, fetcher: (inpu
   try { response = await fetcher(url, init); }
   catch (error) {
     // Being offline costs the broker nothing, and must not delay the return of connectivity. A timed-out request does.
-    if (error instanceof Error && error.name === 'TimeoutError') failed();
+    if (error instanceof Error && error.name === 'TimeoutError') {
+      if (patient && !current.slow && !current.failures) { if (current.round === round) { current.round++; current.slow = true; } }
+      else failed();
+    }
     else if (current.failures && current.round === round) current.until = Math.min(current.until, Date.now() + FIRST_COOLDOWN_MS);
     throw error;
   }
+  current.slow = performance.now() - sentAt > ANSWER_WITHIN_MS / 2;
   if (response.status >= 500) failed('error');
   else if (response.status === 429) failed(rateLimitWait(response));
   else if (current.round === round) { current.failures = 0; current.until = 0; }
