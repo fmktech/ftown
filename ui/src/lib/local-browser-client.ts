@@ -137,6 +137,11 @@ function newsPosition(response: CommandResponse, epoch: string | undefined): num
   return position && position.epoch === epoch && Number.isSafeInteger(position.cursor) && Number(position.cursor) >= 0 ? Number(position.cursor) : 0;
 }
 
+/** The computer refused a command before it began. `reason`: its own code, if it gave one. A computer that does not know a command says `permission_denied`. */
+export class CommandRefused extends SecurityError {
+  constructor(readonly reason: string | undefined) { super('permission_denied', 'Encrypted local command was rejected'); }
+}
+
 /** Encrypted local commands/events adapted to the shared dashboard hooks. */
 export class LocalBrowserClient implements MessageClient {
   readonly commandTimeoutMs = 40_000;
@@ -224,7 +229,7 @@ export class LocalBrowserClient implements MessageClient {
       if (isEpochChangedReply(reply)) throw new SecurityError('epoch_changed', 'ftown restarted; refresh encrypted state before trying a new action');
       const refusal = reply && typeof reply === 'object' && !Array.isArray(reply) && reply.body && typeof reply.body === 'object' && !Array.isArray(reply.body) ? reply.body : null;
       if (refusal?.outcomeUnknown === true || refusal?.code === 'outcome_unknown') throw new SecurityError('outcome_unknown', 'The computer failed after it had begun');
-      throw new SecurityError('permission_denied', 'Encrypted local command was rejected');
+      throw new CommandRefused(typeof refusal?.code === 'string' ? refusal.code : undefined);
     } catch (error) {
       if (!sent) markNeverSent(error);
       if (command.type === 'list_sessions') this.begin?.at(0);

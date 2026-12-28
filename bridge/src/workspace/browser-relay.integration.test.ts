@@ -10,6 +10,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import jwt from 'jsonwebtoken';
 import { cleanup as cleanupRtc, PeerConnection } from 'node-datachannel';
 import { freePort } from '../free-port.test.js';
+import { listenForLibraryFault, openDespiteLibraryFault } from '../library-fault.test.js';
+import { waitUntil } from '../wait-until.test.js';
 import { BROWSER_SESSION_CHANNEL, createBrowserRtcAnswerer } from './browser-rtc.js';
 import type { ByteCarrier } from './pq/carrier.js';
 import { generateEndpoint } from '../security/crypto.js';
@@ -41,6 +43,7 @@ test('writer approval, replica sessions and independent live revocation over a r
 }, async t => {
   const root = await mkdtemp(join(tmpdir(), 'ftown-browser-relay-'));
   const cleanup: (() => void | Promise<void>)[] = [() => { cleanupRtc(); }];
+  listenForLibraryFault();
   t.after(async () => { for (const close of cleanup.reverse()) await close(); await rm(root, { recursive: true, force: true }); });
   const config = JSON.parse(await readFile(new URL('../../../centrifugo/config.json', import.meta.url), 'utf8'));
   const port = await freePort();
@@ -122,10 +125,10 @@ test('writer approval, replica sessions and independent live revocation over a r
       ...(dir === replicaDir ? { line: { interfaces: () => ({ card: [{ address: replicaCard }] }) as unknown as ReturnType<typeof networkInterfaces>, second: async () => replicaCard } } : {}) });
     const timer = setInterval(service.tick, 50);
     const close = () => { clearInterval(timer); service.close(); rtc.close(); };
-    cleanup.push(close); return { close };
+    cleanup.push(close); return { close, rtc };
   };
   const writerService = run(writerDir, writer.id);
-  run(replicaDir, replica.id);
+  const served = run(replicaDir, replica.id);
   assert.equal(brokerCalls, 0);
   const { workspaceId } = state;
   const address = (id: string) => rendezvousAddress(workspaceId, id);
@@ -217,17 +220,22 @@ test('writer approval, replica sessions and independent live revocation over a r
   assert.equal(verifyWorkspaceState(await two.fetchRoster(), workspaceId).head, head);
   assert.equal((await one.rpc('envelope', {})).status, 200);
   t.diagnostic('Both devices unlocked the replica while writer services were offline');
-  async function offer(): Promise<ByteCarrier> {
+  const offer = (): Promise<ByteCarrier> => openDespiteLibraryFault(async () => {
+    const own = served.rtc.size();
     const pc = new PeerConnection('browser-relay-integration', { iceServers: [], bindAddress: '127.0.0.1' });
     cleanup.push(() => pc.close());
     const gathered = new Promise<string>(resolve => pc.onGatheringStateChange(state => {
       if (state === 'complete') resolve(pc.localDescription()!.sdp);
     }));
     const dc = pc.createDataChannel(BROWSER_SESSION_CHANNEL, {});
-    const opened = new Promise<void>(resolve => dc.onOpen(resolve));
     const sdp = await two.offerDirect(await gathered, true);
     pc.setRemoteDescription(sdp, 'answer');
-    await opened;
+    await waitUntil(() => dc.isOpen() || ['failed', 'closed'].includes(pc.state()));
+    if (!dc.isOpen()) {
+      // Until then the failed one takes one of the places of this device.
+      await waitUntil(() => served.rtc.size() <= own);
+      return undefined;
+    }
     return { kind: 'direct', onData: fn => dc.onMessage(bytes => { if (typeof bytes !== 'string') fn(new Uint8Array(bytes)); }),
       onClose: fn => dc.onClosed(() => fn()), close: () => pc.close(),
       async write(bytes) {
@@ -235,7 +243,7 @@ test('writer approval, replica sessions and independent live revocation over a r
           if (!dc.sendMessageBinary(Buffer.from(bytes.subarray(i, i + 16_384)))) throw new Error('Direct test carrier closed');
         }
       } };
-  }
+  });
   const direct = await connect(sibling, await offer());
   assert.equal((await direct.rpc('envelope', {})).status, 200);
   // The offer authorizes its sender on the new path. Both devices are currently enrolled.

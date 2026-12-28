@@ -186,7 +186,7 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
     const alone = preparing;
     if (alone) setTimeout(() => { if (preparing === alone && !relay) alone.close(); }, PREPARE_ALONE_MS);
   };
-  const adopt = (link: DeviceConnection) => {
+  const adopt = (link: DeviceConnection, openedInMs = 0) => {
     relay = link; lonely = 0;
     trust();
     reachedOverRelay(silence); // the computer has just proved itself over it
@@ -195,7 +195,7 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
     link.session.onClose(() => {
       if (relay !== link || signal.aborted) return;
       relay = relayProof = undefined; link.close(); trust();
-      const pauseMs = pause.after(Date.now() - relayOpenedAt, !!direct);
+      const pauseMs = pause.after(Date.now() - relayOpenedAt, !!direct, openedInMs);
       dialAt = Date.now() + pauseMs;
       restoreRelay = true; retryMs = 1000;
       if (!direct) options.changed('Reconnecting');
@@ -214,10 +214,11 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
         dialing = true;
         restoreRelay = false;
         wait(false);
+        const dialledAt = Date.now();
         const link = await options.reconnect(direct ? 'relay' : 'any');
         if (signal.aborted) { link.close(); return; }
         if (!link.session.unlockState.unlocked) { link.close(); options.locked(); return; }
-        adopt(link);
+        adopt(link, Date.now() - dialledAt);
         dialing = false;
         if (!direct) options.changed(pathOf(link));
       }

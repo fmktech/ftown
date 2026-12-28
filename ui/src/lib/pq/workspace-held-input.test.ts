@@ -485,6 +485,14 @@ it("calls the line quiet when the terminal is drawn and nobody has typed for two
   term.close(); await wait(0); const none = state(); await wait(2500); expect(none.quiet).toBe(false); await wait(750); expect(none.quiet).toBe(true);
 });
 
+it("a terminal counts as opening from the connection until its screen is drawn", async () => {
+  expect(router.opening()).toBe(false);
+  router.remove("b"); expect(router.opening()).toBe(false); // no connection: it may never come
+  reconnect("question 1"); expect(router.opening()).toBe(true);
+  term.draw(); expect(router.opening()).toBe(false);
+  router.remove("b"); reconnect("question 1"); term.close(); await vi.advanceTimersByTimeAsync(1000); expect(router.opening()).toBe(false);
+});
+
 /** What the page asks at the beginning of a connection, and what of it may already go. */
 function early() {
   const go = { list: false, seen: false, unseen: false }, since = Date.now();

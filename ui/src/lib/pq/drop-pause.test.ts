@@ -13,7 +13,7 @@ vi.mock('./direct-carrier', () => ({ openDirectCarrier: vi.fn() }));
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); recent.requests = 0; });
 
 /** One computer over the relay. `lives`: how long each connection stands; `refuse`: how many of the next dials fail. */
-function line(lives: () => number, options: { direct?: boolean; shown?: boolean } = {}) {
+function line(lives: () => number, options: { direct?: boolean; shown?: boolean; opensIn?: number } = {}) {
   vi.useFakeTimers();
   vi.spyOn(Math, 'random').mockReturnValue(0.5);
   const controller = new AbortController(), start = Date.now();
@@ -33,7 +33,7 @@ function line(lives: () => number, options: { direct?: boolean; shown?: boolean 
   const transport = workspaceDashboardTransport(link(), controller.signal, {
     reconnect: async () => {
       s.dials.push(Date.now() - start);
-      await new Promise(resolve => setTimeout(resolve, 1_000)); // opening takes this long
+      await new Promise(resolve => setTimeout(resolve, options.opensIn ?? 1_000));
       if (s.refuse > 0) { s.refuse--; throw new Error('Session refused: unknown'); }
       return link();
     },
@@ -48,6 +48,22 @@ it.each([[20, 70], [50, 85]])('a line that breaks every %i s is connected for mo
     await s.pass(10 * MINUTE); s.state.drop();
     expect(s.state.connectedMs / (10 * MINUTE) * 100).toBeGreaterThan(percent);
   } finally { s.controller.abort(); }
+});
+
+it.each([2_000, 5_000, 9_000])('on a slow line, where opening takes 10 s, one that then lives %i ms is dialled again without a pause', async life => {
+  const s = line(() => life, { opensIn: 10_000 });
+  try {
+    await s.pass(10 * MINUTE);
+    const gaps = s.dials.slice(1).map((at, i) => Math.round((at - s.dials[i]) / 100) * 100).slice(5);
+    expect(gaps.length).toBeGreaterThan(20);
+    expect(new Set(gaps)).toEqual(new Set([10_000 + life])); expect(s.waits).toEqual([]);
+  } finally { s.controller.abort(); }
+});
+
+it('many requests keep a pause also where opening takes long', () => {
+  const pause = new DropPause(() => true);
+  for (let i = 0; i < 8; i++) pause.after(9_000, false, 10_000);
+  expect(pause.after(9_000, false, 10_000)).toBeGreaterThanOrEqual(3_500);
 });
 
 it('a connection that never lasts is dialled as rarely as before', async () => {
@@ -71,7 +87,7 @@ it('after many requests the pause is longer', async () => {
   try {
     await s.pass(10 * MINUTE);
     const last = s.dials.slice(-2);
-    expect(last[1] - last[0]).toBe(36_000); // 1 s to open, 20 s connected, 15 s
+    expect(last[1] - last[0]).toBe(35_000); // 20 s connected, 15 s until it stands again
   } finally { s.controller.abort(); }
 });
 
