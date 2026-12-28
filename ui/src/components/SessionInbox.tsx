@@ -13,7 +13,7 @@ import type { AttentionAnswerEntry } from "../../../bridge/src/attention-prompt-
 import { isFinishedNotice } from "../../../bridge/src/finished-notice";
 import type { AnswerSessionAttentionResult } from "@/hooks/useAllSessionEvents";
 import { AttentionAnswerForm, type AttentionAnswerSubmitResult } from "./AttentionAnswerForm";
-import { useAttentionDraft, type AnswerDraft } from "./AttentionDrafts";
+import { useAttentionDraft, useTypedItems, type AnswerDraft } from "./AttentionDrafts";
 
 export interface InboxEntry { session: Session; notice: ManualInputNotice; bridgeName: string; replyDisabledReason?: string; /** Name of the parent session a parent-routed item is waiting with, resolved from the session list. */ parentName?: string;
   /** Set on an item that is not open any more and only stays for the text typed into it: it was closed, or a newer item of its session came after it. */ closed?: "closed" | "replaced" }
@@ -23,9 +23,11 @@ export type DescribeClosed = (entry: InboxEntry) => InboxEntry | null;
 const justClosed: DescribeClosed = entry => ({ ...entry, closed: "closed" });
 /**
  * Keeps an item that closes while a person has typed text for it. The text itself is kept under the item's key, so it cannot
- * reach another item. `kept` are the closed ones; each view that shows items holds its own.
+ * reach another item. `kept` are the closed ones: those of this view or, with `everywhere`, also those typed in another view
+ * or before this one was opened.
  */
-export function useKeptDrafts(live: readonly InboxEntry[], describe: DescribeClosed = justClosed) {
+export function useKeptDrafts(live: readonly InboxEntry[], describe: DescribeClosed = justClosed, everywhere = false) {
+  const typed = useTypedItems();
   const [drafts, setDrafts] = useState<ReadonlyMap<string, InboxEntry>>(new Map());
   const onDraft = useCallback((entry: InboxEntry, typed: boolean) => setDrafts(current => {
     const key = inboxItemKey(entry), known = current.get(key);
@@ -35,7 +37,7 @@ export function useKeptDrafts(live: readonly InboxEntry[], describe: DescribeClo
     return next;
   }), []);
   const open = new Set(live.map(inboxItemKey));
-  const kept = [...drafts].flatMap(([key, entry]) => open.has(key) ? [] : describe(entry) ?? []);
+  const kept = [...(everywhere && typed) || drafts].flatMap(([key, entry]) => open.has(key) ? [] : describe(entry) ?? []);
   return { kept, onDraft };
 }
 /** Turn the bridge's answer outcome into the one-line result the answer form shows. */
@@ -126,7 +128,7 @@ function ItemTime({ at, finished }: { at: number; finished?: boolean }) {
 
 /** `layout`: the side pane shows everything at once; on the Inbox page the reply box opens on tap, and a finished item is one row that opens; a note on the map is a card in the words of the map. */
 export function InboxItemBody({ entry, onOpenSession, onDismiss, onReply, onAnswer, hideOpenSession, initiallyExpanded = false, layout = "pane", onDraft }: { /** Says whether the item holds typed text, for `useKeptDrafts`. */ onDraft?: (entry: InboxEntry, typed: boolean) => void; layout?: "pane" | "card" | "row" | "note";  entry: InboxEntry; onOpenSession: (id: string) => void; onDismiss: (entry: InboxEntry) => Promise<void>; onReply: (entry: InboxEntry, message: string) => Promise<void>; onAnswer: (entry: InboxEntry, answers: AttentionAnswerEntry[]) => Promise<AttentionAnswerSubmitResult>; hideOpenSession?: boolean; initiallyExpanded?: boolean }) {
-  const [typedDraft, changeDraft] = useAttentionDraft(inboxItemKey(entry)); const draft = typedDraft.reply;
+  const [typedDraft, changeDraft, remember] = useAttentionDraft(inboxItemKey(entry)); const draft = typedDraft.reply;
   const setDraft = (reply: string) => changeDraft(previous => ({ ...previous, reply }));
   const changeAnswer = useCallback((change: (answer: AnswerDraft | null) => AnswerDraft | null) => changeDraft(previous => ({ ...previous, answer: change(previous.answer) })), [changeDraft]);
   const forget = () => changeDraft(() => ({ reply: "", answer: null }));
@@ -140,7 +142,11 @@ export function InboxItemBody({ entry, onOpenSession, onDismiss, onReply, onAnsw
   const typed = draft.trim() ? draft : answerText;
   const latest = useRef({ entry, onDraft }); latest.current = { entry, onDraft };
   const currentNotice = noticeKey(entry.session.id, entry.notice);
-  useEffect(() => { latest.current.onDraft?.(latest.current.entry, !!typed); }, [!typed, currentNotice]);
+  useEffect(() => {
+    const { entry, onDraft } = latest.current;
+    onDraft?.(entry, !!typed);
+    if (typed && !entry.closed) remember(entry);
+  }, [!typed, currentNotice, remember]);
   useEffect(() => () => { latest.current.onDraft?.(latest.current.entry, false); }, []);
   const name = entry.session.name || entry.session.prompt?.slice(0, 36) || "Session";
   async function send() {
@@ -267,7 +273,7 @@ export function SessionInboxPage({ entries: live, describeClosed, open, onClose,
     if (result.ok) setAnswerNotice({ message: result.message, warn: result.message.startsWith("Answer saved, but") });
     return result;
   };
-  const { kept, onDraft } = useKeptDrafts(live, describeClosed);
+  const { kept, onDraft } = useKeptDrafts(live, describeClosed, true);
   // A closed item stays in its place in the list, so the text field keeps the focus.
   const entries = [...live, ...kept];
   const { waiting, finished, withParent } = inboxSections(entries);
