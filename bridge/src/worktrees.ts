@@ -81,12 +81,25 @@ async function hasCommit(cwd: string, ref: string): Promise<boolean> {
   }
 }
 
+/** HEAD, @, HEAD~2, ORIG_HEAD, @{u} and the like mean something else in every folder: in a worktree, its own branch. */
+const ownToFolder = /^(?:@|(?:[A-Z]+_)?HEAD)(?![\w./-])|@\{/;
+
+/** What such a name means in this folder now: the branch, or the commit when it names none. */
+async function lastingName(cwd: string, base: string): Promise<string> {
+  if (!ownToFolder.test(base)) return base;
+  const fullName = (await runGit(cwd, ['rev-parse', '--symbolic-full-name', base])).stdout.trim();
+  const args = fullName.startsWith('refs/') ? ['--abbrev-ref', base] : ['--verify', `${base}^{commit}`];
+  return (await runGit(cwd, ['rev-parse', ...args])).stdout.trim();
+}
+
 /**
  * What the branch is compared with: its base or, once that is gone, the default branch of origin as last fetched.
  * Never another local branch: only a commit that origin has proves that the work is merged. Asks no network.
  */
 async function comparisonBase(cwd: string, base: string): Promise<string> {
-  if (await hasCommit(cwd, base)) return base;
+  // Older versions noted a base like HEAD as it was typed. It says nothing about where the branch came from.
+  const lost = ownToFolder.test(base);
+  if (!lost && await hasCommit(cwd, base)) return base;
   let originDefault = '';
   try {
     originDefault = (await runGit(cwd, ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD'])).stdout.trim();
@@ -94,7 +107,7 @@ async function comparisonBase(cwd: string, base: string): Promise<string> {
     if ((err as { code?: unknown })?.code !== 1) throw err;
   }
   if (originDefault.startsWith('refs/remotes/origin/') && await hasCommit(cwd, originDefault)) return originDefault;
-  throw new Error(`The base branch '${base}' is gone, and the default branch of origin is not known here`);
+  throw new Error(`${lost ? `The base was noted as '${base}', which names no branch,` : `The base branch '${base}' is gone,`} and the default branch of origin is not known here`);
 }
 
 export class GitWorktrees implements WorktreeApi {
@@ -131,6 +144,7 @@ export class GitWorktrees implements WorktreeApi {
       }
       try {
         await runGit(fromDir, ['rev-parse', '--verify', `${base}^{commit}`]);
+        base = await lastingName(fromDir, base);
       } catch (err) {
         throw new WorktreeError('git_failed', `Unknown base ref '${base}': ${errorMessage(err)}`);
       }

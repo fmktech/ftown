@@ -215,7 +215,8 @@ error (exit 1), never truncated.
 Children that write code can get a bridge-created git worktree. The default
 branch is `ftown/<slug(name)>` at `<repoRoot>/.claude/worktrees/<slug(name)>`;
 the base defaults to the current branch of the working directory (a detached
-HEAD needs `--base`). Only bridge-created worktrees are ever removed.
+HEAD needs `--base`). `--base HEAD` means the branch checked out there, or the
+commit on a detached HEAD. Only bridge-created worktrees are ever removed.
 
 ```bash
 ftown sessions create --parent --worktree [--branch <b>] [--base <ref>] [--workdir <dir>]
