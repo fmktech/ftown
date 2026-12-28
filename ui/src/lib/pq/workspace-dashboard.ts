@@ -16,7 +16,7 @@ import { askWeb, onWebBack, onWebReach, webSilent, webTrouble } from './web-reac
 import { RetryTimes } from './retry-times';
 import { onTabClosed, turnedAway } from './open-tabs';
 import { noteSeen, seenLately } from './seen-computers';
-import { LEASE_LEFT_MS, openDeviceSession, refreshDeviceRoster, rosterArrived, rosterAwaited, type DeviceConnection } from './workspace-connection';
+import { LEASE_LEFT_MS, openDeviceSession, refreshDeviceRoster, rosterArrived, rosterAwaited, type DeviceConnection, type Reach } from './workspace-connection';
 import { WorkspaceMessageClient } from './workspace-message-client';
 import { acceptRosterUpdate, acceptStoredRoster, RosterQuarantinedError } from './ledger-store';
 import { loadPageWasm } from './wasm';
@@ -47,6 +47,11 @@ export const LOCAL_LOOK_MS = 30_000, LOCAL_LOOKS = 10, LOCAL_LOOK_LATER_MS = 120
 /** A phone comes back to the page often, and a computer that is switched off costs requests each time. */
 export const FRONT_AGAIN_MS = 60_000;
 const TABS_SPREAD_MS = 1_000;
+/**
+ * Browsers open one socket to the relay after the other, on a slow line for several seconds each, in the order in which they are asked for.
+ * So the computer whose terminal is on the page asks first, and the others so much later.
+ */
+export const SHOWN_FIRST_MS = 200;
 const ROSTER_WAIT_MIN_MS = 3_000;
 const ROSTER_WAIT_MAX_MS = 30_000;
 
@@ -278,6 +283,18 @@ export class WorkspaceDashboard {
     }
   }
 
+  private async open(member: WorkspaceMember, signal: AbortSignal, reach: Reach): Promise<DeviceConnection> {
+    // Without internet nothing goes over the relay.
+    if (reach !== 'local' && !webSilent() && this.terminals.showsOther(member.bridgeId!)) {
+      await new Promise<void>(resolve => {
+        const go = () => { clearTimeout(timer); signal.removeEventListener('abort', go); resolve(); }, timer = setTimeout(go, SHOWN_FIRST_MS);
+        signal.addEventListener('abort', go, { once: true });
+      });
+      signal.throwIfAborted();
+    }
+    return openDeviceSession(this.device, member, signal, reach);
+  }
+
   private tryComputer(member: WorkspaceMember, reach: 'any' | 'local' = 'any') {
     const id = member.bridgeId, controller = new AbortController();
     if (!id || !this.reserveConnection(member, controller, reach === 'local')) return;
@@ -288,7 +305,7 @@ export class WorkspaceDashboard {
       // Held back inside the page: the computer has said nothing new.
       if (!(error instanceof BrokerCooldownError)) this.noteFull(id, turnedAway(error));
     };
-    void openDeviceSession(this.device, member, controller.signal, reach).then(async link => {
+    void this.open(member, controller.signal, reach).then(async link => {
       if (controller.signal.aborted) { link.close(); return; }
       if (link.session.unlockState.unlocked) {
         await this.attach(member, link, controller);
@@ -432,7 +449,7 @@ export class WorkspaceDashboard {
     signal.addEventListener('abort', () => clearTimeout(checking), { once: true });
     const tunnel = workspaceDashboardTransport(link, signal, {
       reconnect: async reach => {
-        const fresh = await openDeviceSession(this.device, owner.member, signal, reach);
+        const fresh = await this.open(owner.member, signal, reach);
         try {
           signal.throwIfAborted();
           this.acceptConnectionRoster(fresh);

@@ -376,6 +376,9 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
 
   shows(bridgeId: string): boolean { return [...this.shown.values()].some(shown => shown.bridgeId === bridgeId); }
 
+  /** A terminal of another computer is on the page, and none of this one. */
+  showsOther(bridgeId: string): boolean { return this.shown.size > 0 && !this.shows(bridgeId); }
+
   getInputNotice(id: string) { return this.inputNotices.get(id); }
 
   showTerminal(sessionId: string, bridgeId: string, terminal: HeldInputTerminal): () => void {
