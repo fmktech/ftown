@@ -463,6 +463,23 @@ test('what goes right behind the open is there before the page knows of the stre
   }
 });
 
+test('a stream that this side has ended takes no place while the relay is still to confirm it, but only so many may wait', async () => {
+  const confirmed: (() => void)[] = [], taken: RelayStream[] = [], refused: string[] = [];
+  const mux = new RelayStreamMux({ maxInboundStreams: 2, accept: stream => { taken.push(stream); },
+    publish: frame => new Promise(done => { if (frame.t === 'close') { refused.push(frame.s); confirmed.push(done); } else done(); }) });
+  const open = async (n: number) => { mux.receive({ v: 1, s: encodeBase64Url(new Uint8Array(16).fill(n)), d: 0, n: 0, t: 'open' }); await tick(); return taken.length; };
+  assert.deepEqual([await open(1), await open(2), await open(3)], [1, 2, 2]);
+  for (const stream of taken) void stream.close();
+  await tick();
+  assert.deepEqual([await open(4), await open(5), await open(6)], [3, 4, 4]);
+  // Four are here now, two of them ending. However many more end, there are never more than four.
+  for (const stream of taken) void stream.close();
+  await tick();
+  assert.equal(await open(7), 4); assert.equal(mux.size, 4);
+  confirmed.splice(0).forEach(done => done()); await tick();
+  assert.equal(await open(8), 5);
+});
+
 test('what goes behind an open that is refused or never answered is read by nobody and not sent again', async t => {
   const first = Buffer.from('first');
   // Refused: the computer has no place. It must not take what follows for a new stream, nor answer it.

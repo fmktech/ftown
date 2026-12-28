@@ -560,12 +560,17 @@ test('limits: fifth session per member, oversized message, slow hello, stalled h
 });
 
 /** One device's channel as the relay serves it, and streams that somebody opens on it. */
-function channelOf(f: Fixture, expected: () => { mode: 'session'; memberId: string } | { mode: 'pair'; inviteId: string } = () => ({ mode: 'session', memberId: f.a.id })) {
-  const computer: RelayStreamMux = pageStreams(f.server, async frame => { setImmediate(() => client.receive(frame)); }, expected);
+function channelOf(f: Fixture) {
+  /** Set: the relay delivers what the computer sends, but its confirmations wait here. */
+  const line = { unconfirmed: undefined as (() => void)[] | undefined };
+  const computer: RelayStreamMux = pageStreams(f.server, frame => new Promise<void>(done => {
+    setImmediate(() => client.receive(frame));
+    if (line.unconfirmed) line.unconfirmed.push(done); else done();
+  }), () => ({ mode: 'session', memberId: f.a.id }));
   const client: RelayStreamMux = new RelayStreamMux({ publish: async frame => { setImmediate(() => computer.receive(frame)); } });
   const open = async () => { const carrier = relayCarrier(await client.openWhenReady()); live.carriers.push(carrier); return carrier; };
   return {
-    open,
+    open, line, computer,
     async enter() { const carrier = await open(); return connect(f, { carrier, peer: carrierPair()[1] }).session; },
     /** Begins TLS and is never heard of again, without a goodbye. */
     async leave() {
@@ -619,6 +624,50 @@ test('a page that is loaded again gets in no later than before: an opening that 
   assert.equal((await next.unlock(unlockWith(f.pk))).unlocked, true);
   // Those that stand are no openings, however old they are.
   await Promise.all(pages.map(page => page.unlock(unlockWith(f.pk))));
+});
+
+test('a page that is loaded twice in a row gets in while the opening that gave way is still being closed', async () => {
+  const f = fixture(), channel = channelOf(f);
+  for (let i = 0; i < 4; i++) await channel.enter();
+  await channel.leave();
+  f.clock.mono += 12_000;
+  const held: (() => void)[] = channel.line.unconfirmed = [];
+  const page = await channel.open();
+  page.close();
+  // The four sessions, and the one that gave way: its end is not confirmed.
+  await waitUntil(() => channel.computer.size === 5);
+  await channel.open();
+  held.forEach(done => done());
+});
+
+test('an opening whose TLS stood in time keeps its time for the hello', async () => {
+  const f = fixture(), page = connect(f, { signer: () => new Promise(() => {}), expect: { memberId: f.a.id } });
+  page.session.catch(() => {});
+  f.clock.mono += 9_000;
+  await waitUntil(() => page.signs.count === 1);
+  // A whole session after it: by then the last message of its TLS has arrived too.
+  await connect(f, { who: f.b }).session;
+  f.clock.mono += 2_000;
+  assert.equal(f.server.giveWay(), false);
+  assert.equal(f.server.sessions(), 2);
+});
+
+test('an opening on a direct connection does not give way to one over the relay', () => {
+  const f = fixture(), [near, far] = carrierPair({ kind: 'direct' });
+  live.carriers.push(near, far);
+  f.server.accept(far, { mode: 'session', memberId: f.a.id });
+  f.clock.mono += 10_000;
+  assert.equal(f.server.giveWay({ memberId: f.a.id }), false);
+  assert.equal(f.server.sessions(), 1);
+});
+
+test('an opening gives way to a device that has proved itself over the fixed port when this computer is full', async () => {
+  const f = fixture({ limits: { sessionsTotal: 1 } }), left = await channelOf(f).leave(), local = { memberId: f.a.id, address: '192.168.1.20' };
+  await assert.rejects(connect(f, { kind: 'direct', local }).session);
+  assert.equal(left.ended, false);
+  f.clock.mono += 10_000;
+  await connect(f, { kind: 'direct', local }).session;
+  await waitUntil(() => left.ended);
 });
 
 test('an opening does not give way to another device, nor on another way, but to anybody once this computer is full', async () => {
