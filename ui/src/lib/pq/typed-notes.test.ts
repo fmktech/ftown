@@ -6,6 +6,7 @@ import type { DirectMessage, MissedInputView, TerminalDataHandlers, TerminalInpu
 import { KEEP_MS } from '../direct-transport/input-writer';
 import { PeerInputs } from '../direct-transport/peer-inputs';
 import { NOTE_AFTER_MS, NOTE_KEPT_MS, forgetTypedNotes } from './typed-notes';
+import { NOTICE_MIN_MS } from './input-notices';
 import { WorkspaceTerminalTransport } from './workspace-terminal-transport';
 
 const S = 's1', B = 'b1', W = 'w1';
@@ -312,4 +313,35 @@ it('tells what a lock took, and what was open when the person left the terminal,
   tab.line!.close(); expect(tab.router.lostInput(S)).toMatchObject({ unsent: 0, maybe: 4 }); expect(told.at(-1)).toMatchObject({ maybe: 4 });
   localStorage.clear(); await tab.gone(true); tab = await typing('make', 1); tab.router.remove(B); tab.close(); await tick(); expect(tab.router.lostInput(S)).toMatchObject({ maybe: 4 });
   localStorage.clear(); await tab.gone(true); tab = await typing('make', 1); tab.close(); await tick(); tab.line!.both(); expect(tab.router.lostInput(S)).toBeNull();
+});
+
+it('later input that arrives takes no count away, only the person does', async () => {
+  const tab = await typing('make', 1); tab.router.remove(B); tab.type('ls'); await tick(KEEP_MS + 30_000); expect(tab.router.lostInput(S)).toMatchObject({ unsent: 2, maybe: 4 });
+  computer.clock += KEEP_MS; tab.connect().both(); const lost = tab.router.lostInput(S)!; expect(lost).toMatchObject({ unsent: 5, maybe: 0 });
+  tab.type('x'); tab.line!.both(); await tick(NOTICE_MIN_MS + 1_000); tab.type('y'); tab.line!.both(); await tick(NOTICE_MIN_MS + 1_000);
+  expect(tab.router.lostInput(S)).toEqual(lost); expect(notes()).toHaveLength(1);
+  tab.router.dismissInputNotice(S); expect(tab.router.lostInput(S)).toBeNull(); expect(tab.router.getInputNotice(S)).toBeNull(); await tick(3_000); expect(notes()).toEqual([]);
+});
+
+it('when the computer had all of it after all, the line goes by itself', async () => {
+  const tab = await typing('make', 4); tab.router.remove(B); await tick(KEEP_MS + 30_000); expect(tab.router.lostInput(S)).toMatchObject({ unsent: 0, maybe: 4 }); expect(tab.router.getInputNotice(S)).toBe('lost');
+  tab.connect().both(); expect(tab.router.lostInput(S)).toBeNull(); expect(tab.router.getInputNotice(S)).toBeNull(); expect(tab.events.at(-1)).toBe('confirmed');
+});
+
+it('what was open in a terminal the person left, and arrived, is not added to an earlier loss', async () => {
+  const tab = await typing('make', 1); tab.router.remove(B); await tick(KEEP_MS + 30_000); computer.clock += KEEP_MS; tab.connect().both(); expect(tab.router.lostInput(S)).toMatchObject({ unsent: 3 });
+  const before = tab.router.lostInput(S); tab.type('ls'); tab.close(); await tick(); expect(tab.router.lostInput(S)).toEqual(before);
+  tab.line!.both(); await tick(1_000); tab.line!.both(); tab.line!.close(); expect(tab.router.lostInput(S)).toEqual(before);
+  tab.router.dismissInputNotice(S); expect(tab.router.lostInput(S)).toBeNull();
+});
+
+it('a later loss in the same session does not bring back what had arrived from the terminal the person left', async () => {
+  const tab = await typing('make', 1); tab.router.remove(B); await tick(KEEP_MS + 30_000); computer.clock += KEEP_MS; tab.connect().both(); expect(tab.router.lostInput(S)).toMatchObject({ unsent: 3 });
+  tab.type('ls'); tab.close(); await tick(); tab.line!.both(); await tick(1_000); tab.line!.both();
+  tab.open(); tab.line!.both(); await tick(1_000); tab.type('x'); tab.router.remove(B); await tick(KEEP_MS + 30_000); expect(tab.router.lostInput(S)).toMatchObject({ unsent: 3, maybe: 1 });
+});
+
+it('input that could not be counted is still told when the rest has arrived after all', async () => {
+  const tab = await typing('make', 4); tab.router.remove(B); await tick(KEEP_MS + 30_000); tab.router.noteUnsentInput(S); tab.connect().both();
+  expect(tab.router.lostInput(S)).toBeNull(); expect(tab.router.getInputNotice(S)).toBe('unsent');
 });

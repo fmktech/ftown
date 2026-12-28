@@ -629,6 +629,10 @@ last keys can be gone without a note. Computers before 0.30.139 cannot tell. For
 last input may not have arrived. "Taken" means handed to the terminal, not read by the
 program in it.
 
+What is lost is counted in one line, for example "284 characters were not sent, 300 more may not have arrived." When the
+computer can tell, it becomes "544 characters did not arrive." The line stays until you close it with ×, or until it turns out
+that everything arrived. What you type later does not remove it, and a second loss is added.
+
 If you reload the page while typing is still on its way, or the page is closed, the text itself is gone: ftown never saves it.
 It saves only how many characters were open. The terminal then says, for example, "377 characters from 14:02 did not arrive."
 The computer can tell this for 10 minutes. After that the line says "Up to 377 characters from 14:02 may not have

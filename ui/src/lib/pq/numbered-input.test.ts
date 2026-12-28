@@ -691,3 +691,8 @@ it('a line that falls silent while the change already waits for it: the change f
   await vi.advanceTimersByTimeAsync(4_000); expect(change).not.toHaveBeenCalled();
   silent = true; await vi.advanceTimersByTimeAsync(QUICK_MS + 250); await done; expect(change).toHaveBeenCalledOnce();
 });
+
+it('names no number of lines while sent input is counted with it', () => {
+  const one = connect(); one.both(); type('a', '\r', 'b', '\r'); one.up(1); router.remove(B); type('c', '\r', 'd');
+  expect(view).toMatchObject({ state: 'unconfirmed' }); expect(view!.lines).toBeUndefined();
+});
