@@ -10,11 +10,12 @@ import { inboxItemKey, isWithParent } from "../SessionInbox";
 import { CloudConnectionNotice } from "../CloudConnectionNotice";
 import { ListsNotThere, nothingYet } from "../MissingLists";
 import { openSessionJump } from "../SessionJump";
-import { useProjectDialogs, useSessionMenu } from "../SessionMenus";
+import { ProjectMenu, useProjectDialogs, useSessionMenu } from "../SessionMenus";
 import { CopyStartDetails } from "../StartGuard";
 import { CopyModeSetting } from "../TerminalClipboardNotices";
 import { AnswerBand, type AnswerBandProps } from "./AnswerBand";
 import { elsewhere } from "./elsewhere";
+import { HiddenNow } from "./HiddenLines";
 import { Icon } from "./icons";
 import { InboxPanel } from "./InboxPanel";
 import { MapPage } from "./MapPage";
@@ -106,6 +107,10 @@ function WholeMap({ c, view, hidden, inbox }: MapFaceProps) {
     onRemoveSession: c.requestRemove, onCloneSession: c.handleCloneSession, onHandoff: c.handleHandoff, onDismissBlock: c.dismissSessionBlock, offlineBridges: c.offlineBridges });
   const dialogs = useProjectDialogs({ groups: projectGroups, boards: c.boards, upgradedBridges: c.upgradedBridges, projectBridges: c.projectBridges, onProjectBridgesChange: c.changeProjectBridges,
     projectComputers: c.securityBridges.filter(b => c.workspaceById?.has(b.bridgeId) || b.security.status !== "revoked").map(b => ({ id: b.bridgeId, label: b.label || b.bridgeId })) });
+  const [projectMenu, setProjectMenu] = useState<{ project: string; anchor: HTMLButtonElement } | null>(null), closeProjectMenu = useCallback(() => setProjectMenu(null), []);
+  // Shown again by whatever way, there is nothing to undo.
+  const [justHidden, setJustHidden] = useState<string | null>(null), stillHidden = justHidden !== null && projectGroups.hiddenProjects.has(justHidden);
+  useEffect(() => { if (justHidden !== null && !stillHidden) setJustHidden(null); }, [justHidden, stillHidden]);
   // One set of actions for the whole life of the map: a new one would draw every tile again with each piece of news.
   const now = useRef({ c, dialogs, addSession, leave: view.turnOff });
   now.current = { c, dialogs, addSession, leave: view.turnOff };
@@ -120,13 +125,14 @@ function WholeMap({ c, view, hidden, inbox }: MapFaceProps) {
       const { boards, setOpenBoard } = now.current.c, board = boards?.projects.find(project => project.name === name);
       if (board) setOpenBoard(board); else now.current.dialogs.openCreate(name);
     },
-    openProjectSettings: name => now.current.dialogs.toggleSettings(name),
+    openProjectMenu: (project, anchor) => setProjectMenu({ project, anchor }),
+    showProjects: names => now.current.c.projectGroups.setProjectsHidden(names, false),
     openComputers: () => now.current.c.setShowBridges(true),
     openInbox: () => { now.current.c.setOpenBoard(null); now.current.c.setInboxOpen(true); },
   }), [openMenu, setUnfolded]);
   const menuActions = useMemo(() => ({
     openComputers: () => now.current.c.setShowBridges(true), openSkills: () => now.current.c.setShowSkills(true), openSecurity: () => now.current.c.openSecurity(),
-    connectComputer: () => now.current.c.setShowToken(true), reconnect: reload, newProject: () => now.current.dialogs.openCreate(), showProject: (name: string) => now.current.c.projectGroups.toggleProject(name),
+    connectComputer: () => now.current.c.setShowToken(true), reconnect: reload, newProject: () => now.current.dialogs.openCreate(), showProject: (name: string) => now.current.c.projectGroups.setProjectsHidden([name], false),
     openList: () => now.current.leave(), leave: () => now.current.c.onDisconnect?.(),
   }), []);
   const allWorkers = useCallback((shown: boolean) => setUnfolded(shown ? new Set(now.current.c.sessions.flatMap(session => session.parentSessionId ?? [])) : new Set()), [setUnfolded]);
@@ -150,7 +156,7 @@ function WholeMap({ c, view, hidden, inbox }: MapFaceProps) {
 
   const hiddenProjects = [...projectGroups.hiddenProjects].filter(name => projectGroups.projects.has(name)), missing = nothingYet(c);
   const empty = missing ? <>{missing}{!c.connecting && <button type="button" className="m2-way" onClick={reload}>Reconnect</button>}</>
-    : hiddenProjects.length ? <>All projects are hidden.<button type="button" className="m2-way" onClick={() => { for (const name of hiddenProjects) projectGroups.toggleProject(name); }}>Show them</button></> : undefined;
+    : hiddenProjects.length ? <>All projects are hidden.<button type="button" className="m2-way" onClick={() => projectGroups.setProjectsHidden(hiddenProjects, false)}>Show them</button></> : undefined;
 
   const offerLine = offer && <div className="m2-gone"><p role="status">{offered ? `${nameOf(offered)} is there now.` : "The agent that was asked for is not in the list yet."}</p>
     {offered && <button type="button" className="m2-way" onClick={() => handleSelectSession(offered.id)}>Open it</button>}<CloseLine onClose={dismissOffer} /></div>;
@@ -160,7 +166,7 @@ function WholeMap({ c, view, hidden, inbox }: MapFaceProps) {
 
   return <>
     <NoStart.Provider value={c.hasBridges ? null : c.connecting ? "Still connecting to your computers." : "No computer is connected. Start ftown on one first."}>
-    <MapPage model={model} actions={actions} look={look} hidden={hidden} phone={!isDesktop} surface={surface} camera={camera} onCamera={keepCamera} last={selectedSessionId ?? undefined} about={<>{!c.workspaceComputers && <Line c={c} />}{wanted && <p role="status" className="m2-nothing">Opening the agent that was open…</p>}<ListsNotThere c={c} />{!hidden && offerLine}{gone && <Gone name={gone} onClose={() => setGone(null)} />}</>} empty={empty}
+    <MapPage model={model} actions={actions} look={look} hidden={hidden} phone={!isDesktop} surface={surface} camera={camera} onCamera={keepCamera} last={selectedSessionId ?? undefined} about={<>{!c.workspaceComputers && <Line c={c} />}{wanted && <p role="status" className="m2-nothing">Opening the agent that was open…</p>}<ListsNotThere c={c} />{!hidden && offerLine}{!hidden && justHidden !== null && <HiddenNow name={justHidden} onUndo={() => projectGroups.setProjectsHidden([justHidden], false)} onClose={() => setJustHidden(null)} />}{gone && <Gone name={gone} onClose={() => setGone(null)} />}</>} empty={empty}
       notes={inbox} onSearch={openSessionJump} onAllWorkers={allWorkers} inboxOpen={c.inboxOpen}
       menu={{ computers: c.computerCount, offline: Math.max(0, c.computerCount - (c.workspaceComputers || c.connectionStatus === "connected" ? c.onlineComputers : c.directlyReachableBridgeIds.size)), updates: c.updateIds.filter(id => c.updates.get(id).status?.availability === "available").length,
         hiddenProjects, leaveLabel: c.workspaceComputers ? "Return to computers" : c.localMode ? "Forget this browser" : "Disconnect",
@@ -169,6 +175,12 @@ function WholeMap({ c, view, hidden, inbox }: MapFaceProps) {
     {/* In one place over map and terminal: when the open agent goes, the map comes, and a field in the inbox stays the same field. */}
     {c.inboxOpen && <div className="m2 m2-over-terminal" data-look={look}><InboxPanel {...inbox} onClose={hidden ? closeInbox : inbox.onClose} /></div>}
     {hidden && offerLine && <div className="m2 m2-over-terminal" data-look={look}><div className="m2-about m2-today">{offerLine}</div></div>}
+    {projectMenu && (() => {
+      const { project, anchor } = projectMenu, { visibleProjects, reorderProject, setProjectsHidden } = projectGroups, at = visibleProjects.indexOf(project), before = visibleProjects[at - 1], after = visibleProjects[at + 1];
+      return <ProjectMenu anchor={anchor} onClose={closeProjectMenu} onSettings={project ? () => dialogs.toggleSettings(project) : undefined}
+        moveUp={before === undefined ? undefined : () => reorderProject(project, before)} moveDown={after === undefined ? undefined : () => reorderProject(project, after)}
+        onHide={() => { setProjectsHidden([project], true); setJustHidden(project); }} />;
+    })()}
     {sessionMenu}{dialogs.settings}{dialogs.create}
   </>;
 }

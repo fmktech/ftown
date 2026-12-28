@@ -14,5 +14,5 @@ export function HiddenNow({ name, onUndo, onClose }: { name: string; onUndo: () 
 export function HiddenWaits({ found, onShow }: { found: HiddenWaiting; onShow: () => void }) {
   if (!found.sessions.length) return null;
   const words = hiddenWords(found), show = found.sessions.length === 1 ? "Show it" : "Show them";
-  return <button type="button" className="m2-way" aria-label={`${words}. ${show}`} onClick={onShow}>{words}<b>{show}</b></button>;
+  return <button type="button" className="m2-hidden-waits" aria-label={`${words}. ${show}`} onClick={onShow}>{words}<b>{show}</b></button>;
 }

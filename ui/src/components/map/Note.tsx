@@ -19,7 +19,7 @@ export function noteTitle({ kind, name }: MapNote): string {
 
 export const Note = memo(function Note({ note, foreign, onOpen }: NoteProps) {
   const [mark, own, after, before] = NOTE_WORDS[note.kind], who = foreign ? noteTitle(note) : own;
-  return <button type="button" className={`m2-note m2-note-${note.kind}`} aria-label={`${who}: ${note.text}`} title={note.text} onClick={event => onOpen(note, event.currentTarget)}>
+  return <button type="button" data-of={note.sessionId} className={`m2-note m2-note-${note.kind}`} aria-label={`${who}: ${note.text}`} title={note.text} onClick={event => onOpen(note, event.currentTarget)}>
     <Mark state={mark} />
     <small>{foreign ? <>{before && <i>{before}</i>}<span>{note.name}</span>{after && <i>{after}</i>}</> : <span>{own}</span>}</small>
     <b>{note.text}</b>

@@ -39,7 +39,8 @@
 
 /* The tile: 340 by 248. The name's button covers the card; the other buttons lie above it. */
 .m2 .m2-tile { position: relative; width: 340px; }
-.m2 .m2-dots .m2-icon { stroke-width: 4.5; }
+.m2 :is(.m2-dots, .m2-project-more) .m2-icon { stroke-width: 4.5; }
+.m2 .m2-account { flex: none; position: relative; z-index: 2; color: var(--m2-muted); }
 .m2 .m2-card { position: relative; height: 248px; display: flex; flex-direction: column; overflow: hidden; border: 4px solid var(--m2-border); border-radius: 22px; background: var(--m2-card); box-shadow: 0 6px 0 var(--m2-shadow); }
 .m2 .m2-card:has(.m2-name:hover) { box-shadow: 0 10px 18px var(--m2-shadow); }
 .m2 .m2-marked .m2-card { outline: 4px solid var(--m2-ink); outline-offset: 3px; }
@@ -148,6 +149,8 @@
 .m2 .m2-phone .m2-note { width: 100%; min-height: 56px; margin-top: 6px; padding: 8px 12px; }
 .m2 .m2-phone .m2-note small { font-size: 14px; }
 .m2 .m2-phone .m2-note b { font-size: 16px; line-height: 1.25; -webkit-line-clamp: 3; }
+.m2 .m2-hidden-waits { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; width: 100%; min-height: 48px; margin-top: 6px; padding: 8px 12px; border: 2px solid var(--m2-line); border-radius: 12px; background: var(--m2-card); font-size: 15px; line-height: 1.25; }
+.m2 .m2-hidden-waits:hover { background: var(--m2-hover); }
 .m2 .m2-phone .m2-notes { padding: 0 8px 0 20px; }
 .m2 .m2-phone .m2-notes .m2-note { min-height: 48px; margin-top: 4px; }
 .m2 .m2-phone .m2-more-notes { min-height: 44px; font-size: 15px; }

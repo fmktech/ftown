@@ -159,3 +159,24 @@ describe("an agent that is blocked by something else than a person", () => {
     expect(state(demo => { demo.sessions.find(item => item.id === "t3")!.bridgeId = "moss"; })).toBe("offline");
   });
 });
+
+describe("hidden projects", () => {
+  const input = demoInput(smallDemo()), hide = (...names: string[]) => buildMapModel({ ...input, projects: input.projects.filter(({ name }) => !names.includes(name)), hidden: input.projects.filter(({ name }) => names.includes(name)) });
+  it("count as before, have no place, and are known with everybody in them", () => {
+    const all = small(), model = hide("Kiosk", "Tidepool");
+    for (const kind of ["question", "review", "stuck"] as const) expect([...model.waiting[kind]].sort()).toEqual([...all.waiting[kind]].sort());
+    expect([...model.tiles.keys()]).toEqual(["l0"]); expect(model.projects.map(({ name }) => name)).toEqual(["Lantern"]); expect(model.seenAt("k1")).toBeUndefined();
+    expect(model.hidden).toEqual([{ name: "Kiosk", sessions: ["k0", "k1", "k2", "k3"] }, { name: "Tidepool", sessions: ["t1", "t2", "t3"] }]);
+    expect(model.tileOf("k1")).toMatchObject({ project: "Kiosk", state: "asks" });
+  });
+  it("say that finished work is new, as the inbox does", () => {
+    expect(hide("Kiosk").news).toBe(true);
+    expect(buildMapModel({ ...input, inbox: input.inbox.filter(entry => entry.session.id !== "k3") }).news).toBe(false);
+  });
+});
+
+it("tells the last activity only of who is idle or done, and not of a plain shell", () => {
+  const demo = smallDemo(), input = demoInput(demo, ["k0"]); demo.activity.set("t1", { activity: "idle" }); demo.sessions.find(({ id }) => id === "t1")!.card = undefined;
+  const old = new Map(demo.sessions.map(({ id }) => [id, "15 min ago"])), model = buildMapModel({ ...input, lastActive: old, computerOf: () => ({ id: "birch", name: "Birch", path: "local" }) }), text = (id: string) => model.tiles.get(id)!.stateText;
+  expect([text("t1"), text("k3"), text("t3"), text("l0"), text("t2")]).toEqual(["idle, 15 min ago", "done, 15 min ago", "running", "working, 2 of 4", "to review"]);
+});

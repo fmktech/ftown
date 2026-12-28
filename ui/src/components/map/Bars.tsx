@@ -1,4 +1,5 @@
 import "./bars.css";
+import { hiddenWords } from "./hidden";
 import { Icon, Mark, type IconName } from "./icons";
 import { NewAgent } from "./NewAgent";
 import type { BarsProps, MapModel, TileState } from "./types";
@@ -17,7 +18,7 @@ function Tool({ icon, name, keys, className, onClick, children }: { icon: IconNa
 }
 
 /** The bars over the map: the menu, what waits for the person, and the tools. */
-export function Bars({ waiting, news, online, computers, actions, onNext, onFit, onZoom, onSearch, onMenu, workers, onWorkers }: BarsProps) {
+export function Bars({ waiting, news, online, computers, actions, onNext, hidden, onShowHidden, onFit, onZoom, onSearch, onMenu, workers, onWorkers }: BarsProps) {
   const total = COUNTS.reduce((sum, { kind }) => sum + waiting[kind].length, 0), away = computers - online;
   const inbox = `Inbox, ${total || "nothing"} waiting${news ? ", finished work is new" : ""}`;
   return <>
@@ -37,6 +38,8 @@ export function Bars({ waiting, news, online, computers, actions, onNext, onFit,
           const name = `${count} ${count === 1 ? one : many}. Go to the next one`;
           return <button key={kind} type="button" className={`m2-count m2-${kind}`} aria-label={name} title={name} onClick={() => onNext(kind)}><Mark state={mark} />{count > 99 ? "99+" : count}</button>;
         })}
+        {/* On a phone it is a line of the list: there is no room here. */}
+        {hidden.sessions.length > 0 && <button type="button" className="m2-count m2-wide" aria-label={`${hiddenWords(hidden)}. ${hidden.sessions.length === 1 ? "Show it" : "Show them"}`} title={hiddenWords(hidden)} onClick={onShowHidden}>{hidden.sessions.length} hidden</button>}
       </div>
     </div>
     <div className="m2-bar m2-tools" role="group" aria-label="Tools">

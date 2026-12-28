@@ -1,8 +1,10 @@
 import { memo, useState } from "react";
+import { HiddenWaits } from "./HiddenLines";
+import { hiddenWaiting } from "./hidden";
 import { Icon, Mark } from "./icons";
 import { NewAgent } from "./NewAgent";
 import { Note, Notes } from "./Note";
-import { ComputerName, FoldButton, ProjectPicture, PullRequestSign, StateLine, Summary, computerText, same, workersOf } from "./pieces";
+import { ComputerName, FoldButton, ProjectPicture, PullRequestSign, StateLine, Summary, accountOf, computerText, same, workersOf } from "./pieces";
 import type { MapActions, MapModel, MapNote, MapProject, MapTile, NoteKind, NoteProps, PhoneListProps } from "./types";
 import "./tiles.css";
 
@@ -14,11 +16,11 @@ interface RowProps { tile: MapTile; actions: MapActions; onOpenNote: NoteProps["
 const Row = memo(function Row({ tile, actions, onOpenNote }: RowProps) {
   const { session, name, children, below, unfolded, sentence } = tile, folded = below.length > 0 && !unfolded;
   // The computer of a manager says little, unless it is away.
-  const computer = !children.length || tile.computer.path === "offline" ? tile.computer : undefined;
+  const computer = !children.length || tile.computer.path === "offline" ? tile.computer : undefined, account = accountOf(session);
   return <>
     <div className={`m2-row m2-is-${tile.state}`}>
-      <button type="button" className="m2-row-open" data-open="" aria-label={`${name}, ${tile.stateText}${children.length ? `, ${workersOf(children.length)}` : ""}${computer ? `, ${computerText(computer)}` : ""}. Open`} onClick={() => actions.openAgent(session.id)}>
-        <b>{name}</b><StateLine tile={tile} />{computer && <ComputerName computer={computer} />}{folded ? <Summary below={below} /> : sentence && <span className="m2-row-sentence">{sentence}</span>}
+      <button type="button" className="m2-row-open" data-open="" aria-label={`${name}, ${tile.stateText}${children.length ? `, ${workersOf(children.length)}` : ""}${computer ? `, ${computerText(computer)}` : ""}${account ? `, account ${account}` : ""}. Open`} onClick={() => actions.openAgent(session.id)}>
+        <b>{name}</b><StateLine tile={tile} />{computer && <ComputerName computer={computer} />}{account && <span className="m2-row-computer"><Icon name="user" small /><span>{account}</span></span>}{folded ? <Summary below={below} /> : sentence && <span className="m2-row-sentence">{sentence}</span>}
       </button>
       <PullRequestSign session={session} actions={actions} />
       <FoldButton tile={tile} actions={actions} />
@@ -44,7 +46,7 @@ function Project({ project, model, actions, onOpenNote }: { project: MapProject;
       <ProjectPicture name={name} /><h2>{shown}</h2>
       {project.boards > 0 && <button type="button" className="m2-button" aria-label={`Board of ${name}`} onClick={() => actions.openBoard(name)}><Icon name="board" /></button>}
       <NewAgent name={name ? `New agent in ${name}` : "New agent without a project"} project={name} actions={actions}><Icon name="plus" /></NewAgent>
-      {name && <button type="button" className="m2-button" aria-label={`Settings of ${name}`} onClick={() => actions.openProjectSettings(name)}><Icon name="gear" /></button>}
+      <button type="button" className="m2-button m2-project-more" aria-haspopup="menu" aria-label={`More about ${shown}`} title="More" onClick={event => actions.openProjectMenu(name, event.currentTarget)}><Icon name="more" /></button>
     </header>
     {!roots.length && <p className="m2-empty">No agents yet</p>}
     <ul>{rest.map(id => <Branch key={id} id={id} {...parts} />)}</ul>
@@ -56,11 +58,11 @@ function Project({ project, model, actions, onOpenNote }: { project: MapProject;
 }
 
 /** The map on a phone: first what waits, then the projects below each other. */
-export function PhoneList({ model, actions, onOpenNote, about, empty }: PhoneListProps) {
-  const notes = [...model.tiles.values()].flatMap(tile => tile.notes.filter(waits)), waiting = WAITS.flatMap(kind => notes.filter(note => note.kind === kind));
+export function PhoneList({ model, actions, onOpenNote, about, empty, onShowHidden }: PhoneListProps) {
+  const notes = [...model.tiles.values()].flatMap(tile => tile.notes.filter(waits)), waiting = WAITS.flatMap(kind => notes.filter(note => note.kind === kind)), hidden = hiddenWaiting(model.waiting, model.hidden);
   return <div className="m2-phone" role="region" aria-label="List of your agents">
     {about}
-    {waiting.length > 0 && <section aria-label="Waits for you" className="m2-waiting"><h2>Waits for you</h2>{waiting.map(note => <Note key={note.key} note={note} foreign onOpen={onOpenNote} />)}</section>}
+    {waiting.length + hidden.sessions.length > 0 && <section aria-label="Waits for you" className="m2-waiting"><h2>Waits for you</h2>{waiting.map(note => <Note key={note.key} note={note} foreign onOpen={onOpenNote} />)}<HiddenWaits found={hidden} onShow={onShowHidden} /></section>}
     {model.projects.map(project => <Project key={project.name} project={project} model={model} actions={actions} onOpenNote={onOpenNote} />)}
     {!model.projects.length && <div className="m2-empty">{empty ?? "No agents yet"}</div>}
   </div>;

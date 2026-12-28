@@ -2777,6 +2777,40 @@ describe("the map as the page: nobody loses the way", () => {
         await redraw(view); await act(async () => {}); expect(sent).toHaveBeenCalledTimes(times);
       } finally { away.mockRestore(); }
     });
+    const pickHide = async (project: string) => { fireEvent.click(screen.getByRole("button", { name: `More about ${project}` })); fireEvent.click(await screen.findByRole("menuitem", { name: "Hide project" })); };
+    const shownRow = (name: string) => screen.queryByRole("button", { name: new RegExp(`^${name}, `) });
+    const stored = () => JSON.parse(localStorage.getItem("ftown:hiddenProjects") ?? "[]");
+    it.each(["wide", "mobile"] as const)("%s: is hidden from its menu, with its open agent still open, and comes back with Undo", async layout => {
+      useLayout(layout); ask(); hide(); localStorage.removeItem("ftown:hiddenProjects"); await start();
+      fireEvent.click(shownRow("Boss")!); await opened(); fireEvent.click(within(screen.getByTestId("terminal-header")).getByRole("button", { name: "Back to the map" })); await waitFor(() => expect(covered()).toBe(true));
+      await pickHide("Lantern"); await waitFor(() => expect(shownRow("Boss")).toBeNull()); expect(stored()).toEqual(["Lantern"]);
+      expect(screen.getByTestId("terminal").textContent).toBe("boss"); expect(screen.queryByText("Boss is no longer in the list.")).toBeNull();
+      const line = screen.getByText("Lantern is hidden on the map and in the list.").parentElement!; expect(line.contains(document.activeElement)).toBe(false);
+      expect(screen.getAllByRole("button", { name: "1 waiting agent is in a hidden project. Show it" }).length).toBeGreaterThan(0);
+      fireEvent.click(within(line).getByRole("button", { name: "Undo" })); await waitFor(() => expect(shownRow("Boss")).toBeTruthy());
+      expect(stored()).toEqual([]); expect(screen.queryByText(/is hidden on the map/)).toBeNull(); expect(screen.getByTestId("terminal").textContent).toBe("boss");
+    });
+    it("has one line for the project hidden last, which goes when it is shown by another way", async () => {
+      useLayout("wide"); hide(); localStorage.removeItem("ftown:hiddenProjects"); await start();
+      await pickHide("Lantern"); await waitFor(() => expect(shownRow("Boss")).toBeNull()); await pickHide("Harbour");
+      expect(await screen.findByText("Harbour is hidden on the map and in the list.")).toBeTruthy(); expect(screen.queryByText(/^Lantern is hidden/)).toBeNull();
+      fireEvent.click(await screen.findByRole("button", { name: "Show them" })); await waitFor(() => expect(shownRow("Boss")).toBeTruthy());
+      expect(screen.queryByText(/is hidden on the map/)).toBeNull(); expect(stored()).toEqual([]);
+    });
+    it("counts in the title of the page, and \"Show it\" brings the project and goes there", async () => {
+      useLayout("wide"); document.title = "ftown"; ask(); hide(); dashboard(); await mapThere(); await waitFor(() => expect(document.title).toBe("(1) ftown"));
+      fireEvent.click(screen.getByRole("button", { name: "1 waiting agent is in a hidden project. Show it" })); await waitFor(() => expect(shownRow("Boss")).toBeTruthy());
+      await waitFor(() => expect(document.activeElement?.closest<HTMLElement>("[data-tile]")?.dataset.tile).toBe("boss")); expect(document.title).toBe("(1) ftown"); expect(stored()).toEqual([]);
+    });
+    it("keeps a half answer to its question while the map is off and on again", async () => {
+      useLayout("wide"); ask(); hide(); dashboard(); await mapThere();
+      const field = async () => { fireEvent.click(screen.getByRole("button", { name: /^Inbox, / })); const panel = await screen.findByRole("dialog", { name: "Inbox" }), reply = within(panel).queryByRole("button", { name: "Reply" }); if (reply) fireEvent.click(reply); return within(panel).getByRole<HTMLTextAreaElement>("textbox"); };
+      fireEvent.change(await field(), { target: { value: "half a sen" } }); fireEvent.click(within(screen.getByRole("dialog", { name: "Inbox" })).getByRole("button", { name: /^Close/ }));
+      fireEvent.click(screen.getByRole("button", { name: "Menu" })); fireEvent.click(await screen.findByRole("button", { name: "Back to the list view" }));
+      expect(screen.queryByText("Which port?")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Account: user" })); fireEvent.click(screen.getAllByRole("button", { name: "Map view (new)" }).at(-1)!); await mapThere();
+      expect((await field()).value).toBe("half a sen");
+    });
     it("today's page is as before: hiding closes the open agent, and its question is not counted", async () => {
       useLayout("wide"); localStorage.removeItem(ON); document.title = "ftown"; ask(); hide(); localStorage.removeItem("ftown:hiddenProjects"); dashboard();
       fireEvent.click((await screen.findAllByRole("button", { name: /Boss/ }))[0]);

@@ -13,7 +13,7 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 function page(change: object = {}) {
   const demo = smallDemo(), { projects } = demoInput(demo), none = () => {}, names = new Map([...["Birch", "Wren", "Heron", "Moss"].entries()].map(([index, name]) => [name.toLowerCase(), { number: index + 1, name }]));
   const byProject = new Map(projects.map(({ name, roots }) => [name, roots.map(id => ({ session: demo.sessions.find(session => session.id === id)! }))]));
-  const known = { userId: "me", sessions: demo.sessions, sessionActivity: demo.activity, inbox: demo.inbox, inboxOpen: false, isDesktop: false, selectedSessionId: "l0", openBoard: null, handleSelectSession: none, terminalRef: { current: null },
+  const known = { userId: "me", sessions: demo.sessions, sessionActivity: demo.activity, lastActivity: new Map(), inbox: demo.inbox, inboxOpen: false, isDesktop: false, selectedSessionId: "l0", openBoard: null, handleSelectSession: none, terminalRef: { current: null },
     hasBridges: true, connecting: false, listing: "done", missingLists: new Map(), refreshSessions: none, bridgeIdentities: names, offlineBridges: new Map(), directlyReachableBridgeIds: new Set(), currentComputerIds: new Set(), securityBridges: [],
     readyBridges: ["birch", "wren", "heron"].map(bridgeId => ({ bridgeId, hostname: bridgeId })), projectGroups: { projects: byProject, visibleProjects: [...byProject.keys()], hiddenProjects: new Set(), locations: new Map() }, projectBridges: new Map(),
     computerCount: 4, onlineComputers: 3, updateIds: [], updates: { get: () => ({}) }, sessionClipboard: { copyMode: "auto", setCopyMode: none }, localMode: true, ...change };

@@ -21,14 +21,21 @@ function troubled(entry: InboxEntry): InboxEntry {
 
 function Preview() {
   const [look, setLook] = useState<"light" | "dark">(wanted.get("look") === "dark" ? "dark" : "light"), [many, setMany] = useState(wanted.has("many")), [unfolded, setUnfolded] = useState<Set<string>>(() => new Set(wanted.get("open")?.split(",") ?? [])), [said, setSaid] = useState("");
-  const surface = useRef<SurfaceHandle>(null), demo = useMemo(() => many ? largeDemo() : smallDemo(), [many]);
+  const [back, setBack] = useState(false), surface = useRef<SurfaceHandle>(null), demo = useMemo(() => many ? largeDemo() : smallDemo(), [many]);
   const [closed, setClosed] = useState<string[]>([]), input = useMemo(() => { const all = demoInput(demo, [...unfolded]); const inbox = all.inbox.filter(entry => !closed.includes(entry.session.id)); return { ...all, inbox: wanted.has("trouble") ? inbox.map(troubled) : inbox }; }, [demo, unfolded, closed]);
-  const model = useMemo(() => buildMapModel(input), [input]);
+  const model = useMemo(() => {
+    if (!wanted.has("news")) return buildMapModel(input);
+    // #news: Kiosk is hidden, an account, quiet agents, and computers whose line is not sure.
+    const { projects, sessions, computerOf } = input, away = (name: string) => name === "Kiosk" && !back;
+    return buildMapModel({ ...input, projects: projects.filter(({ name }) => !away(name)), hidden: projects.filter(({ name }) => away(name)), lastActive: new Map(sessions.map(({ id }) => [id, "15 min ago"])),
+      activity: new Map(input.activity).set("t3", { activity: "idle" }), sessions: sessions.map(session => ["t2", "l0", "t3"].includes(session.id) ? { ...session, account: "studio" } : session),
+      computerOf: session => ({ ...computerOf(session), ...(session.id === "t2" && { line: "checking" as const }), ...(session.id === "l0" && { line: "reconnecting" as const }) }) });
+  }, [input, back]);
   const say = (text: string) => { setSaid(text); };
   const actions = useMemo<MapActions>(() => ({
     openAgent: id => say(`Opens the terminal of ${id}`), openPreview: () => say("Opens the page"), openReview: () => say("Opens the pull request"), openAgentMenu: session => say(`Menu of ${session.name}`),
     toggleWorkers: id => setUnfolded(now => { const next = new Set(now); if (!next.delete(id)) next.add(id); return next; }),
-    newAgent: () => say("New agent"), openBoard: name => say(`Board of ${name}`), openProjectSettings: name => say(`Settings of ${name}`), openComputers: () => say("Computers"), openInbox: () => say("Inbox"),
+    newAgent: () => say("New agent"), openBoard: name => say(`Board of ${name}`), openProjectMenu: name => say(`Menu of ${name}`), showProjects: () => setBack(true), openComputers: () => say("Computers"), openInbox: () => say("Inbox"),
   }), []);
   const other = (name: string) => () => say(name);
   return <div className="flex" style={{ position: "fixed", inset: 0 }}>

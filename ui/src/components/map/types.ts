@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import type { SessionActivity } from "@/hooks/useAllSessionEvents";
 import type { Session } from "@/types";
 import type { InboxEntry } from "../SessionInbox";
+import type { HiddenProject, HiddenWaiting } from "./hidden";
 
 /** What an agent does, most urgent first. `review` waits for the person, `blocked` for something else, `handed` lies with its manager. Never shown by colour alone: always a mark and a word. */
 export type TileState = "asks" | "stuck" | "failed" | "review" | "blocked" | "working" | "handed" | "starting" | "idle" | "done" | "offline";
@@ -25,7 +26,7 @@ export interface MapNote {
   entry?: InboxEntry;
 }
 
-export interface MapComputer { id: string; name: string; path: "local" | "direct" | "relay" | "offline"; /** Milliseconds, for a computer that is away. */ lastSeen?: number }
+export interface MapComputer { id: string; name: string; path: "local" | "direct" | "relay" | "offline"; /** Milliseconds, for a computer that is away. */ lastSeen?: number; /** Its line is not sure at the moment. Not set for one that is offline. */ line?: "checking" | "reconnecting" }
 
 export interface MapTile {
   session: Session;
@@ -33,7 +34,7 @@ export interface MapTile {
   project: string;
   name: string;
   state: TileState;
-  /** "working, 3 of 4", "stuck until 14:20". */
+  /** "working, 3 of 4", "stuck until 14:20", "idle, 15 min ago". */
   stateText: string;
   /** One line of what it does now. Untrusted text. */
   sentence: string;
@@ -68,7 +69,11 @@ export interface MapModel {
   seenAt: (sessionId: string) => string | undefined;
   /** Any agent as a tile, also one that is folded away or in a hidden project: for the bar over its terminal. */
   tileOf: (sessionId: string) => MapTile | undefined;
-  /** What waits for the person, each agent once for each kind. The page title shows the sum. */
+  /** Projects without a place on the map, with everybody in them. */
+  hidden: HiddenProject[];
+  /** There is finished work nobody has seen, also in a hidden project. */
+  news: boolean;
+  /** What waits for the person, each agent once for each kind, also in hidden projects. The page title shows the sum. */
   waiting: Record<"question" | "review" | "stuck", string[]>;
 }
 
@@ -89,7 +94,10 @@ export interface MapActions {
   toggleWorkers: (sessionId: string) => void;
   newAgent: (project: string, parent?: Session) => void;
   openBoard: (project: string) => void;
-  openProjectSettings: (project: string) => void;
+  /** Today's "…" menu of a project: settings, its place, hide. */
+  openProjectMenu: (project: string, opener: HTMLButtonElement) => void;
+  /** Hidden ones are there again. */
+  showProjects: (names: readonly string[]) => void;
   openComputers: () => void;
   openInbox: () => void;
 }
@@ -98,8 +106,8 @@ export interface MapActions {
 export interface TileProps { tile: MapTile; detail: Detail; /** The arrow keys stand on it; Enter opens it. */ marked: boolean; actions: MapActions; onOpenNote: (note: MapNote, opener: HTMLElement) => void }
 export interface NoteProps { note: MapNote; /** The tile belongs to another agent: say whose note it is. */ foreign: boolean; onOpen: (note: MapNote, opener: HTMLElement) => void }
 export interface ProjectHeadProps { project: MapProject; detail: Detail; actions: MapActions }
-export interface PhoneListProps { model: MapModel; actions: MapActions; onOpenNote: (note: MapNote, opener: HTMLElement) => void; /** Computers whose agents are not known. */ about?: ReactNode; /** Why the list is empty. */ empty?: ReactNode }
-export interface BarsProps { waiting: MapModel["waiting"]; /** There is finished work nobody has seen. */ news: boolean; online: number; computers: number; actions: MapActions; onNext: (kind: keyof MapModel["waiting"]) => void; onFit: () => void; onZoom: (factor: number) => void; onSearch: () => void; onMenu: () => void; /** Whether every manager is folded. Missing when nobody has workers. */ workers?: "folded" | "shown"; onWorkers?: () => void }
+export interface PhoneListProps { model: MapModel; actions: MapActions; onOpenNote: (note: MapNote, opener: HTMLElement) => void; /** Computers whose agents are not known. */ about?: ReactNode; /** Why the list is empty. */ empty?: ReactNode; /** Shows the hidden projects in which somebody waits. */ onShowHidden: () => void }
+export interface BarsProps { waiting: MapModel["waiting"]; /** There is finished work nobody has seen. */ news: boolean; online: number; computers: number; actions: MapActions; onNext: (kind: keyof MapModel["waiting"]) => void; /** Those of `waiting` who are in hidden projects. */ hidden: HiddenWaiting; onShowHidden: () => void; onFit: () => void; onZoom: (factor: number) => void; onSearch: () => void; onMenu: () => void; /** Whether every manager is folded. Missing when nobody has workers. */ workers?: "folded" | "shown"; onWorkers?: () => void }
 
 /** What the model is made of: all of it is on the page today. */
 export interface MapInput {
@@ -109,6 +117,9 @@ export interface MapInput {
   inbox: readonly InboxEntry[];
   /** Visible projects in the order of the list. */
   projects: ReadonlyArray<{ name: string; roots: string[]; boards: number; color: number }>;
+  hidden: ReadonlyArray<{ name: string; roots: string[] }>;
+  /** "15 min ago", for those who did nothing for some time. */
+  lastActive: ReadonlyMap<string, string>;
   computerOf: (session: Session) => MapComputer;
   unfolded: ReadonlySet<string>;
   /** Finished news the person has seen, by `inboxItemKey`. */

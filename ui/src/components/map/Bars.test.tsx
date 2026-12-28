@@ -8,7 +8,7 @@ afterEach(cleanup);
 const ids = (n: number) => Array.from({ length: n }, (_, i) => `s${i}`);
 function show(more: Partial<BarsProps> = {}) {
   const actions = { openComputers: vi.fn(), openInbox: vi.fn(), newAgent: vi.fn() } as unknown as MapActions;
-  const props: BarsProps = { waiting: { question: [], review: [], stuck: [] }, news: false, online: 2, computers: 2, actions, onNext: vi.fn(), onFit: vi.fn(), onZoom: vi.fn(), onSearch: vi.fn(), onMenu: vi.fn(), ...more };
+  const props: BarsProps = { waiting: { question: [], review: [], stuck: [] }, news: false, hidden: { projects: [], sessions: [] }, onShowHidden: vi.fn(), online: 2, computers: 2, actions, onNext: vi.fn(), onFit: vi.fn(), onZoom: vi.fn(), onSearch: vi.fn(), onMenu: vi.fn(), ...more };
   render(<Bars {...props} />);
   return props;
 }
@@ -65,5 +65,12 @@ describe("the bars of the map", () => {
     cleanup();
     show({ onWorkers });
     expect(screen.queryByRole("button", { name: /all workers/ })).toBeNull();
+  });
+
+  it("says how many wait in hidden projects, and shows them", () => {
+    const { onShowHidden } = show({ waiting: { question: ids(3), review: [], stuck: [] }, hidden: { projects: ["Kiosk"], sessions: ids(2) } });
+    expect(screen.getByRole("button", { name: /hidden project/ }).textContent).toBe("2 hidden");
+    press("2 waiting agents are in a hidden project. Show them"); expect(onShowHidden).toHaveBeenCalledOnce();
+    cleanup(); show(); expect(screen.queryByRole("button", { name: /hidden/ })).toBeNull();
   });
 });
