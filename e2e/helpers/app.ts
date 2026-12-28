@@ -80,6 +80,15 @@ export async function openSession(page: Page, name: string): Promise<void> {
  * appear once the PTY echoes them back over the active transport, so any
  * appearance proves a working bidirectional data plane.
  */
+/**
+ * After Rerun: `old` is a mark that only the program before has printed. While its screen stands there is a prompt too, but what is typed
+ * there was typed for that program and waits for the person.
+ */
+export async function runMarkerAfterRerun(page: Page, old: string, marker: string): Promise<void> {
+  await expect(page.locator(".xterm-rows").first()).not.toContainText(old, { timeout: 30_000 });
+  await runMarkerInTerminal(page, marker);
+}
+
 export async function runMarkerInTerminal(page: Page, marker: string): Promise<void> {
   const term = page.locator(".xterm").first();
   await expect(term).toBeVisible({ timeout: 30_000 });

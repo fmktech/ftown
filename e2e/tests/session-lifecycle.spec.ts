@@ -8,6 +8,7 @@ import {
   reconnectDashboard, waitForBridgeOnline,
   createShellSession,
   openSession,
+  runMarkerAfterRerun,
   runMarkerInTerminal,
 } from "../helpers/app";
 import { bridgeApiFetch, readBridgePointer, waitForSessionId } from "../helpers/bridge-api";
@@ -171,12 +172,15 @@ test.describe("session lifecycle", () => {
       await expect.poll(() => statusOf(sid!), { timeout: 30_000 }).toBe("running");
       await checkTerminalHeaderGeometry(page, testInfo, "Stop", true);
       await page.setViewportSize({ width: 1280, height: 900 });
+      const old = `BEFORE${Date.now()}`;
+      expect((await bridgeApiFetch("POST", `/api/sessions/${sid}/keys`, { body: { keys: `echo ${old}\r` } })).status).toBe(200);
+      await expect(page.locator(".xterm-rows").first()).toContainText(old, { timeout: 30_000 });
       await header.getByRole("button", { name: "Stop", exact: true }).click();
       await page.getByRole("dialog", { name: `Stop “${name}”?` }).getByRole("button", { name: "Stop session" }).click();
       await expect.poll(() => statusOf(sid!), { timeout: 30_000 }).toBe("completed");
       await header.getByRole("button", { name: "Rerun", exact: true }).click();
       await expect.poll(() => statusOf(sid!), { timeout: 30_000 }).toBe("running");
-      await runMarkerInTerminal(page, `DENSE${Date.now()}`);
+      await runMarkerAfterRerun(page, old, `DENSE${Date.now()}`);
     } finally {
       try {
         if (sid) {
@@ -420,7 +424,8 @@ test.describe("session lifecycle", () => {
     await createShellSession(page, name);
     const sid = await waitForSessionId(name);
     await openSession(page, name);
-    await runMarkerInTerminal(page, `CRUD${Date.now()}`);
+    const old = `CRUD${Date.now()}`;
+    await runMarkerInTerminal(page, old);
 
     const row = page.getByRole("button", { name: new RegExp(name) });
 
@@ -473,7 +478,7 @@ test.describe("session lifecycle", () => {
     await expect(stop).toBeVisible();
     await expect(rerun).toHaveCount(0);
     await page.keyboard.press("Escape");
-    await runMarkerInTerminal(page, `RERUN${Date.now()}`);
+    await runMarkerAfterRerun(page, old, `RERUN${Date.now()}`);
     await page.setViewportSize({ width: 1280, height: 900 });
 
     // --- STOP via the row context menu (Stop menuitem renders only while running/pending) ---
