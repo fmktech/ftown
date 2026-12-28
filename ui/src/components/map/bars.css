@@ -27,7 +27,13 @@
 .m2 .m2-nothing { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0; padding: 8px 12px; }
 .m2 .m2-phone > .m2-about { position: static; margin: 0; width: auto; max-width: none; margin-bottom: 10px; }
 /* The words first, both buttons below them. */
-.m2 .m2-phone .m2-gone:has(.m2-way) p { flex-basis: 100%; }
+.m2 .m2-phone .m2-gone:has(.m2-way):not(:has(> .m2-button)) p { flex-basis: 100%; }
+.m2 .m2-gone > .m2-button { flex: none; width: 44px; height: 44px; justify-content: center; }
+/* A cross stays beside the words, what can be done goes below: in the phone's list and over its terminal. */
+@media (max-width: 500px) {
+  .m2 .m2-gone:has(> .m2-button) p { flex-basis: calc(100% - 52px); }
+  .m2 .m2-gone > :not(p, .m2-button) { order: 1; }
+}
 .m2 .m2-tools { position: absolute; z-index: 30; left: 50%; bottom: calc(18px + env(safe-area-inset-bottom)); transform: translateX(-50%); }
 .m2 .m2-bar .m2-new { gap: 0; background: var(--m2-ink); color: var(--m2-card); padding: 0 8px; }
 .m2 .m2-bar .m2-new:hover { background: var(--m2-muted); }
