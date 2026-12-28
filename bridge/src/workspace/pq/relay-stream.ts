@@ -328,11 +328,15 @@ export class RelayStreamMux {
    * New invitation grants can precede the listener, so the open is sent again after 1.5, 4.5 and 9 s. On a far line the first one is merely
    * still on its way: it stays, and the first stream that is accepted is taken, before it is exposed for writing. The others end.
    * Never more than two at a time: the other party takes only a few.
+   *
+   * `first` goes right behind the first open and spares a trip: whoever accepts a stream reads what follows. If another stream is taken in
+   * the end, it is sent there again, so it must be something that only begins a conversation.
    */
-  openWhenReady(): Promise<RelayStream> {
+  openWhenReady(first?: Uint8Array): Promise<RelayStream> {
     return new Promise<RelayStream>((resolve, reject) => {
       const waiting: Stream[] = [];
       let again: ReturnType<typeof setTimeout> | undefined, settled = false;
+      let told: Stream | undefined;
       const settle = (end: () => void, kept?: Stream) => {
         if (settled) return;
         settled = true;
@@ -348,7 +352,11 @@ export class RelayStreamMux {
         let stream!: Stream;
         const accepted = new Promise<void>((yes, no) => { stream = this.start(Math.min(this.openTimeoutMs * (OPEN_ATTEMPTS - attempt), left), error => error ? no(error) : yes()); });
         waiting.push(stream);
-        accepted.then(() => settle(() => resolve(stream), stream), error => {
+        if (first && !told) { told = stream; void stream.send('data', first).catch(() => {}); }
+        accepted.then(() => settle(() => {
+          if (first && told !== stream) void stream.write(first).catch(() => {});
+          resolve(stream);
+        }, stream), error => {
           const place = waiting.indexOf(stream);
           if (place < 0) return;
           waiting.splice(place, 1);

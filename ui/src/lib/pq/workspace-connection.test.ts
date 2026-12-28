@@ -27,7 +27,8 @@ vi.mock('./early-socket', () => ({ earlySocket: () => { early.asked++; const soc
 vi.mock('./wasm', () => ({ loadPageWasm: async () => ({}) }));
 vi.mock('./device-signer', () => ({ deviceSigner: () => ({ memberId: 'browser', sign: async () => new Uint8Array() }) }));
 vi.mock('../../../../bridge/src/workspace/pq/relay-identity', () => ({ relayAddress: (_wasm: unknown, _workspace: string, id: string) => id, inviteRelayId: (id: string) => id, inviteRelaySecret: () => 'secret' }));
-vi.mock('../../../../bridge/src/workspace/pq/session-client', () => ({ connectBrowserSession: connectSession, connectPairingSession: connectSession }));
+vi.mock('../../../../bridge/src/workspace/pq/session-client', () => ({ connectBrowserSession: connectSession, connectPairingSession: connectSession,
+  beginTls: () => ({ first: new Uint8Array(1), engine: {}, end() {} }) }));
 vi.mock('../../../../bridge/src/workspace/pq/relay-client', async importOriginal => ({
   ...await importOriginal<typeof import('../../../../bridge/src/workspace/pq/relay-client')>(),
   RelayClient: class {

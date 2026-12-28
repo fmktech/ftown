@@ -411,22 +411,22 @@ test('the end of a stream that the relay did not take is told again after each r
 });
 
 /** Opens on a line with `way` ms there and back. `listensAt`: from when on the computer hears it. */
-async function openFarAway(t: TestContext, way: number, listensAt = 0) {
+async function openFarAway(t: TestContext, way: number, listensAt = 0, first?: Uint8Array) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  let now = 0, most = 0; const taken: RelayStream[] = [], open = new Set<string>(), frames: { at: number; frame: RelayFrame }[] = [];
+  let now = 0, most = 0; const taken: RelayStream[] = [], heard = new Map<string, () => Buffer>(), open = new Set<string>(), frames: { at: number; frame: RelayFrame }[] = [];
   const page: RelayStreamMux = new RelayStreamMux({ publish: async frame => {
     frames.push({ at: now, frame });
     if (frame.t === 'open') open.add(frame.s); else if (frame.t === 'close') open.delete(frame.s);
     most = Math.max(most, open.size);
     setTimeout(() => { if (now >= listensAt) computer.receive(frame); }, way / 2);
   } });
-  const computer: RelayStreamMux = new RelayStreamMux({ accept(stream) { taken.push(stream); void collect(stream); },
+  const computer: RelayStreamMux = new RelayStreamMux({ accept(stream) { taken.push(stream); const got = collect(stream); heard.set(stream.id, () => Buffer.from(got.bytes())); },
     publish: async frame => { setTimeout(() => page.receive(frame), way / 2); } });
   let result: RelayStream | Error | undefined, at = 0;
-  page.openWhenReady().then(stream => { result = stream; at = now; }, error => { result = error; at = now; });
+  page.openWhenReady(first).then(stream => { result = stream; at = now; }, error => { result = error; at = now; });
   const pass = async (ms: number) => { for (let i = 0; i < ms; i += 100) { now += 100; t.mock.timers.tick(100); await tick(); } };
   await pass(30_000);
-  return { page, computer, taken, frames, most, pass, result: () => result, at: () => at, dials: frames.filter(({ frame }) => frame.t === 'open').map(one => one.at) };
+  return { page, computer, taken, heard, frames, most, pass, result: () => result, at: () => at, dials: frames.filter(({ frame }) => frame.t === 'open').map(one => one.at) };
 }
 
 for (const way of [200, 1_400, 3_000, 5_000, 9_000]) test(`a stream opens in one trip at ${way} ms there and back`, async t => {
@@ -447,6 +447,20 @@ test('a computer that begins to listen later gets a new open, and one that never
   const never = await openFarAway(t, 200, Infinity);
   assert.match(String(never.result()), /not accepted in time/); assert.ok(never.at() >= 14_900 && never.at() <= 15_200, `${never.at()} ms`);
   assert.deepEqual(never.dials, [0, 1_500, 4_500, 9_000]); assert.equal(never.page.size, 0);
+});
+
+test('what goes right behind the open is there before the page knows of the stream, once, on the stream that is taken', async t => {
+  const first = Buffer.from('first');
+  // The last computer begins to listen only after the first open has passed.
+  for (const [way, listensAt] of [[1_000, 0], [3_000, 0], [200, 2_000]]) {
+    const far = await openFarAway(t, way, listensAt, first), stream = far.result() as RelayStream;
+    assert.ok(!(far.result() instanceof Error));
+    assert.equal(far.heard.get(stream.id)!().toString(), 'first', `${way} ms, listens at ${listensAt}`);
+    if (!listensAt) assert.deepEqual(far.frames.filter(one => one.frame.s === stream.id).slice(0, 2).map(one => [one.at, one.frame.t]), [[0, 'open'], [0, 'data']]);
+    void stream.write(Buffer.from(' second')); await far.pass(way);
+    assert.equal(far.heard.get(stream.id)!().toString(), 'first second');
+    t.mock.timers.reset();
+  }
 });
 
 test('a refusal, a lost relay and a closed channel end the opening at once, also with two on their way', async t => {

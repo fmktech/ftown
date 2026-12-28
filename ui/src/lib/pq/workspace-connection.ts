@@ -7,7 +7,7 @@ import { BrokerCooldownError } from '../../../../bridge/src/workspace/pq/broker-
 import { RelayAuthorizationError, RelayClient, RelayUnavailableError } from '../../../../bridge/src/workspace/pq/relay-client';
 import { inviteRelayId, inviteRelaySecret, relayAddress } from '../../../../bridge/src/workspace/pq/relay-identity';
 import { RelayStreamMux, relayCarrier } from '../../../../bridge/src/workspace/pq/relay-stream';
-import { connectBrowserSession, connectPairingSession } from '../../../../bridge/src/workspace/pq/session-client';
+import { beginTls, connectBrowserSession, connectPairingSession, type BegunTls } from '../../../../bridge/src/workspace/pq/session-client';
 import { acceptRosterUpdate, acceptStoredRoster, loadRoster, RosterQuarantinedError, saveWorkspaceUnlock } from './ledger-store';
 import { deviceSigner } from './device-signer';
 import { earlySocket } from './early-socket';
@@ -19,11 +19,11 @@ import { askWeb, suspectOutage, webSilent } from './web-reach';
 import { loadPageWasm, type FtownTls } from './wasm';
 
 async function openRelay(wasm: FtownTls, workspaceId: string, namespace: string, id: string, secret: string, target: string, signal: AbortSignal,
-  dialEarly?: typeof earlySocket, late?: () => void, first?: () => boolean) {
+  dialEarly?: typeof earlySocket, late?: () => void, begin?: () => BegunTls, first?: () => boolean) {
   signal.throwIfAborted();
   const peer = relayAddress(wasm, workspaceId, target);
   let mux: RelayStreamMux | undefined;
-  let connected = false;
+  let connected = false, begun: BegunTls | undefined;
   const early = dialEarly?.();
   const relay = new RelayClient({ brokerOrigin: location.origin, fetch: (input, init) => fetch(input, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, signal]) : signal }), peers: [peer],
     identity: { namespace, peer: relayAddress(wasm, workspaceId, id), secret }, first, onState(state) {
@@ -67,9 +67,10 @@ async function openRelay(wasm: FtownTls, workspaceId: string, namespace: string,
     await ch.ready(10_000);
     clearTimeout(slow); early?.drop();
     signal.throwIfAborted();
-    const carrier = relayCarrier(await mux.openWhenReady());
-    return { carrier, close };
-  } catch (error) { close(); throw error; }
+    begun = begin?.();
+    const carrier = relayCarrier(await mux.openWhenReady(begun?.first));
+    return { carrier, begun, close };
+  } catch (error) { begun?.end(); close(); throw error; }
 }
 
 /** The server takes changes of invitations again after at most a minute, so a new one is known by then. */
@@ -179,14 +180,15 @@ async function verifiedDeviceLink(device: StoredDevice, target: WorkspaceMember,
   }
   const bridge = checked(roster);
   const signer = deviceSigner(device, wasm);
-  const authenticate = (carrier: ByteCarrier, claim?: () => Promise<void>) => connectBrowserSession({ tls: wasm, hooks: wasm, carrier, workspaceId,
-    bridge: { memberId: bridge.id, spki: mlDsa87Spki(bridge.publicKey), certSha256: fromHex(bridge.certFingerprint!.replaceAll(':', '').toLowerCase()) },
+  const pins = { spki: mlDsa87Spki(bridge.publicKey), certSha256: fromHex(bridge.certFingerprint!.replaceAll(':', '').toLowerCase()) };
+  const authenticate = (carrier: ByteCarrier, claim?: () => Promise<void>, begun?: BegunTls) => connectBrowserSession({ tls: wasm, hooks: wasm, carrier, begun, workspaceId,
+    bridge: { memberId: bridge.id, ...pins },
     device: { ...signer, accountId: device.account!.id, ...(claim && { sign: async (message: Uint8Array) => { await claim(); return signer.sign(message); } }) }, view: roster });
   const namespace = roster.rendezvousNamespace;
   let relayFailed = () => {};
   const noRelay = new Promise<void>(resolve => { relayFailed = resolve; });
   const relay: Way = { ended: () => relayFailed(), open: attempt => dialWhileGrantPublishes(
-    () => openRelay(wasm, workspaceId, namespace, device.endpoint.endpoint.id, device.relaySecret, bridge.id, attempt, earlySocket, relayFailed, first), attempt, roster.leaseUntil) };
+    () => openRelay(wasm, workspaceId, namespace, device.endpoint.endpoint.id, device.relaySecret, bridge.id, attempt, earlySocket, relayFailed, () => beginTls(wasm, pins), first), attempt, roster.leaseUntil) };
   const near = reach === 'relay' ? null : localWay(bridge.id);
   if (!near && reach !== 'relay') noteLocalTry(bridge.id, 'no-address');
   let direct = false;
