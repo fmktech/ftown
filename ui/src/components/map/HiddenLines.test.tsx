@@ -18,13 +18,11 @@ describe("a project was hidden just now", () => {
     render(<HiddenNow name="" onUndo={undo} onClose={close} />);
     expect(screen.getByRole("status").textContent).toBe("The agents without a project are hidden on the map and in the list.");
   });
-  it("takes the keyboard, whose button is gone, also for the next project", () => {
-    const { rerender } = render(<HiddenNow name="Orchard" onUndo={undo} onClose={close} />);
-    expect(document.activeElement).toBe(button("Undo"));
-    button("Close").focus(); rerender(<HiddenNow name="Orchard" onUndo={undo} onClose={close} />);
-    expect(document.activeElement).toBe(button("Close"));
-    rerender(<HiddenNow name="Harbour" onUndo={undo} onClose={close} />);
-    expect(document.activeElement).toBe(button("Undo"));
+  it("leaves the keyboard where it is, also for the next project", () => {
+    const page = (name?: string) => <><button type="button">Elsewhere</button>{name && <HiddenNow name={name} onUndo={undo} onClose={close} />}</>;
+    const { rerender } = render(page());
+    button("Elsewhere").focus();
+    for (const name of ["Orchard", "Harbour"]) { rerender(page(name)); expect(document.activeElement).toBe(button("Elsewhere")); }
   });
   it("closes with Escape, and the page does not hear of it", () => {
     const page = vi.fn();
