@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import type { PlanItem } from './coordination/contract-c.js';
 import type { CreateFtownSessionInput } from './create-ftown-session.js';
-import { handoffSession, pickAvailableRouting, waitForSessionHealthy, type SessionHandoffDeps } from './session-handoff.js';
+import { handoffScreen, handoffSession, pickAvailableRouting, waitForSessionHealthy, type SessionHandoffDeps } from './session-handoff.js';
+import { screenTail } from './session-block.js';
 import type { Session } from './types.js';
 
 function session(partial: Partial<Session> & Pick<Session, 'id'>): Session {
@@ -95,7 +96,7 @@ function harness(options: {
         return structuredClone(found);
       },
     },
-    loadTerminalLog: async () => 'Usage limit reached\nresets at 9:00 PM\n',
+    loadTerminalTail: async () => 'Usage limit reached\nresets at 9:00 PM\n',
     routing: options.routing ?? {
       get: async () => {
         routingCalls += 1;
@@ -448,4 +449,26 @@ test('a handoff that an account limit forbids is refused before the old session 
   assert.match(error?.message ?? '', /parent says no/);
   assert.deepEqual(h.events, []);
   assert.deepEqual(asked, [['codex', 'default', 'parent']]);
+});
+
+test('the brief shows the same screen as the whole log would, and a usual log is not read whole', async () => {
+  const line = (i: number) => `\x1b[38;5;12m│ step ${i}\x1b[0m did something worth a line of text ─ done\r\n`;
+  const lines = (n: number) => Array.from({ length: n }, (_, i) => line(i)).join('');
+  const spinner = '\x1b[2K\x1b[1G\x1b[38;5;12m⠋\x1b[0m'.repeat(120_000);
+  const logs: Record<string, { log: string; whole: boolean }> = {
+    'long and full of lines': { log: lines(40_000), whole: false },
+    'long, few long lines': { log: `${'w'.repeat(5000)}\n`.repeat(400), whole: false },
+    // The first part ends within the 300th line from the end.
+    '300 lines, the first of them cut': { log: `begin ${'\x1b[0m'.repeat(215)} end\n`.padStart(875).repeat(2000), whole: false },
+    'the end is only a spinner': { log: lines(500) + spinner, whole: true },
+    'one line without an end': { log: 'v'.repeat(700_000), whole: true },
+    'short': { log: lines(3), whole: true },
+    'empty': { log: '', whole: true },
+  };
+  for (const [name, { log, whole }] of Object.entries(logs)) {
+    let most = 0;
+    const text = await handoffScreen(async (_id, chars) => { most = Math.max(most, chars); return log.slice(-chars); }, 'old');
+    assert.equal(screenTail(text, 300, 12_000), screenTail(log, 300, 12_000), name);
+    if (!whole) assert.ok(most < log.length, `${name}: ${most} of ${log.length}`);
+  }
 });
