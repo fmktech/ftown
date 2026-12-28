@@ -15,14 +15,16 @@ function roster(labels: string[], revision: number) {
   return { workspaceId: device.workspaceId, generation: 1, revision, head: String(revision),
     members: labels.map(label => ({ role: 'bridge', bridgeId: label, id: label, label, rendezvousGrantDigest: label === 'Mac Studio' ? undefined : label })) } as WorkspaceSnapshot;
 }
+const held = vi.hoisted(() => ({ workspace: {} as Record<string, unknown> }));
 const web = vi.hoisted(() => ({ silent: false, back: () => {} }));
 vi.mock('@/lib/pq/web-reach', () => ({ askWeb: async () => {}, webSilent: () => web.silent, webTrouble: () => web.silent, onWebReach: () => () => {}, onWebBack: (listener: () => void) => { web.back = listener; return () => {}; } }));
-vi.mock('./ConnectedWorkspace', () => ({ BridgeConnectionDialog: ({ onCancel, onConnected, member, opened }: { onCancel(): void; onConnected(workspace: unknown): void; member: { id: string }; opened: { current?: unknown } }) => <dialog open aria-label={`${member.id} ${opened.current ? 'open already' : 'to connect'}`}><button onClick={onCancel}>Cancel</button><button onClick={() => onConnected({ connectAvailable() {}, updateRoster() {}, dispose() {}, hasOpenSession: () => false })}>Connected</button></dialog>, ConnectedWorkspace: ({ onDisconnect }: { onDisconnect(): void }) => <button onClick={onDisconnect}>Disconnect</button> }));
+vi.mock('./ConnectedWorkspace', () => ({ BridgeConnectionDialog: ({ onCancel, onConnected, member, opened }: { onCancel(): void; onConnected(workspace: unknown): void; member: { id: string }; opened: { current?: unknown } }) => <dialog open aria-label={`${member.id} ${opened.current ? 'open already' : 'to connect'}`}><button onClick={onCancel}>Cancel</button><button onClick={() => onConnected({ connectAvailable() {}, updateRoster() {}, dispose() {}, hasOpenSession: () => false, ...held.workspace })}>Connected</button></dialog>, ConnectedWorkspace: ({ onDisconnect }: { onDisconnect(): void }) => <button onClick={onDisconnect}>Disconnect</button> }));
 vi.mock('@/lib/pq/device-store', () => ({ listDevices: vi.fn(async () => [{ ok: true, device }]), loadDevice: vi.fn() }));
 vi.mock('@/lib/pq/wasm', () => ({ loadPageWasm: async () => ({}) }));
 vi.mock('@/lib/pq/ledger-store', () => ({ loadRoster: vi.fn(async () => roster(['Laptop', 'Desktop', 'Server'], 1)) }));
 const tabs = vi.hoisted(() => ({ connected: vi.fn(async (_workspace: string) => 0), hold: vi.fn((_workspace: string) => () => {}) }));
-vi.mock('@/lib/pq/open-tabs', () => ({ connectedTabs: tabs.connected, holdTab: tabs.hold }));
+vi.mock('@/lib/pq/open-tabs', async actual => { const real = await actual<typeof import('@/lib/pq/open-tabs')>();
+  return { ...real, connectedTabs: tabs.connected, holdTab: tabs.hold, onTabClosed: (id: string, closed: () => void, before?: number) => real.onTabClosed(id, closed, before, tabs.connected) }; });
 vi.mock('@/lib/pq/workspace-connection', () => ({ refreshDeviceRoster: vi.fn(), rosterAwaited: vi.fn(() => false), AUTHORITATIVE_ROSTER_ERRORS: new Set(['InactiveWorkspaceDevice', 'RosterQuarantinedError']) }));
 afterEach(() => { cleanup(); vi.restoreAllMocks(); delete window.__ftownStart; });
 
@@ -83,6 +85,29 @@ it('spaces roster refreshes so app switches and the periodic check stay rare', a
     // Without an open bridge session: at most one broker refresh per 20 minutes.
     expect(vi.mocked(refreshDeviceRoster).mock.calls.length).toBeLessThanOrEqual(4);
   } finally { vi.useRealTimers(); }
+});
+
+it('a round the computers left unanswered is repeated after a minute over the open connection, and never leads to the broker', async () => {
+  vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(true);
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const answers: unknown[] = [], asked = vi.fn(async () => answers.length ? answers.shift() : 'later');
+  held.workspace = { hasOpenSession: () => true, rosterFromOpenSession: asked };
+  try {
+    vi.mocked(refreshDeviceRoster).mockReset().mockImplementation(async (_device, _signal, publish, enter) => { publish(roster(['Laptop'], 2), 'Laptop'); enter?.('Laptop'); return true; });
+    render(<PqWorkspace savedGateway={false} invitation={null} onInvitation={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Connected' }));
+    expect(await screen.findByRole('button', { name: 'Disconnect' })).toBeTruthy();
+    const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    await pass(5 * 60_000 + 500); expect(asked).toHaveBeenCalledTimes(1);
+    await pass(50_000); expect(asked).toHaveBeenCalledTimes(1);
+    await pass(15_000); expect(asked).toHaveBeenCalledTimes(2);
+    answers.push(roster(['Laptop'], 2));
+    await pass(61_000); expect(asked).toHaveBeenCalledTimes(3); // answered: every five minutes again
+    await pass(4 * 60_000 - 5_000); expect(asked.mock.calls.length).toBeLessThanOrEqual(4);
+    await pass(30 * 60_000); // far beyond the 20 minutes after which the broker is asked
+    expect(asked.mock.calls.length).toBeGreaterThan(20);
+    expect(refreshDeviceRoster).toHaveBeenCalledTimes(1);
+  } finally { held.workspace = {}; vi.useRealTimers(); }
 });
 
 it('says that it opens while the storage of the device has not answered', async () => {

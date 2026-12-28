@@ -1,6 +1,7 @@
 'use client';
 
 import { connectionProblem, ConnectionProblem } from '@/lib/pq/connection-problem';
+import { connectedTabs, MANY_TABS, turnedAway } from '@/lib/pq/open-tabs';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
 import type { WorkspaceMember, WorkspaceSnapshot } from '../../../../../bridge/src/workspace/pq/ledger-core';
 import { toBase64Url } from '../../../../../bridge/src/workspace/pq/bytes';
@@ -119,8 +120,13 @@ export function BridgeConnectionDialog({ device, member, workspace, opened, onRo
       pending.current = null;
       attempt.controller.abort();
       attempt.link?.close();
-      setError(connectionProblem(cause, 'Could not connect to this computer. Try again.'));
-      setLink(undefined); setBusy(false);
+      const show = (text: string) => { setError(text); setLink(undefined); setBusy(false); };
+      const otherwise = connectionProblem(cause, 'Could not connect to this computer. Try again.');
+      if (!turnedAway(cause)) { show(otherwise); return; }
+      // With a dashboard this tab counts among the connected ones itself.
+      void connectedTabs(device.workspaceId).then(tabs => {
+        if (!pending.current) show(tabs - (workspace ? 1 : 0) >= MANY_TABS ? 'ftown is open in too many tabs of this browser. Close one, then try again.' : otherwise);
+      });
     };
     if (workspace && !workspace.reserveConnection(member, attempt.controller)) {
       onCancel();
