@@ -967,3 +967,25 @@ test('a round does not end while another computer still puts there what it was t
   await done;
   assert.equal(await net.A.has(), 'two');
 });
+
+/** One who reads while the folder goes away takes that for a change by ftown, and waits for its end with the lock: that is a new file in a folder that is being deleted. */
+test('the computers of a test go away only when nobody reads their lists any more', async () => {
+  const ends: Array<() => unknown> = [];
+  const net = await network({ after: (end: () => unknown) => { ends.push(end); } } as unknown as TestContext, 'A', 'B');
+  await net.A.share('all');
+  await net.rounds(1);
+  let begun!: () => void, go!: () => void;
+  const reading = new Promise<void>(resolve => { begun = resolve; }), goOn = new Promise<void>(resolve => { go = resolve; });
+  net.hooks.listing = async () => { begun(); await goOn; };
+  const order: string[] = [];
+  const list = net.A.listed().then(({ skills }) => { order.push(`read ${skills.filter(item => item.name === 'pdf').length > 0}`); }, error => { order.push(`failed: ${error.message}`); });
+  await reading;
+  const ended = (async () => { for (const end of ends.reverse()) await end(); order.push('gone'); })();
+  // Long enough for a network that does not wait: it is gone by then, and this ends early.
+  for (let turn = 0; turn < 500 && !order.length; turn++) await readdir(net.B.home).catch(() => undefined);
+  go();
+  await Promise.all([list, ended]);
+  assert.deepEqual(order, ['read true', 'gone']);
+  await assert.rejects(net.A.listed(), /has ended/);
+  await assert.rejects(readdir(net.A.home), { code: 'ENOENT' });
+});
