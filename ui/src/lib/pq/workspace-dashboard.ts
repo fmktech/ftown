@@ -48,8 +48,8 @@ export const LOCAL_LOOK_MS = 30_000, LOCAL_LOOKS = 10, LOCAL_LOOK_LATER_MS = 120
 export const FRONT_AGAIN_MS = 60_000;
 const TABS_SPREAD_MS = 1_000;
 /**
- * Browsers open one socket to the relay after the other, on a slow line for several seconds each, in the order in which they are asked for.
- * So the computer whose terminal is on the page asks first, and the others so much later.
+ * Chromium and Firefox open one socket to the relay after the other, on a slow line for several seconds each. The computer whose terminal
+ * is on the page gets the first one. It also asks first, and the others so much later, so that on a quick line it is first as well.
  */
 export const SHOWN_FIRST_MS = 200;
 const ROSTER_WAIT_MIN_MS = 3_000;
@@ -292,7 +292,7 @@ export class WorkspaceDashboard {
       });
       signal.throwIfAborted();
     }
-    return openDeviceSession(this.device, member, signal, reach);
+    return openDeviceSession(this.device, member, signal, reach, () => this.terminals.shows(member.bridgeId!));
   }
 
   private tryComputer(member: WorkspaceMember, reach: 'any' | 'local' = 'any') {

@@ -8,12 +8,17 @@ const url = 'wss://relay.example/connection/websocket';
 class Socket {
   static readonly OPEN = 1;
   static all: Socket[] = []; static way = 100; static dead = false; static busy = 0;
+  /** As in Chromium and Firefox: one opens after the other. `refused`: each fails at once. */
+  static oneByOne = false; static free = 0; static refused = false;
   readyState = 0; binaryType = ''; sent: string[] = []; at = Date.now(); openedAt?: number;
   onopen: ((event: unknown) => void) | null = null; onclose: ((event: unknown) => void) | null = null;
   onerror: ((event: unknown) => void) | null = null; onmessage: ((event: unknown) => void) | null = null;
   constructor(readonly address: string) {
     Socket.all.push(this);
-    if (!Socket.dead) setTimeout(() => { if (this.readyState) return; this.readyState = 1; this.openedAt = Date.now(); this.onopen?.({}); }, 3 * Socket.way);
+    if (Socket.refused) { setTimeout(() => this.lost(), 5); return; }
+    const begins = Socket.oneByOne ? Math.max(Date.now(), Socket.free) : Date.now();
+    Socket.free = begins + 3 * Socket.way;
+    if (!Socket.dead) setTimeout(() => { if (this.readyState) return; this.readyState = 1; this.openedAt = Date.now(); this.onopen?.({}); }, Socket.free - Date.now());
   }
   lost() { this.readyState = 3; this.onclose?.({ code: 1006, reason: '' }); }
   close() { this.readyState = 3; }
@@ -30,14 +35,14 @@ let RelayClient: typeof Client, relayPairChannel: (typeof import('../../../../br
 let made: Client[] = [], start = 0;
 const alive = () => Socket.all.filter(socket => socket.readyState < 2);
 beforeEach(async () => {
-  vi.useFakeTimers(); Object.assign(Socket, { all: [], way: 100, dead: false, busy: 0 }); made = []; start = Date.now(); vi.stubGlobal('WebSocket', Socket);
+  vi.useFakeTimers(); Object.assign(Socket, { all: [], way: 100, dead: false, busy: 0, oneByOne: false, free: 0, refused: false }); made = []; start = Date.now(); vi.stubGlobal('WebSocket', Socket);
   vi.resetModules(); ({ RelayClient, relayPairChannel } = await import('../../../../bridge/src/workspace/pq/relay-client')); await import('./early-socket');
 });
 afterEach(() => { for (const relay of made) relay.close(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
-function dial(peers = [id()], permitMs = () => 0, broker = 'https://broker.example') {
+function dial(peers = [id()], permitMs = () => 0, broker = 'https://broker.example', first?: () => boolean) {
   const namespace = id(), own = id(), states: string[] = [];
-  const relay = new RelayClient({ brokerOrigin: broker, peers, identity: { namespace, peer: own, secret: id() }, onState: state => states.push(state),
+  const relay = new RelayClient({ brokerOrigin: broker, peers, identity: { namespace, peer: own, secret: id() }, first, onState: state => states.push(state),
     fetch: (_url, init) => new Promise((resolve, reject) => {
       const timer = setTimeout(() => resolve(Response.json({ url, token: 'a.b.c', expiresAt: Date.now() + 3_600_000, channels: (JSON.parse(init!.body as string).peers as string[]).map(peer => ({ peer, channel: relayPairChannel(namespace, own, peer), token: 'a.b.c' })) })), permitMs());
       init!.signal!.addEventListener('abort', () => { clearTimeout(timer); reject(init!.signal!.reason); }, { once: true });
@@ -209,4 +214,34 @@ it('offline: what is still opening ends, and online dials anew', async () => {
 it('a relay that stops answering on an open socket is noticed as before', async () => {
   const d = dial(); await pass(2_000); expect(d.states.at(-1)).toBe('connected');
   Socket.all[0].lost(); await pass(10); expect(d.states.at(-1)).toBe('connecting'); await pass(3_000); expect(d.states.at(-1)).toBe('connected'); expect(Socket.all).toHaveLength(2);
+});
+
+/** Six computers over one slow line. `first`: is that one's terminal on the page now? */
+const six = (first: (n: number) => boolean, permitMs = 7_000) => Array.from({ length: 6 }, (_, n) => dial([id()], () => permitMs + n * 100, undefined, () => first(n)));
+
+it.each([0, 3, 5])('six computers, and the browser opens one socket at a time: the one looked at gets the first (%i)', async shown => {
+  Object.assign(Socket, { way: 2_000, oneByOne: true }); const all = six(n => n === shown); await pass(120_000);
+  // The last ones reach the limit of their try, as before, and are asked again by the page.
+  expect(all[shown].result.how).toBe('ready'); expect(all.filter(({ result }) => result.at! < all[shown].result.at!)).toEqual([]);
+  // The first socket is open after 6 s, its permission is there after 7.5 s at the latest, then two answers and a short pause.
+  expect(all[shown].result.at!).toBeLessThan(16_000);
+  expect(all.filter(({ result }) => result.how === 'ready').length).toBeGreaterThanOrEqual(4);
+});
+
+it('the one looked at asked last, and all have their permission before a socket is open: it still gets the first', async () => {
+  Object.assign(Socket, { way: 1_000, oneByOne: true }); const all = six(n => n === 5, 100); await pass(60_000);
+  expect(all[5].result).toEqual({ how: 'ready', at: 4_100 }); expect(Math.min(...all.slice(0, 5).map(({ result }) => result.at!))).toBeGreaterThan(7_000);
+});
+
+it('another terminal is opened while all wait: its computer gets the next socket', async () => {
+  Object.assign(Socket, { way: 2_000, oneByOne: true }); let shown = 1; const all = six(n => n === shown);
+  await pass(8_000); shown = 5; await pass(100_000);
+  const order = all.map(({ result }, n) => ({ n, at: result.at! })).sort((a, b) => a.at - b.at).map(({ n }) => n);
+  expect(order.indexOf(5)).toBeLessThanOrEqual(1);
+});
+
+it.each([true, false])('sockets that fail at once are not dialled more often because somebody looks (%s)', async first => {
+  vi.spyOn(Math, 'random').mockReturnValue(0.5); Socket.refused = true;
+  dial([id()], () => 0, undefined, () => first); await pass(30_000);
+  expect(Socket.all.length).toBeLessThanOrEqual(8); vi.restoreAllMocks();
 });
