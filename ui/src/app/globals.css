@@ -394,7 +394,18 @@ body {
   background: color-mix(in srgb, var(--accent) 28%, transparent);
 }
 
-/* Mobile control buttons */
+/* Mobile control buttons. A word fits into its key: gap (4px), border and a little room are not for letters, and a letter is 0.6 em wide. Not on the whole bar: the hidden input in it must stay where it is. */
+.mobile-key-row { container-type: inline-size; }
+.mobile-ctrl-btn {
+  position: relative;
+  font-size: 13px;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+@supports (width: 1cqw) {
+  .mobile-ctrl-btn { font-size: min(13px, calc(((100cqw + 4px) / var(--keys, 7) - 7px) / (var(--letters, 1) * 0.61))); }
+}
+.mobile-ctrl-btn::after { content: ""; position: absolute; inset: -3px; }
 .mobile-ctrl-btn:active {
   background: var(--accent-dim) !important;
   color: var(--accent) !important;
