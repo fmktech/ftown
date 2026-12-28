@@ -59,6 +59,8 @@ interface TerminalProps {
   /** The computer is dialled again only after some time; `asked`: sooner, because somebody pressed the button or typed. */
   waiting?: "long" | "asked" | false;
   onHurry?: () => void;
+  /** Another number: another connection to the computer. The terminal stays and asks for its screen anew. */
+  connection?: number;
   /** Set on a phone: the session bar is then one line, and `menu` shows the details that do not fit. */
   phoneBar?: { status: ReactNode; menu: (details: string[]) => ReactNode };
   /** Clipboard of the computer the person sits at. Without it, text pastes work and images and copy requests do nothing. */
@@ -202,7 +204,7 @@ function TransportModeBadge({
   );
 }
 
-export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({ workspacePath, transport: liveTransport, offlineNotice, waiting, onHurry, sessionId, bridgeId, isRunning, bridgeIdentity, headerActions, sessionName, pullRequestUrl, usage, persistedUsage, onMobileTap, shellType, onInterrupt, clipboard, phoneBar }, ref) {
+export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({ workspacePath, transport: liveTransport, offlineNotice, waiting, onHurry, connection: connectionNumber, sessionId, bridgeId, isRunning, bridgeIdentity, headerActions, sessionName, pullRequestUrl, usage, persistedUsage, onMobileTap, shellType, onInterrupt, clipboard, phoneBar }, ref) {
   // An offline computer is never attached to; clearing the notice restores the transport and the normal attach.
   const transport = offlineNotice ? null : liveTransport;
   const containerRef = useRef<HTMLDivElement>(null);
@@ -278,6 +280,19 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
   const [missed, setMissed] = useState<MissedInputView | null>(null);
   const noteUnsentRef = useRef(noteUnsentInput);
   noteUnsentRef.current = noteUnsentInput;
+  const prevSessionIdRef = useRef<string | null>(null);
+  // Another session never shows the screen of the one before, also while its computer is offline. This runs before the terminal
+  // is shown to the transport, which reads its screen.
+  useEffect(() => {
+    const term = xtermRef.current;
+    if (!term || !sessionId || prevSessionIdRef.current === sessionId) return;
+    prevSessionIdRef.current = sessionId;
+    drawnRef.current = false;
+    term.clear();
+    term.reset();
+    // Output of the session before may still wait to be drawn.
+    term.write("\x1bc", () => { drawnRef.current = false; });
+  }, [sessionId]);
   // Also while the computer is offline and `transport` is withheld: that is when input has to be held.
   useEffect(() => {
     if (!sessionId || !bridgeId || !liveTransport?.showTerminal) return;
@@ -664,8 +679,6 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
     if (left && left.sessionId === sessionIdRef.current && Date.now() - left.at < 1_000 && document.activeElement === document.body) xtermRef.current?.focus();
   }, []);
 
-  const prevSessionIdRef = useRef<string | null>(null);
-
   // Use of one session, and what it asked to copy, never count for the next one.
   useEffect(() => { lastUseRef.current = -Infinity; setCopyNotice(null); }, [sessionId]);
 
@@ -674,14 +687,6 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
     if (!transport || !sessionId || !bridgeId || !xtermRef.current) return;
 
     const term = xtermRef.current;
-
-    // Only clear terminal when switching to a different session
-    if (prevSessionIdRef.current !== sessionId) {
-      term.clear();
-      term.reset();
-      drawnRef.current = false;
-      prevSessionIdRef.current = sessionId;
-    }
 
     // subscribe() tears down any previous subscription itself; the transport
     // attaches and delivers a full `screen` resync before incremental output.
@@ -705,7 +710,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
       resizeDisposable.dispose();
       cancelRedraw();
     };
-  }, [transport, sessionId, bridgeId, subscribe]);
+  }, [transport, connectionNumber, sessionId, bridgeId, subscribe]);
 
   // An offline computer is not attached to, but whoever types must learn that it goes nowhere. So xterm keeps taking input
   // (no disableStdin); sendInputRef drops it.

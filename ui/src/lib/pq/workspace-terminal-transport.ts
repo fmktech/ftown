@@ -67,7 +67,7 @@ async function within(answer: Promise<boolean>, ms: number): Promise<boolean | '
   finally { clearTimeout(timer); }
 }
 
-/** A session's terminal on the page. It is built anew at every change of connection; what is held stays. */
+/** A session's terminal on the page. It stays at a change of connection. When the page builds it anew, what is held stays. */
 interface Shown {
   bridgeId: string;
   terminal: HeldInputTerminal;
@@ -100,9 +100,8 @@ interface Selection {
 /**
  * Owns one transport per authenticated bridge. React can keep this router stable
  * across connections and supply the selected owner's path as Terminal.workspacePath.
- * Replace the owner's transport on reconnect to request a fresh screen. If the
- * socket recovers in place, include that owner's recovery generation in Terminal's
- * key so its subscription and initial resize run again, even for the same path.
+ * Replace the owner's transport on reconnect to request a fresh screen. Give Terminal
+ * the number of the connection, so its subscription and initial resize run again.
  */
 export class WorkspaceTerminalTransport implements TerminalTransportApi {
   private bridges = new Map<string, Bridge>();
