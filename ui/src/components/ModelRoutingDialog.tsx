@@ -11,8 +11,8 @@ import type { ModelRoutingConfig, ModelRoutingSnapshot, RoutingConfigState, Prov
 
 const EMPTY_CONFIG: ModelRoutingConfig = { version: 1, tiers: [], steering: "" };
 const button = "min-h-11 rounded-md px-3 text-sm font-medium transition-colors focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-40 sm:min-h-10";
-const iconButton = "inline-flex min-h-9 min-w-9 items-center justify-center rounded-md border border-[var(--border-muted)] text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-40";
-const field = "min-h-9 rounded-md border border-[var(--border-muted)] bg-[var(--bg-base)] px-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none disabled:opacity-50";
+const iconButton = "touch-size inline-flex min-h-9 min-w-9 items-center justify-center rounded-md border border-[var(--border-muted)] text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-40";
+const field = "touch-height min-h-9 rounded-md border border-[var(--border-muted)] bg-[var(--bg-base)] px-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none disabled:opacity-50";
 const availabilityColor: Record<QuotaAvailability, string> = { available: "var(--accent)", low: "var(--status-pending)", exhausted: "var(--status-error)", unknown: "var(--text-muted)" };
 const statusLabel: Record<ProviderQuota["status"], string> = { ok: "", no_data: "no data", auth: "login needed", unavailable: "unavailable", error: "error" };
 const MAX_LISTED_FILE_ERRORS = 5;
