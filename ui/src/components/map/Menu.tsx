@@ -31,6 +31,8 @@ export interface MenuActions {
   openModels?: () => void;
   openSecurity?: () => void;
   connectComputer?: () => void;
+  /** Loads the page again. */
+  reconnect?: () => void;
   openStartDetails?: () => void;
   newProject?: () => void;
   showProject: (name: string) => void;
@@ -66,6 +68,7 @@ export function Menu({ computers, offline, updates, hiddenProjects, workers, set
     <ul>
       <Entry icon="computer" name="Computers" text={`${reach}${updates ? `, ${updates} can be updated` : ""}`} onClick={go(actions.openComputers)} />
       <Entry icon="plus" name="Connect a computer" onClick={go(actions.connectComputer)} />
+      <Entry icon="revive" name="Reconnect and refresh" text="Loads this page again" onClick={actions.reconnect} />
       <Entry icon="skills" name="Skills" text="Compare, share and choose versions" onClick={go(actions.openSkills)} />
       <Entry icon="route" name="Accounts and models" text="Which model does which work" onClick={go(actions.openModels)} />
       <Entry icon="shield" name="Security and devices" text="Who may open your workspace" onClick={go(actions.openSecurity)} />

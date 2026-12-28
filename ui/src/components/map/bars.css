@@ -13,6 +13,15 @@
 .m2 .m2-count.m2-review { background: var(--m2-review); color: var(--m2-on-review); }
 .m2 .m2-count.m2-stuck { background: var(--m2-stuck); color: var(--m2-on-stuck); }
 .m2 .m2-count:hover { box-shadow: inset 0 0 0 2px currentColor; }
+/* Computers whose agents are not known, below the bars; on the phone it is the first thing in the list. */
+.m2 .m2-about { position: absolute; z-index: 29; top: 88px; left: 0; right: 0; margin: 0 auto; width: fit-content; max-width: min(460px, calc(100% - 36px)); padding: 6px 4px; border: 2px solid var(--m2-line); border-radius: 14px; background: var(--m2-card); }
+.m2 .m2-about:not(:has(> :not([hidden]))) { display: none; }
+.m2 .m2-about > div { font-size: 15px; color: var(--m2-ink); }
+.m2 .m2-gone { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding-left: 12px; }
+.m2 .m2-gone[hidden] { display: none; }
+.m2 .m2-gone p { flex: 1 1 200px; margin: 0; overflow-wrap: anywhere; }
+.m2 .m2-nothing { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0; padding: 8px 12px; }
+.m2 .m2-phone > .m2-about { position: static; margin: 0; width: auto; max-width: none; margin-bottom: 10px; }
 .m2 .m2-tools { position: absolute; z-index: 30; left: 50%; bottom: calc(18px + env(safe-area-inset-bottom)); transform: translateX(-50%); }
 .m2 .m2-bar .m2-new { gap: 0; background: var(--m2-ink); color: var(--m2-card); padding: 0 8px; }
 .m2 .m2-bar .m2-new:hover { background: var(--m2-muted); }

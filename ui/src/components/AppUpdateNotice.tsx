@@ -8,7 +8,7 @@ const valid = (value: unknown): value is string => typeof value === "string" && 
 export const APP_UPDATE_CHECK_MS = 60 * 60_000;
 const CHECKED_AT = "ftown:app-update-checked-at";
 let checkedAt = 0;
-export function AppUpdateNotice({ reload = () => window.location.reload(), buildId = process.env.FTOWN_UI_BUILD_ID, minIntervalMs = APP_UPDATE_CHECK_MS }: { reload?: () => void; buildId?: string; minIntervalMs?: number } = {}) {
+export function AppUpdateNotice({ reload = () => window.location.reload(), buildId = process.env.FTOWN_UI_BUILD_ID, minIntervalMs = APP_UPDATE_CHECK_MS, quiet = false }: { /** A line and no window: it takes nothing from somebody who types. */ quiet?: boolean;  reload?: () => void; buildId?: string; minIntervalMs?: number } = {}) {
   const [newBuild, setNewBuild] = useState<string | null>(null);
   const suppressed = useRef<string | null>(null);
   const current = buildId;
@@ -70,13 +70,18 @@ export function AppUpdateNotice({ reload = () => window.location.reload(), build
     observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["open", "hidden", "aria-hidden", "aria-modal", "role", "style", "class"] });
     showWhenAvailable();
     return () => { observer.disconnect(); if (dialog.open) dialog.close(); previous?.focus(); };
-  }, [open]);
+  }, [open, quiet]);
   if (!newBuild) return null;
   const later = () => {
     suppressed.current = newBuild;
     try { sessionStorage.setItem("ftown:app-update-later", newBuild); } catch { /* keep this tab quiet in memory */ }
     setNewBuild(null);
   };
+  if (quiet) return <div className="flex shrink-0 flex-wrap items-center gap-3 border-b border-[var(--border-muted)] bg-[var(--bg-surface)] px-4 py-2 text-sm">
+    <span role="status" className="mr-auto">App update available</span>
+    <button type="button" className="btn-ghost min-h-11 px-4" onClick={later}>Later</button>
+    <button type="button" className="btn-accent min-h-11 px-4" onClick={reload}>Reload</button>
+  </div>;
   return <dialog ref={dialogRef} aria-modal="true" aria-labelledby={titleId} aria-describedby={descriptionId}
     onCancel={event => { event.preventDefault(); later(); }}
     onClick={event => {

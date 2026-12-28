@@ -2,12 +2,14 @@
 
 import type { DashboardController } from "@/hooks/dashboard/useDashboardController";
 
-/** The tabs of today's page on a phone. */
-export function PhoneTabs({ c }: { c: DashboardController }) {
+/** The tabs on a phone. With the map as the page its bar leads back, so they are there only when the agent has more than a terminal. */
+export function PhoneTabs({ c, map = false, count }: { c: DashboardController; map?: boolean; /** What waits, as the page counts it. */ count?: number | null }) {
   const {
     attentionShown, handleMobileTabSwitch, mobileTab, openAttentionId, openAttentionPane, openBoard, paneItemId, previewOpen, reviewOpen, selectedHasChildren,
-    setOpenAttention, setOpenAttentionFront, sidePaneOpen, waitingCount,
+    setOpenAttention, setOpenAttentionFront, sidePaneOpen,
   } = c;
+  const waitingCount = count ?? c.waitingCount;
+  if (map && mobileTab === "terminal" && !selectedHasChildren && !sidePaneOpen && !reviewOpen) return null;
   return !openBoard && <div
       className="flex md:hidden shrink-0" role="tablist" aria-label="Workspace navigation" onKeyDown={event => {
         if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
@@ -26,7 +28,7 @@ export function PhoneTabs({ c }: { c: DashboardController }) {
         aria-describedby={waitingCount > 0 && mobileTab !== "sessions" ? "mobile-tab-inbox-waiting" : undefined}
         onClick={() => handleMobileTabSwitch("sessions")}
       >
-        Workspace{waitingCount > 0 && mobileTab !== "sessions" ? <span aria-hidden="true" className="mobile-tab-inbox-badge">{waitingCount}</span> : null}
+        {map ? "Map" : "Workspace"}{waitingCount > 0 && mobileTab !== "sessions" ? <span aria-hidden="true" className="mobile-tab-inbox-badge">{waitingCount}</span> : null}
       </button>
       {waitingCount > 0 && mobileTab !== "sessions" ? <span id="mobile-tab-inbox-waiting" className="inbox-visually-hidden">{waitingCount} waiting</span> : null}
       {selectedHasChildren && <button

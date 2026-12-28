@@ -1,5 +1,6 @@
 "use client";
 
+import type { DashboardController } from "@/hooks/dashboard/useDashboardController";
 import { useVisibleSeconds } from "./StartGuard";
 
 /** Computers that are connected while their sessions are not known. Without it the list looks as if they had none. */
@@ -12,3 +13,13 @@ export function MissingLists({ names, loading, onRetry }: { names: string[]; loa
     {!loading && <button type="button" className="btn-ghost min-h-11" onClick={onRetry}>Try again</button>}
   </div>;
 }
+
+type Known = Pick<DashboardController, "bridgeIdentities" | "connecting" | "hasBridges" | "listing" | "missingLists" | "readyBridges" | "refreshSessions">;
+export function ListsNotThere({ c: { bridgeIdentities, connecting, missingLists, readyBridges, refreshSessions } }: { c: Known }) {
+  return !connecting && (["loading", "failed"] as const).map(state => {
+    const computers = readyBridges.filter(bridge => missingLists.get(bridge.bridgeId) === state), names = computers.map(bridge => bridgeIdentities.get(bridge.bridgeId)?.name || bridge.hostname);
+    return names.length > 0 && <MissingLists key={state} names={names} loading={state === "loading"} onRetry={() => { for (const bridge of computers) refreshSessions(bridge.bridgeId); }} />;
+  });
+}
+/** Why no session is shown, unless there is none. */
+export const nothingYet = ({ connecting, hasBridges, listing }: Known) => connecting ? "Connecting…" : hasBridges && listing === "silent" ? "The computers did not answer. Reconnect to try again." : undefined;

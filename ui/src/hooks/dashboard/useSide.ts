@@ -44,17 +44,19 @@ export function useSideState() {
 }
 
 /** What stands beside the terminal of one open agent: the waiting item, the preview, the review and, on a phone, which of them is on screen. */
-export function useSide({ side, sessionId, session, sessions, inbox, inboxRef, inboxOpen, isDesktop, describeClosed, previewDismissal }: {
+export function useSide({ side, sessionId, session, sessions, inbox, inboxRef, inboxOpen, isDesktop, describeClosed, previewDismissal, askedBelow = false }: {
   side: ReturnType<typeof useSideState>;
   /** Known before `session`: a new agent is chosen before it is in the list. */
   sessionId: string | null; session: Session | null; sessions: Session[]; inbox: InboxEntry[]; inboxRef: RefObject<InboxEntry[]>;
   inboxOpen: boolean; isDesktop: boolean; describeClosed: (entry: InboxEntry) => InboxEntry | null;
   /** One for the page: it writes all closed previews at once. */
   previewDismissal: ReturnType<typeof usePreviewDismissal>;
+  /** What waits is shown below the terminal, not in the pane beside it. */
+  askedBelow?: boolean;
 }) {
   const { openAttentionPane, setOpenAttention, mobileTab, setMobileTab, terminalRef, scheduleTerminalRenderAdjustment } = side;
   const { isDismissed, setPreviewDismissed } = previewDismissal;
-  const selectedWaitingEntry = session ? inbox.find(e => e.session.id === session.id && !isWithParent(e.notice)) ?? null : null;
+  const selectedWaitingEntry = session && !askedBelow ? inbox.find(e => e.session.id === session.id && !isWithParent(e.notice)) ?? null : null;
   // The pane shows one item: a closed one with typed text stays in it before the next item takes the place.
   const { kept: keptWaiting, onDraft: onWaitingDraft } = useKeptDrafts(selectedWaitingEntry ? [selectedWaitingEntry] : [], describeClosed);
   const paneEntry = keptWaiting.find(entry => entry.session.id === session?.id && entry.session.bridgeId === session.bridgeId) ?? selectedWaitingEntry;
@@ -156,11 +158,11 @@ export function useSide({ side, sessionId, session, sessions, inbox, inboxRef, i
       const session = sessions.find(item => item.id === id);
       const key = session ? `${session.bridgeId}:${session.id}` : "";
       // Entering a session lands on its side pane when there is something in it: the waiting item first, else an open preview.
-      const waiting = inboxRef.current.some(entry => entry.session.id === id && !isWithParent(entry.notice));
+      const waiting = !askedBelow && inboxRef.current.some(entry => entry.session.id === id && !isWithParent(entry.notice));
       const previewShown = !!session?.preview && isPreviewDescriptor(session.preview) && !isDismissed(key, session.preview);
       setMobileTab(waiting || previewShown ? "preview" : "terminal");
     }
-  }, [sessions, isDismissed, inboxRef, setOpenAttention, setMobileTab, clearHiddenAttention]);
+  }, [sessions, isDismissed, inboxRef, askedBelow, setOpenAttention, setMobileTab, clearHiddenAttention]);
   const startReview = useCallback((identity: string) => {
     setReviewChoice(previous => ({ identity, activation: previous.activation + 1 }));
     setMobileTab("review");

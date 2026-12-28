@@ -4,7 +4,7 @@ import { type CSSProperties, type KeyboardEvent, type PointerEvent, useCallback,
 import type { DashboardController } from "@/hooks/dashboard/useDashboardController";
 import { BridgeBadge } from "./BridgeBadge";
 import { DEFAULT_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH, SIDEBAR_KEYBOARD_STEP, clampSidebarWidth, sidebarWidthFromDrag } from "@/lib/sidebar-width";
-import { MissingLists } from "./MissingLists";
+import { ListsNotThere, nothingYet } from "./MissingLists";
 import { SelectedSessionActions } from "./SelectedSessionActions";
 import { SessionInboxTrigger } from "./SessionInbox";
 import { SessionListView } from "./SessionList";
@@ -13,9 +13,9 @@ import { usePersistentState } from "@/lib/use-persistent-state";
 /** The list of projects and sessions beside the terminal; the first tab on a phone. */
 export function TodaySidebar({ c }: { c: DashboardController }) {
   const {
-    boards, bridgeIdentities, changeProjectBridges, connecting, dismissSessionBlock, handleCloneSession, handleHandoff, handleReorderSessions, handleReviewPullRequest,
-    handleSelectSession, hasBridges, inboxOpen, inboxTriggerRef, isDesktop, lastActivity, listing, missingLists, mobileTab, offlineBridges, openBoard, projectBridges,
-    projectGroups, readyBridges, refreshSessions, renameSession, requestRemove, requestStop, securityBridges, selectedSession, selectedSessionId, sessionActivity,
+    boards, bridgeIdentities, changeProjectBridges, dismissSessionBlock, handleCloneSession, handleHandoff, handleReorderSessions, handleReviewPullRequest,
+    handleSelectSession, hasBridges, inboxOpen, inboxTriggerRef, isDesktop, lastActivity, mobileTab, offlineBridges, openBoard, projectBridges,
+    projectGroups, renameSession, requestRemove, requestStop, securityBridges, selectedSession, selectedSessionId, sessionActivity,
     sessions, setInboxOpen, setOpenBoard, setSessionDefaults, setSessionParent, setShowNewSession, terminalRef, upgradedBridges, waitingCount, workspaceById,
   } = c;
   const [sidebarCollapsed, setSidebarCollapsed] = usePersistentState<boolean>("ftown:sidebarCollapsed", false);
@@ -202,12 +202,9 @@ export function TodaySidebar({ c }: { c: DashboardController }) {
         <span className="min-w-0 flex-1 truncate text-xs">{selectedSession.name || selectedSession.prompt?.slice(0, 48) || "Selected session"}</span><BridgeBadge full bridge={bridgeIdentities.get(selectedSession.bridgeId)} /><SelectedSessionActions c={c} />
       </section>}
       <div className="flex-1 overflow-y-auto">
-        {!connecting && (["loading", "failed"] as const).map(state => {
-          const computers = readyBridges.filter(bridge => missingLists.get(bridge.bridgeId) === state), names = computers.map(bridge => bridgeIdentities.get(bridge.bridgeId)?.name || bridge.hostname);
-          return names.length > 0 && <MissingLists key={state} names={names} loading={state === "loading"} onRetry={() => { for (const bridge of computers) refreshSessions(bridge.bridgeId); }} />;
-        })}
+        <ListsNotThere c={c} />
         <SessionListView
-          offlineBridges={offlineBridges} emptyText={connecting ? "Connecting…" : hasBridges && listing === "silent" ? "The computers did not answer. Reconnect to try again." : undefined}
+          offlineBridges={offlineBridges} emptyText={nothingYet(c)}
           groups={projectGroups} boards={boards}
           upgradedBridges={upgradedBridges}
           bridgeIdentities={bridgeIdentities}

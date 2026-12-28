@@ -1,5 +1,6 @@
 "use client";
 
+import { preloadMap } from "@/lib/map-loader";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Dashboard } from "./Dashboard";
 import { LoopbackPeer } from "@/lib/direct-transport/loopback-peer";
@@ -27,6 +28,7 @@ function AccountManagedComputer({ onBack }: { onBack: () => void }) {
 }
 export function LocalDashboard({ workspacePeer, onWorkspaceDisconnect }: { workspacePeer?: WorkspaceBrowserPeer; onWorkspaceDisconnect?: () => void } = {}) {
   const [port, setPort] = useState("");
+  useEffect(preloadMap, []);
   const [remember, setRemember] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
