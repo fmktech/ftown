@@ -6,6 +6,7 @@ import { accountIdOf, ledgerChallenge, ledgerLastIssuedAt, nextTransition, verif
 import { generateAuthKey } from '@security/ledger/proof';
 import type { Ledger, LedgerCheckpoint, LedgerGenesis, LedgerOperation, LedgerTransition, Signed } from '@security/ledger/protocol';
 import { createSoftPasskey, type SoftPasskey } from '@security/ledger/testing';
+import { LoopbackPeer, type WebSocketLike } from './direct-transport/loopback-peer';
 import { LedgerClient } from './ledger-client';
 import { LedgerReplica, memoryReplicaStorage } from './ledger-replica';
 import type * as PasskeyModule from './passkey';
@@ -221,6 +222,26 @@ describe('bridge state across concurrent handshakes', () => {
     await Promise.all([first, second]);
     expect(runtime.state('bridge-one').status).toBe('offline');
     runtime.dispose();
+  });
+
+  it('a terminal connection that the computer refuses holds nothing up: the computer is offline as soon as its own handshake fails', async () => {
+    const { runtime } = await fixture();
+    const hello = Promise.withResolvers<void>();
+    const socket: WebSocketLike = { readyState: 1, onopen: null, onclose: null, onmessage: null, onerror: null, send() { hello.resolve(); }, close() {} };
+    const peer = new LoopbackPeer({ bridgeId: 'bridge-one', clientId: 'c', port: 1, securityRuntime: runtime, sessionSocket: () => socket });
+    const terminal = peer.connect(); socket.onopen!({});
+    await hello.promise; // no answer yet
+    const own = runtime.handshake('bridge-one', channel, async () => { throw new Error('unreachable'); });
+    socket.onclose!({});
+    await expect(terminal).rejects.toThrow(); await expect(own).rejects.toThrow(); await new Promise(resolve => setTimeout(resolve, 0));
+    expect(runtime.state('bridge-one').status).toBe('offline');
+    runtime.dispose();
+  });
+
+  it('a handshake whose channel has closed before it begins fails at once', async () => {
+    const { runtime } = await fixture();
+    await expect(runtime.handshake('bridge-one', direct, async () => {}, undefined, AbortSignal.abort())).rejects.toThrow('closed');
+    expect(runtime.state('bridge-one').status).toBe('offline'); runtime.dispose();
   });
 
   it('a failed relay handshake on a ready bridge still takes it offline', async () => {

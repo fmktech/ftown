@@ -540,3 +540,39 @@ it('a lost computer is dialled at once when the internet is back; without intern
   } finally { reach.silent = false; controller.abort(); }
   expect(reach.back.size).toBe(0);
 });
+
+/** A terminal connection that is asked for: what the page sends, and the answer of the computer. */
+function askedSocket() {
+  const answer = Promise.withResolvers<unknown>(), sent: string[] = [], controller = new AbortController(), closed = vi.fn();
+  answer.promise.catch(() => {});
+  let end = () => {}, hear = (_data: string) => {};
+  const send = async (data: string) => { sent.push(data); };
+  const link = { close() {}, session: { unlockState: { unlocked: true, until: Date.now() + 900_000 }, onLocked() {}, onClose() {}, close() {},
+    openSocket: (_id: string, asked: (socket: unknown) => void) => { asked({ send }); return answer.promise; } }, authenticate: () => new Promise(() => {}) } as unknown as DeviceConnection;
+  const socket = workspaceDashboardTransport(link, controller.signal, { reconnect: vi.fn(), changed() {}, locked() {}, unavailable() {} }).socket('one');
+  const said: string[] = [];
+  socket.onopen = () => { said.push('open'); socket.send('hello'); }; socket.onclose = () => { said.push('close'); }; socket.onmessage = event => { said.push(String((event as { data: unknown }).data)); };
+  return { socket, sent, said, closed, controller, hear: (data: string) => hear(data), end: () => end(), refuse: () => answer.reject(new Error('Socket refused')),
+    accept: () => answer.resolve({ send, onMessage: (listener: typeof hear) => { hear = listener; }, onClose: (listener: () => void) => { end = listener; }, close: closed }) };
+}
+
+it('sends the handshake of the terminal right behind the question, and opens once', async () => {
+  const s = askedSocket();
+  try {
+    expect(s.said).toEqual([]); await Promise.resolve();
+    expect(s.said).toEqual(['open']); expect(s.sent).toEqual(['hello']);
+    s.accept(); await new Promise(resolve => setTimeout(resolve, 0)); expect(s.said).toEqual(['open']);
+    s.hear('welcome'); s.socket.send('attach'); expect(s.said).toEqual(['open', 'welcome']); expect(s.sent).toEqual(['hello', 'attach']);
+    s.end(); expect(s.said.at(-1)).toBe('close'); expect(() => s.socket.send('x')).toThrow('closed');
+  } finally { s.controller.abort(); }
+});
+
+it('ends at once when the computer refuses, and closes a socket that is answered after it was given up', async () => {
+  const refused = askedSocket(), given = askedSocket();
+  try {
+    await Promise.resolve(); refused.refuse(); await new Promise(resolve => setTimeout(resolve, 0));
+    expect(refused.said).toEqual(['open', 'close']); expect(() => refused.socket.send('x')).toThrow('closed');
+    given.socket.close(); given.accept(); await new Promise(resolve => setTimeout(resolve, 0));
+    expect(given.closed).toHaveBeenCalledOnce(); expect(given.said).toEqual(['open', 'close']);
+  } finally { refused.controller.abort(); given.controller.abort(); }
+});

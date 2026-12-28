@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { HeldInputView, TerminalDataHandlers, TerminalTransportApi } from "../direct-transport/contract";
 import { FORGET_MS, HOLD_MS } from "./held-input";
-import { HANDOVER_MS, RUN_MS, WorkspaceTerminalTransport } from "./workspace-terminal-transport";
+import { HANDOVER_MS, RUN_MS, TERMINAL_FIRST_MS, WorkspaceTerminalTransport } from "./workspace-terminal-transport";
 
 /** The computer's end: what it sends reaches the page through `handlers`. */
 function connection() {
@@ -476,4 +476,43 @@ it("calls the line quiet when the terminal is drawn and nobody has typed for two
   reconnect("question 1"); await wait(1000); expect(gone.quiet).toBe(false); term.draw(); await wait(250); expect(gone.quiet).toBe(true);
   router.remove("b"); const never = state(); await wait(29_000); expect(never.quiet).toBe(false); await wait(1250); expect(never.quiet).toBe(true);
   term.close(); await wait(0); const none = state(); await wait(2500); expect(none.quiet).toBe(false); await wait(750); expect(none.quiet).toBe(true);
+});
+
+/** What the page asks at the beginning of a connection, and what of it may already go. */
+function early() {
+  const go = { list: false, seen: false, unseen: false }, since = Date.now();
+  for (const question of ["list", "seen", "unseen"] as const) void router.terminalFirst(question, since).then(() => { go[question] = true; });
+  return go;
+}
+const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+
+it("asks for the terminal first, then for the list, and for the rest once the terminal is drawn", async () => {
+  let mode: "connecting" | "local" = "connecting";
+  const next = { ...connection().api, getMode: () => mode as "local" };
+  router.add("b", next); const go = early();
+  await wait(1500); expect(go).toEqual({ list: false, seen: false, unseen: false });
+  mode = "local"; await wait(50); expect(go).toEqual({ list: true, seen: false, unseen: false });
+  reconnect("question 1"); term.draw(); await wait(50); expect(go).toEqual({ list: true, seen: true, unseen: true });
+});
+
+it("a terminal that does not come holds the rest up for three seconds and no longer, and not a connection from before", async () => {
+  router.add("b", { ...connection().api, getMode: () => "connecting" as unknown as "local" });
+  const go = early(); await wait(2900); expect(go.list).toBe(false); await wait(100); expect(go).toEqual({ list: true, seen: true, unseen: true });
+  const later = vi.fn(); void router.terminalFirst("seen", Date.now() - TERMINAL_FIRST_MS).then(later); await wait(0); expect(later).toHaveBeenCalled();
+});
+
+it("without a terminal everything the page shows is asked at once, and what nobody sees after a second", async () => {
+  term.close(); await wait(0);
+  const go = early(); await wait(0); expect(go).toEqual({ list: true, seen: true, unseen: false });
+  await wait(1000); expect(go.unseen).toBe(true);
+});
+
+it("a terminal that somebody picks in that second goes before what nobody sees", async () => {
+  term.close(); await wait(0); router.add("b", connection().api);
+  const go = early(); await wait(200); term = page(router); await wait(1500); expect(go.unseen).toBe(false);
+  reconnect("question 1"); term.draw(); await wait(50); expect(go.unseen).toBe(true);
+});
+
+it("a terminal of a computer that is not connected holds nothing up", async () => {
+  router.remove("b"); const go = early(); await wait(0); expect(go).toMatchObject({ list: true, seen: true });
 });

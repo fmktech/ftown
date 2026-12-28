@@ -123,6 +123,7 @@ export class LoopbackPeer implements LoopbackPeerApi {
   private asked = 0;
 
   private closed = false;
+  private readonly ended = new AbortController();
 
   private readonly handlers = new Map<string, TerminalDataHandlers>();
   private readonly closeCbs = new Set<() => void>();
@@ -172,7 +173,7 @@ export class LoopbackPeer implements LoopbackPeerApi {
     void this.securityRuntime.handshake(this.bridgeId, this.secureChannel(), async packet => {
       if (!this.ws || this.ws.readyState !== WS_OPEN || this.closed) throw new Error('loopback closed');
       this.ws.send(JSON.stringify(packet));
-    }).then(() => {
+    }, undefined, this.ended.signal).then(() => {
       if (this.closed) return;
       if (this.connectTimer) clearTimeout(this.connectTimer);
       this.connectTimer = null; this.heartbeat.start(); this.resolve();
@@ -324,6 +325,7 @@ export class LoopbackPeer implements LoopbackPeerApi {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.ended.abort();
     if (this.commandsTimer) clearTimeout(this.commandsTimer);
     this.settleCommands(false);
 

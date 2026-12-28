@@ -290,6 +290,13 @@ test('happy path: handshake, hello, nonce, unlock, rpc, socket echo, chunked ros
   await socket.send('two');
   await waitUntil(() => got.length === 2);
   assert.deepEqual(got, ['echo:one', 'echo:two']);
+  // What goes right behind the question, before the answer, arrives first and in its order.
+  const early: string[] = [], sent: Promise<void>[] = [];
+  const quick = await s.openSocket('sock-2', asked => { for (const data of ['a', 'b']) sent.push(asked.send(data)); });
+  assert.equal(sent.length, 2); await Promise.all(sent);
+  quick.onMessage(data => early.push(data)); await quick.send('c');
+  await waitUntil(() => early.length === 3);
+  assert.deepEqual(early, ['echo:a', 'echo:b', 'echo:c']);
   assert.equal(await s.offerDirect('v=0 offer'), 'answer:v=0 offer');
   const roster = await s.fetchRoster();
   assert.ok(JSON.stringify(f.bundle).length > 131_072);
@@ -353,8 +360,11 @@ test('ordering: an application message before hello closes; before unlock it get
   const s = await connect(f).session;
   await assert.rejects(s.rpc('envelope', { x: 1 }), /locked/);
   await assert.rejects(s.openSocket('w1'), /refused/);
+  const before = f.taken.length;
+  await assert.rejects(s.openSocket('w2', asked => { void asked.send('too early').catch(() => {}); }), /refused/);
   await assert.rejects(s.offerDirect('v=0'), /locked/);
   assert.deepEqual(await s.fetchRoster(), f.bundle, 'roster is allowed while locked');
+  assert.equal(f.taken.length, before, 'what followed a refused socket is dropped, and the session goes on');
   assert.equal(f.calls.rpc.length, 0);
   assert.equal(f.calls.sockets, 0);
   assert.equal(f.calls.offers, 0);
