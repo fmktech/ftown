@@ -33,6 +33,8 @@ async function open(first: string) {
   return { first: one, show, container, text: () => ref.current!.getText(), type: (data: string) => act(() => ref.current!.sendInput(data)),
     cut: () => act(() => router.remove("b1")), back: (props?: Partial<ComponentProps<typeof Terminal>>) => { one = connection(); number++; act(() => router.add("b1", one.api)); show(props); return one; } };
 }
+/** An older computer sends its screen without a reset at the beginning. */
+const older = async (one: ReturnType<typeof connection>, data: string) => { act(() => one.attached.get("s1")!.onScreen(data)); await pass(50); };
 const count = (text: string, part: string) => text.split(part).length - 1;
 
 it("keeps the old screen while the computer is away, until the new one is drawn", async () => {
@@ -59,6 +61,21 @@ it("is at the newest line after a reconnect, and does not offer to go there", as
 it("does not take what is typed before the new screen as typed for it", async () => {
   const s = await open("$ "); s.cut(); s.show(OFFLINE); const next = s.back(); await pass(100); s.type("yes"); expect(next.sent).toEqual([]);
   await next.screen("Delete all? "); await pass(100); expect(next.sent).toEqual([]); expect(screen.getByRole("button", { name: "Send" })).toBeTruthy();
+});
+
+it.each(["new", "older"])("draws nothing of the old connection under the screen of a %s computer", async kind => {
+  const s = await open("$ "); act(() => s.first.attached.get("s1")!.onOutput("old line\r\n".repeat(3_000))); s.cut(); const next = s.back();
+  if (kind === "older") await older(next, "$ new"); else await next.screen("$ new"); await pass(500);
+  expect(s.text()).not.toContain("old line"); expect(s.text()).toContain("$ new");
+});
+
+it("goes from the old screen to the new one without an empty one between", async () => {
+  const s = await open("$ make"); s.cut(); const next = s.back(); act(() => next.attached.get("s1")!.onScreen("\x1bc$ test")); expect(s.text()).toContain("make");
+  await pass(50); expect(s.text()).toContain("test"); expect(s.text()).not.toContain("make"); act(() => next.attached.get("s1")!.onScreen("")); await pass(50); expect(s.text().trim()).toBe("");
+});
+
+it("sends a key at once that is typed in the moment the same screen arrives", async () => {
+  const s = await open("$ "); s.cut(); s.show(OFFLINE); const next = s.back(); act(() => next.attached.get("s1")!.onScreen("\x1bc$ ")); s.type("l"); await pass(100); expect(next.sent).toEqual(["l"]);
 });
 
 it("leaves a full-screen program behind when the new screen is a plain one", async () => {

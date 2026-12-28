@@ -233,20 +233,20 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
     xtermRef.current?.write(data);
   }, []);
 
-  // Full screen resync (was the `screen_dump` branch): reset then write,
-  // matching prior semantics exactly.
+  // Full screen resync (was the `screen_dump` branch): reset then write.
   const handleScreen = useCallback((data: string) => {
     const term = xtermRef.current;
     if (!term) return;
-    term.reset();
     if (screenDueRef.current) {
       screenDueRef.current = false;
       if (!data.startsWith(SCREEN_RESET + SCREEN_REDRAWN)) {
         if (sizeDueRef.current) redrawDueRef.current = true; else redrawBySizeRef.current();
       }
     }
+    // Writes are parsed later and in order, so the reset and the marks travel with them: what waits to be drawn stays above the
+    // reset, and the old screen stands until the new one is there. An older computer sends no reset of its own.
+    if (!data.startsWith(SCREEN_RESET)) term.write(SCREEN_RESET);
     if (!data) return;
-    // Writes are parsed later and in order, so the marks travel with them.
     term.write("", () => { replayingRef.current = true; });
     term.write(data, () => { replayingRef.current = false; drawnRef.current = true; });
   }, []);
@@ -907,7 +907,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
           className="flex items-center justify-center px-4 text-center"
           style={{ position: "absolute", inset: 0, background: "color-mix(in srgb, var(--bg-base, #000) 70%, transparent)", zIndex: 5, pointerEvents: "none" }}
         >
-          <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
+          <div className="rounded-lg px-4 py-3" style={{ fontSize: 12, color: "var(--text-muted)", background: "var(--bg-base, #000)" }}>
             <p>{cover}</p>
             {late && <button type="button" className="btn-ghost mt-2 min-h-11 px-4" style={{ pointerEvents: "auto" }}
               onMouseDown={event => event.preventDefault()} onClick={() => { dimmedRef.current = true; setAsked(count => count + 1); }}>Load again</button>}
