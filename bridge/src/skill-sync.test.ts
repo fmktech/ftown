@@ -681,15 +681,17 @@ test('the files for one computer stay ready while another one fetches', async t 
 test('the rounds of one computer do not wait for each other', async t => {
   const { A, C, hooks } = await network(t, 'A', 'B', 'C');
   const release = Promise.withResolvers<void>();
-  t.after(() => release.resolve());
   hooks.asked = async (from, _body, to) => { if (from === 'A' && to === 'B') await release.promise; };
-  await A.share('all');
-  void A.tick();
-  await C.now();
-  await A.edit('two');
-  // Only A begins here, while its exchange with B hangs.
-  void A.tick();
-  for (const until = Date.now() + 20_000; await C.has() !== 'two';) { assert.ok(Date.now() < until, 'C never got it'); await new Promise(resolve => setImmediate(resolve)); }
+  try {
+    await A.share('all');
+    void A.tick();
+    await C.now();
+    await A.edit('two');
+    // Only A begins here, while its exchange with B hangs.
+    void A.tick();
+    for (const until = Date.now() + 20_000; await C.has() !== 'two';) { assert.ok(Date.now() < until, 'C never got it'); await new Promise(resolve => setImmediate(resolve)); }
+  // Before the network ends: that waits for the exchange, and what goes on afterwards would make the deleted folder anew.
+  } finally { release.resolve(); }
 });
 
 test('a record that could not be read again is not written', async t => {
