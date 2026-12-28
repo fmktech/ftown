@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import { bridgeApiFetch, waitForSessionId } from "../helpers/bridge-api";
 import { BRIDGE_HOME, E2E_DIR } from "../helpers/config";
 import { test } from "../helpers/fixtures";
@@ -30,6 +30,12 @@ async function ask(id: string, question: string) {
   await promisify(execFile)(process.execPath, [join(E2E_DIR, "../bridge/dist/ftown-cli.js"), "sessions", "attention", "--title", "Paper", "--message", question, "--option", "Yes", "--option", "No"],
     { env: isolatedEnv(BRIDGE_HOME, { FTOWN_SESSION_ID: id }), timeout: 30_000 });
 }
+/** The browser's own copy of the list that has this agent. */
+const forgetList = (page: Page, id: string) => page.evaluate(id => {
+  const lists = Object.keys(localStorage).filter(key => { try { const list = JSON.parse(localStorage.getItem(key)!); return Array.isArray(list) && list.some(row => row?.id === id); } catch { return false; } });
+  for (const key of lists) localStorage.removeItem(key);
+  return lists.length;
+}, id);
 /** After a load with the map on there is no "Computers" button of today's page to wait for. */
 async function unlock(page: Page) {
   const button = page.getByRole("button", { name: "Unlock with passkey", exact: true });
@@ -154,11 +160,7 @@ test("an agent that comes late after a reload takes nothing from somebody who ty
       // Its computer stands still while the page is loaded again. With the browser's own copy of the list the agent would be there at once,
       // as offline: here the browser has kept none.
       process.kill(pid, "SIGSTOP");
-      expect(await page.evaluate(id => {
-        const lists = Object.keys(localStorage).filter(key => { try { const list = JSON.parse(localStorage.getItem(key)!); return Array.isArray(list) && list.some(row => row?.id === id); } catch { return false; } });
-        for (const key of lists) localStorage.removeItem(key);
-        return lists.length;
-      }, id)).toBe(1);
+      expect(await forgetList(page, id)).toBe(1);
       await page.reload();
       await unlock(page);
       await page.getByRole("button", { name: `Asks you: ${question}` }).click({ timeout: 45_000 });
@@ -168,7 +170,7 @@ test("an agent that comes late after a reload takes nothing from somebody who ty
       await expect(tile(page, late)).toHaveCount(0);
       process.kill(pid, "SIGCONT");
       // Letters all the time, also in the moment in which it arrives.
-      const offered = page.getByRole("status").filter({ hasText: `${late} was open before.` });
+      const offered = page.getByRole("status").filter({ hasText: `${late} is there now.` });
       let text = "76 mm, ";
       await expect.poll(async () => { await page.keyboard.type("wnmq "); text += "wnmq "; return offered.isVisible(); }, { timeout: 90_000, intervals: [100] }).toBe(true);
       await page.keyboard.type("end");
@@ -245,5 +247,36 @@ test("below a terminal: one question is answered, and a third one comes while th
     await expect(rows(page)).not.toContainText("wnmq");
     await isOpen(page, asks);
     await expect(page.locator('dialog[open], [role="dialog"]:visible, [role="menu"]:visible')).toHaveCount(0);
+  });
+});
+
+// The first thing somebody does ends the wait for the agent of the reload, which is a step back in the history. That step arrives a moment
+// later and must not undo what the same key or click has opened.
+for (const [how, open] of [
+  ["Enter", async (tile: Locator) => { await tile.focus(); await tile.press("Enter"); }],
+  ["a click without a pause", (tile: Locator) => tile.evaluate((element: HTMLElement) => element.click())],
+] as const) test(`${how} opens an agent and it stays open, while the page still waits for the one that was open before`, async ({ page }) => {
+  test.setTimeout(180_000);
+  const [gone, other] = names("Gone", "Other");
+  await loginWorkspace(page, { bridge: "writer" });
+  await withShells([gone, other], async () => {
+    const id = await waitForSessionId(gone);
+    await mapOn(page);
+    await tile(page, gone).click();
+    await isOpen(page, gone);
+    await terminalRoundTrip(page);
+    await forgetList(page, id);
+    await page.goto("about:blank");
+    expect((await bridgeApiFetch("DELETE", `/api/sessions/${id}`)).status).toBeLessThan(300);
+    await page.goBack();
+    await unlock(page);
+    await expect(tile(page, other)).toBeVisible({ timeout: 45_000 });
+    await expect(page.getByText("Opening the agent that was open\u2026")).toBeVisible();
+    await open(tile(page, other));
+    await isOpen(page, other);
+    await terminalRoundTrip(page);
+    await isOpen(page, other);
+    await page.goBack();
+    await staysAtMap(page, other);
   });
 });
