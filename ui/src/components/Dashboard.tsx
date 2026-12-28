@@ -1,6 +1,6 @@
 "use client";
 
-import { nameComputer } from "@/lib/computer-name";
+import { computerName, nameComputer } from "@/lib/computer-name";
 import { projectLabeler } from "@/lib/session-project";
 import { BridgeBadge } from "./BridgeBadge";
 import { usePeerRoutes } from "@/hooks/usePeerRoutes";
@@ -553,7 +553,7 @@ PY`;
     if (selectedSessionId && !projectSessions.some(session => session.id === selectedSessionId)) setSelectedSessionId(null);
   }, [projectSessions, selectedSessionId]);
   const canReply = (bridgeId: string) => !!securityRuntime?.bridge(bridgeId)?.permissions.includes("control");
-  const inbox = inboxEntries(projectSessions, sessionActivity, bridges, new Set(), new Set(), commandReadyIds, canReply, peerRoutes);
+  const inbox = inboxEntries(projectSessions, sessionActivity, bridges, new Set(), new Set(), commandReadyIds, canReply, peerRoutes, bridgeIdentities);
   // Parent-routed non-escalated items wait "with parent": they never count toward needs-you counts or pushes.
   const waitingCount = waitingInboxCount(inbox);
   const openInboxFromNotification = useCallback(() => {
@@ -1688,9 +1688,9 @@ PY`;
           name: workspaceById?.get(b.bridgeId)?.label || bridgeIdentities.get(b.bridgeId)?.name || b.label || b.bridgeId, version: updates.get(b.bridgeId)?.status?.currentVersion }))} />}
       {instructionBridge && <InstructionsDialog bridgeId={instructionBridge} name={bridgeIdentities.get(instructionBridge)?.name || instructionBridge}
         send={rpc.sendCommand} close={() => setInstructionBridge(null)} />}
-      {updateBridgeId && <BridgeUpdatesDialog open name={bridges.find(bridge => bridge.bridgeId === updateBridgeId)?.hostname ?? updateBridgeId}
+      {updateBridgeId && <BridgeUpdatesDialog open name={computerName(updateBridgeId, bridgeIdentities, bridges)}
         view={updates.get(updateBridgeId)} onClose={() => setUpdateBridgeId(null)} onCheck={() => void updates.check(updateBridgeId, true)} onUpdate={() => void updates.update(updateBridgeId)} />}
-      {modelRoutingBridgeId && <ModelRoutingDialog open bridgeId={modelRoutingBridgeId} name={bridges.find(bridge => bridge.bridgeId === modelRoutingBridgeId)?.hostname ?? modelRoutingBridgeId}
+      {modelRoutingBridgeId && <ModelRoutingDialog open bridgeId={modelRoutingBridgeId} name={computerName(modelRoutingBridgeId, bridgeIdentities, bridges)}
         send={rpc.sendCommand} onClose={() => setModelRoutingBridgeId(null)} />}
       {confirming && confirmTarget && confirmOpen && <SessionConfirmDialog key={`${confirming.action}:${confirming.sessionId}`} action={confirming.action} sessionId={confirmTarget.id}
         name={confirmTarget.name || confirmTarget.prompt?.slice(0, 36) || "Session"} running={confirmLive}
