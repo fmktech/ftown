@@ -14,6 +14,7 @@ import { earlySocket } from './early-socket';
 import { firstSession, type Way } from './first-session';
 import { dialLocal, localWay, noteLocalTry } from './local-dial';
 import type { StoredDevice } from './device-store';
+import { turnedAway } from './open-tabs';
 import { askWeb, suspectOutage, webSilent } from './web-reach';
 import { loadPageWasm, type FtownTls } from './wasm';
 
@@ -127,7 +128,7 @@ export function rosterArrived(roster: WorkspaceSnapshot): void {
 }
 
 /** A stored roster whose lease ends sooner than this is fetched again before anything is opened with it. */
-const LEASE_LEFT_MS = 10 * 60_000;
+export const LEASE_LEFT_MS = 10 * 60_000;
 
 /**
  * The local way waits this long for the relay, or until that has failed. With internet everything stays as it is, the relay as the reserve
@@ -298,7 +299,7 @@ export async function refreshDeviceRoster(device: StoredDevice, signal: AbortSig
       } finally { if (!taken) await link.close(); }
     } catch (error) {
       if (error instanceof RosterQuarantinedError || error instanceof InactiveWorkspaceDevice || signal.aborted) throw error;
-      if (error instanceof Error && error.message === 'Session refused: unknown') refused = true;
+      if (turnedAway(error)) refused = true;
       // An offline or lagging replica does not invalidate the cached roster.
     } finally { clearTimeout(silent); signal.removeEventListener('abort', end); }
   }

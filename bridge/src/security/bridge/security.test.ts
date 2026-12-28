@@ -55,6 +55,31 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
   return { dir, identity, client, security, route, packet };
 }
 
+test('the question for the member list needs an authenticated reader, and an unknown one is refused before anything runs', async t => {
+  const f = await fixture(t);
+  const mark = { generation: 1, revision: 4, head: 'h'.repeat(43), leaseUntil: 9 };
+  let ran = 0;
+  const ask = async (command: string) => {
+    const requestId = randomUUID();
+    const sealed = await f.packet({ type: 'application', route: { kind: 'command', requestId, command, sessionId: null },
+      data: { type: command, requestId, payload: { bridgeId: 'bridge' } }, mcp: null } as SecureApplication);
+    const answer = await executeSecurePacket(f.security, sealed, f.route, async message => {
+      ran++;
+      let response: CommandResponse | undefined;
+      await createCommandHandler({ bridgeId: 'bridge', security: f.security, memberListMark: () => mark, sessionController: {} as SessionController,
+        publishCommandResponse: async value => { response = value; } })(message.application.route.kind === 'command' ? message.application.data as unknown as Command : {} as Command, message);
+      return { type: 'command_response', response } as unknown as ApplicationJson;
+    });
+    const plain = await open(f.client, f.identity.endpoint, answer, { ownerId: owner, bridgeId: 'bridge', channel: f.route.channel, recipientId: f.client.endpoint.id, purpose: 'application' });
+    return { requestId, data: JSON.parse(Buffer.from(plain).toString()).data };
+  };
+  const known = await ask('get_member_list_mark');
+  assert.deepEqual(known.data.response, { requestId: known.requestId, success: true, data: { bridgeId: 'bridge', mark } });
+  // What a page gets from a computer that is older than the question.
+  assert.deepEqual((await ask('get_member_list_of_tomorrow')).data, { status: 403, body: { error: 'permission_denied', code: 'permission_denied', outcomeUnknown: false } });
+  assert.equal(ran, 1);
+});
+
 test('authenticated hello negotiates gzip for each relay reader and shared legacy browser tabs keep receiving JSON', async t => {
   const f = await fixture(t);
   async function addBrowser(label: string) {

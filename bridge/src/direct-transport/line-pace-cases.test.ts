@@ -179,18 +179,20 @@ for (let seed = 1; seed <= 120; seed++) {
 }
 add(16, 'good and far, one burst of more than may wait', { speed: 5 * MB, way: 200 }, [burst(5, 3 * MB)], [], [skips(1)], 30);
 
-/** Known and accepted: a SHOULD that was given up for a MUST. */
-const GIVEN_UP = [
-  // Answers that come only every 700 or 1500 ms: up to 42 KB/s are found instead of 30.
-  ...[700, 1500].map(ms => `slow, logs without a pause, answers every ${ms} ms: speed found KB/s`), 'slow, 5 KB/s and 30 KB every 4 s, {"bunch":1500}: speed found KB/s',
-];
+/** Known and accepted: a SHOULD that was given up for a MUST, and how far. Beyond that it is a fault again. */
+const GIVEN_UP = new Map<string, number>([
+  // Answers that come only every 1500 ms: 41 KB/s are found instead of 30.
+  ['slow, 5 KB/s and 30 KB every 4 s, {"bunch":1500}: speed found KB/s', 45],
+  // A question arrives only with its whole packet: 12.7 and 13.8 KB/s are found instead of 14.9. Counting what is behind it would make steady lines look too fast.
+  ...[17, 20].map((kbs): [string, number] => [`slow, ${kbs} KB/s of text for 6 minutes, a little more than it carries, {"packets":true}: speed found, at least`, -12]),
+]);
 
 for (const { nr, name, line, output, must, should, seconds } of cases) it(`${nr}. ${name}`, () => {
   const w = world(line); w.watch(seconds! * 1000); for (const load of output) load(w);
   const seen = w.run(seconds! * 1000 + 60_000), wrong: string[] = [];
   for (const [kind, wanted] of [['MUST', must], ['SHOULD', should]] as const) for (const want of wanted) for (const [what, [value, most]] of Object.entries(want(seen, w))) {
     const text = `${kind} ${what}: ${Math.round(value * 100) / 100}, at most ${Math.round(most * 100) / 100}`;
-    if (!(value <= most) && !GIVEN_UP.includes(`${name}: ${what}`)) wrong.push(text);
+    if (!(value <= (GIVEN_UP.get(`${name}: ${what}`) ?? most))) wrong.push(text);
   }
   assert.deepEqual(wrong, []);
 });
