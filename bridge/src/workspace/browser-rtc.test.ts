@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { after, test, type TestContext } from 'node:test';
-import { cleanup, PeerConnection, type DataChannel } from 'node-datachannel';
+import { cleanup, initLogger, PeerConnection, type DataChannel } from 'node-datachannel';
 import { BROWSER_SESSION_CHANNEL, createBrowserRtcAnswerer, carryLocal, validBrowserSdp } from './browser-rtc.js';
 import type { SessionContext } from './browser-session.js';
 import type { ByteCarrier } from './pq/carrier.js';
@@ -11,6 +11,12 @@ import { waitUntil } from '../wait-until.test.js';
 // was garbage-collected first crashes the process (see browser-rtc.ts). Hold this file's own channels until then.
 const channelsUntilCleanup: DataChannel[][] = [];
 after(() => { cleanup(); channelsUntilCleanup.length = 0; });
+
+// libdatachannel 0.24.6 (node-datachannel 0.33.7) breaks about one connection in 10,000 on a busy machine: the first message of the DTLS
+// handshake can arrive before the offering side has set its MTU (paullouisageneau/libdatachannel#1657, fixed in 0.24.7). In ftown a browser
+// makes the offer; only here the library does. To be removed with a node-datachannel that contains the fix.
+let handshakeFaults = 0;
+initLogger('Error', (_level, message) => { if (message.includes('Handshake failed: fatal I/O error')) handshakeFaults++; });
 
 const session = (memberId: string): SessionContext => ({ memberId, accountId: 'account', carrier: 'relay', sessionId: 'session' });
 
@@ -43,21 +49,40 @@ function answerer(t: TestContext, limits = {}, makeRoom?: (memberId: string) => 
   return { rtc, carriers };
 }
 
+/** Connects a device and waits for its carrier. Only the known fault of the library is answered with a new attempt; every other failure is one of the test. */
+async function connect(t: TestContext, { rtc, carriers }: ReturnType<typeof answerer>, member = 'member-a', applied: (peer: Awaited<ReturnType<typeof device>>, attempt: number) => void = () => {}) {
+  for (let attempt = 1; ; attempt++) {
+    const faults = handshakeFaults, before = carriers.length, peer = await device(t);
+    const answer = await rtc.acceptOffer(session(member), `offer-${attempt}`, peer.offer);
+    assert.ok(answer);
+    peer.pc.setRemoteDescription(answer.sdp, 'answer');
+    applied(peer, attempt);
+    await waitUntil(() => carriers.length > before || ['failed', 'closed'].includes(peer.pc.state()));
+    if (carriers.length > before) return { ...peer, dc: peer.dcs[0], answer, ...carriers[before] };
+    // The library's message and its state take different ways to this thread.
+    await new Promise(resolve => setImmediate(() => setImmediate(resolve)));
+    assert.ok(handshakeFaults > faults, 'the connection failed, and not by the known fault of the library');
+    assert.ok(attempt < 3, 'the known fault of the library three times in a row');
+    rtc.closeMember(member);
+  }
+}
+
+test('a connection that the library broke is opened again, any other failure is not hidden', async t => {
+  const own = answerer(t);
+  const { carrier } = await connect(t, own, 'member-a', (peer, attempt) => { if (attempt === 1) { peer.pc.close(); handshakeFaults++; } });
+  assert.equal(own.carriers.length, 1); assert.equal(own.carriers[0].carrier, carrier); assert.equal(own.rtc.size(), 1);
+  await assert.rejects(connect(t, own, 'member-b', peer => peer.pc.close()), /not by the known fault/);
+  await assert.rejects(connect(t, own, 'member-c', peer => { peer.pc.close(); handshakeFaults++; }), /three times in a row/);
+});
+
 test('offer, answer and a ByteCarrier that round-trips bytes both ways', async t => {
-  const { rtc, carriers } = answerer(t);
-  const peer = await device(t);
-  const answer = await rtc.acceptOffer(session('member-a'), 'offer-1', peer.offer);
-  assert.ok(answer);
+  const own = answerer(t), { rtc } = own;
+  const { dc, answer, carrier, memberId } = await connect(t, own);
   assert.ok(validBrowserSdp(answer.sdp));
   assert.doesNotMatch(answer.sdp, /typ relay/);
-  const dc = peer.dcs[0];
-  const opened = new Promise<void>(resolve => dc.onOpen(resolve));
   const fromBridge: Buffer[] = [];
   dc.onMessage(message => { fromBridge.push(Buffer.from(message as Buffer)); });
-  peer.pc.setRemoteDescription(answer.sdp, 'answer');
-  await opened;
-  await waitUntil(() => carriers.length === 1);
-  const { carrier, memberId } = carriers[0];
+  await waitUntil(() => dc.isOpen());
   assert.equal(memberId, 'member-a');
   assert.equal(carrier.kind, 'direct');
 
@@ -83,30 +108,20 @@ test('offer, answer and a ByteCarrier that round-trips bytes both ways', async t
 });
 
 test('an oversized inbound message closes the carrier', async t => {
-  const { rtc, carriers } = answerer(t);
-  const peer = await device(t);
-  const answer = await rtc.acceptOffer(session('member-a'), 'offer', peer.offer);
-  assert.ok(answer);
-  peer.pc.setRemoteDescription(answer.sdp, 'answer');
-  await waitUntil(() => carriers.length === 1);
-  const closed = new Promise<void>(resolve => carriers[0].carrier.onClose(() => resolve()));
-  peer.dcs[0].sendMessageBinary(randomBytes(64 * 1024 + 1));
+  const own = answerer(t), { rtc } = own;
+  const { dc, carrier } = await connect(t, own);
+  await waitUntil(() => dc.isOpen());
+  const closed = new Promise<void>(resolve => carrier.onClose(() => resolve()));
+  dc.sendMessageBinary(randomBytes(64 * 1024 + 1));
   await closed;
   assert.equal(rtc.size(), 0);
 });
 
 test('data that cannot be handled closes only its own connection', async t => {
-  const { rtc, carriers } = answerer(t);
+  const own = answerer(t), { rtc } = own;
   const logged = t.mock.method(console, 'error', () => {});
-  const connect = async (member: string) => {
-    const peer = await device(t);
-    const answer = await rtc.acceptOffer(session(member), 'offer', peer.offer);
-    assert.ok(answer);
-    peer.pc.setRemoteDescription(answer.sdp, 'answer');
-    await waitUntil(() => carriers.some(entry => entry.memberId === member));
-    return { dc: peer.dcs[0], carrier: carriers.find(entry => entry.memberId === member)!.carrier };
-  };
-  const broken = await connect('member-a'), healthy = await connect('member-b');
+  const broken = await connect(t, own, 'member-a'), healthy = await connect(t, own, 'member-b');
+  await waitUntil(() => broken.dc.isOpen() && healthy.dc.isOpen());
   const fault = new Error('a fault of the handler');
   broken.carrier.onData(() => { throw fault; });
   let closed = false;
@@ -173,17 +188,14 @@ test('per-member and total limits, closeMember and close', async t => {
 
 test('at the limit of a device an offer is taken once a connection that nobody uses any more has made room', async t => {
   const asked: string[] = []; let dead: ByteCarrier | undefined;
-  const { rtc, carriers } = answerer(t, { perMember: 1 }, memberId => { asked.push(memberId); dead?.close(); return !!dead; });
-  const offers = await Promise.all([1, 2].map(() => device(t)));
-  const answer = await rtc.acceptOffer(session('member-a'), '1', offers[0].offer);
-  offers[0].pc.setRemoteDescription(answer!.sdp, 'answer');
-  await waitUntil(() => carriers.length === 1);
-  assert.equal(await rtc.acceptOffer(session('member-a'), '2', offers[1].offer), null, 'an offer does not wait');
+  const own = answerer(t, { perMember: 1 }, memberId => { asked.push(memberId); dead?.close(); return !!dead; }), { rtc } = own;
+  const { carrier } = await connect(t, own), next = await device(t);
+  assert.equal(await rtc.acceptOffer(session('member-a'), '2', next.offer), null, 'an offer does not wait');
   assert.equal(rtc.size('member-a'), 1);
-  dead = { ...carriers[0].carrier, close() {} } as ByteCarrier;
-  assert.equal(await rtc.acceptOffer(session('member-a'), '2b', offers[1].offer), null, 'it counts what is there, not what it was told');
-  dead = carriers[0].carrier;
-  assert.ok(await rtc.acceptOffer(session('member-a'), '3', offers[1].offer));
+  dead = { ...carrier, close() {} } as ByteCarrier;
+  assert.equal(await rtc.acceptOffer(session('member-a'), '2b', next.offer), null, 'it counts what is there, not what it was told');
+  dead = carrier;
+  assert.ok(await rtc.acceptOffer(session('member-a'), '3', next.offer));
   assert.equal(rtc.size('member-a'), 1); assert.deepEqual(asked, ['member-a', 'member-a', 'member-a']);
 });
 
@@ -198,14 +210,10 @@ test('a connection that never opens is closed when its open window ends, and fre
 });
 
 test('close() tears down an open carrier', async t => {
-  const { rtc, carriers } = answerer(t);
-  const peer = await device(t);
-  const answer = await rtc.acceptOffer(session('member-a'), 'offer', peer.offer);
-  assert.ok(answer);
-  peer.pc.setRemoteDescription(answer.sdp, 'answer');
-  await waitUntil(() => carriers.length === 1);
-  const closed = new Promise<void>(resolve => carriers[0].carrier.onClose(() => resolve()));
-  const remoteClosed = new Promise<void>(resolve => peer.dcs[0].onClosed(resolve));
+  const own = answerer(t), { rtc } = own;
+  const { dc, carrier } = await connect(t, own);
+  const closed = new Promise<void>(resolve => carrier.onClose(() => resolve()));
+  const remoteClosed = new Promise<void>(resolve => dc.onClosed(resolve));
   rtc.close();
   await closed;
   await remoteClosed;
