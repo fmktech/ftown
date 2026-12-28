@@ -39,6 +39,7 @@ import { SecurityLockIcon } from "./SecurityLockIcon";
 import { MissingLists } from "./MissingLists";
 import { SessionList, SessionAccountBadge } from "./SessionList";
 import { WorkspaceNotifications } from "./WorkspaceNotifications";
+import { AttentionDraftsProvider } from "./AttentionDrafts";
 import { SessionInboxPage, SessionInboxTrigger, isWithParent } from "./SessionInbox";
 import { attentionLinkTarget, parseAttentionDeepLink } from "./child-attention";
 import { PullRequestStatusProvider } from "./PullRequestStatusProvider";
@@ -626,6 +627,7 @@ export function Dashboard({ client, connectionStatus, connectionError, userId, t
   }, []);
 
   return (
+    <AttentionDraftsProvider>
     <PullRequestStatusProvider send={rpc.sendCommand} sessions={projectSessions} readyBridgeIds={readyBridges.map(b => b.bridgeId)} connected={connectionStatus === "connected" || commandReadyIds.size > 0}>
     <div
       ref={rootRef}
@@ -1309,5 +1311,6 @@ export function Dashboard({ client, connectionStatus, connectionError, userId, t
 
     </div>
     </PullRequestStatusProvider>
+    </AttentionDraftsProvider>
   );
 }
