@@ -2481,6 +2481,16 @@ describe("the map as the page", () => {
     expect(screen.getByTestId("terminal")).toBe(terminal);
     expect(terminal.textContent).toBe("boss");
   });
+  it.each(["wide", "mobile"] as const)("%s: is never empty while the map's code is on its way", async layout => {
+    useLayout(layout);
+    localStorage.setItem("ftown:map2:user", "true");
+    state.sessions = [session("one", "One")];
+    dashboard();
+    expect(screen.getByText("Loading the map…").getAttribute("role")).toBe("status");
+    await screen.findByRole("button", { name: /^One, / }, { timeout: 10_000 });
+    expect(screen.queryByText("Loading the map…")).toBeNull();
+  });
+  it("says nothing of the map on today's page", () => { dashboard(); expect(screen.queryByText("Loading the map…")).toBeNull(); });
   it("shows the map's own number in the title, and today's again after switching it off", async () => {
     useLayout("wide");
     document.title = "ftown";
