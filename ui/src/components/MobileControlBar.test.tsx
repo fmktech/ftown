@@ -2,6 +2,7 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { render, screen, fireEvent, cleanup, waitFor } from "@testing-library/react";
 import { MobileControlBar } from "./MobileControlBar";
+import { readFileSync } from "node:fs";
 
 function setClipboard(value: unknown) {
   Object.defineProperty(navigator, "clipboard", { value, configurable: true });
@@ -189,3 +190,31 @@ function setupWithHost() {
   );
   return { onSendInput, onPaste, onSelectText, onHostPaste };
 }
+
+describe("narrow phones", () => {
+  const css = readFileSync("src/app/globals.css", "utf8");
+  const rule = (selector: string) => { const from = css.indexOf(`\n${selector} {`); return from < 0 ? "" : css.slice(from, css.indexOf("}", from)); };
+  it("no key has a width of its own, so that all seven of a row stay on the screen", () => {
+    render(<MobileControlBar onSendInput={() => {}} onPaste={() => {}} onSelectText={() => {}} onHostPaste={() => {}} />);
+    const keys = screen.getAllByRole("button", { hidden: true });
+    expect(keys).toHaveLength(14);
+    for (const key of keys) { expect(key.style.minWidth).toBe("0px"); expect(key.style.flex).toBe("1 1 0px"); expect(key.classList.contains("mobile-ctrl-btn")).toBe(true); }
+  });
+  it("every word knows its length, by which its letters get smaller", () => {
+    render(<MobileControlBar onSendInput={() => {}} onPaste={() => {}} onSelectText={() => {}} onHostPaste={() => {}} />);
+    for (const word of ["ESC", "⇧Tab", "Paste", "Host", "Select", "PgUp", "PgDn"]) expect(screen.getByText(word).style.getPropertyValue("--letters"), word).toBe(String(word.length));
+    // A browser that does not know cqw would otherwise take the size of the text around the keys.
+    expect(rule(".mobile-ctrl-btn")).toContain("font-size: 13px;"); expect(rule(".mobile-ctrl-btn")).not.toContain("cqw");
+    expect(rule("@supports (width: 1cqw)")).toContain("font-size: min(13px, calc(((100cqw + 4px) / var(--keys, 7) - 7px) / (var(--letters, 1) * 0.61)))");
+    expect(rule(".mobile-key-row")).toContain("container-type: inline-size");
+    expect(document.querySelectorAll(".mobile-key-row > button")).toHaveLength(14);
+    // It would take the place of the page for the hidden input, and a phone scrolls to that when the keyboard opens.
+    expect(css.match(/\.touch-control-bar \{[^}]*container/)).toBeNull(); expect(screen.getByLabelText("Terminal input").closest(".mobile-key-row")).toBeNull();
+  });
+  it.each([true, false])("every row knows how many keys it has (Host: %s)", host => {
+    render(<MobileControlBar onSendInput={() => {}} onPaste={() => {}} onSelectText={() => {}} onHostPaste={host ? () => {} : undefined} />);
+    const rows = [...document.querySelectorAll<HTMLElement>(".mobile-key-row")];
+    expect(rows).toHaveLength(2); for (const row of rows) expect(row.style.getPropertyValue("--keys")).toBe(String(row.children.length));
+  });
+  it("taps between two keys reach one of them", () => { expect(rule(".mobile-ctrl-btn::after")).toContain("inset: -3px"); });
+});

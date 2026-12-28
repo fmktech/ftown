@@ -201,7 +201,7 @@ function MaskedValue({ value, name }: { value: string; name: string }) {
         aria-pressed={revealed}
         aria-label={revealed ? "Hide value" : "Reveal value"}
         title={revealed ? "Hide value" : "Reveal value"}
-        className="shrink-0 text-[var(--text-faint)] hover:text-[var(--text-secondary)] focus:outline-none focus-visible:shadow-[var(--focus-ring)] rounded-[var(--radius-sm)] p-0.5 cursor-pointer transition-colors"
+        className="touch-size inline-flex items-center justify-center shrink-0 text-[var(--text-faint)] hover:text-[var(--text-secondary)] focus:outline-none focus-visible:shadow-[var(--focus-ring)] rounded-[var(--radius-sm)] p-0.5 cursor-pointer transition-colors"
       >
         <EyeIcon off={revealed} />
       </button>
@@ -458,17 +458,17 @@ export default function EnvVarsEditor({ value: controlledValue, onChange: contro
           )}
           {/* Existing vars */}
           {sortedKeys.map((key) => (
-            <div key={key} className="flex items-center gap-2 group">
-              <span className="font-mono text-xs text-[#00ff88] w-[260px] shrink-0 truncate" title={key}>
+            <div key={key} className="env-row">
+              <span className="font-mono text-xs text-[#00ff88] truncate" title={key}>
                 {key}
               </span>
-              <div className="flex-1 min-w-0 flex items-center">
+              <div className="min-w-0 flex items-center">
                 <MaskedValue name={key} value={vars[key]} />
               </div>
               <button
                 type="button"
                 onClick={() => handleDelete(key)}
-                className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 transition-opacity text-[var(--text-faint)] hover:text-[var(--status-error)] focus:outline-none focus-visible:shadow-[var(--focus-ring)] rounded-[var(--radius-sm)] text-sm px-1 cursor-pointer shrink-0"
+                className="env-remove touch-size transition-opacity text-[var(--text-faint)] hover:text-[var(--status-error)] focus:outline-none focus-visible:shadow-[var(--focus-ring)] rounded-[var(--radius-sm)] text-sm px-1 cursor-pointer shrink-0"
                 aria-label={`Remove ${key}`}
                 title="Remove"
               >
@@ -478,7 +478,7 @@ export default function EnvVarsEditor({ value: controlledValue, onChange: contro
           ))}
 
           {/* Add new row */}
-          <div className="flex items-center gap-2 pt-2 border-t border-[#1a1a1a]">
+          <div className="env-new flex items-center gap-2 pt-2 border-t border-[#1a1a1a]">
             <VarNameCombobox value={newName} onChange={setNewName} existingKeys={existingKeys} />
             <input
               type="text"
@@ -494,7 +494,7 @@ export default function EnvVarsEditor({ value: controlledValue, onChange: contro
               type="button"
               onClick={handleAdd}
               disabled={!newName.trim() || !newValue.trim()}
-              className="shrink-0 px-3 py-2 rounded text-sm font-bold bg-[#00ff88] text-[#0a0a0a] disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer hover:brightness-110 transition-all"
+              className="touch-size shrink-0 px-3 py-2 rounded text-sm font-bold bg-[#00ff88] text-[#0a0a0a] disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer hover:brightness-110 transition-all"
             >
               Add
             </button>

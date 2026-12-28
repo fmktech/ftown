@@ -73,9 +73,9 @@ vi.mock("@/hooks/useAllSessionEvents", () => ({ useAllSessionEvents: () => ({
 }) }));
 vi.mock("./Terminal", async () => {
   const { forwardRef, useImperativeHandle } = await import("react");
-  return { Terminal: forwardRef(function Terminal({ sessionId, headerActions, phoneBar }: { sessionId: string | null; headerActions?: ReactNode; phoneBar?: { status: ReactNode; menu: (details: string[]) => ReactNode } }, ref) {
+  return { Terminal: forwardRef(function Terminal({ sessionId, headerActions, phoneBar, connection }: { sessionId: string | null; connection?: number; headerActions?: ReactNode; phoneBar?: { status: ReactNode; menu: (details: string[]) => ReactNode } }, ref) {
     useImperativeHandle(ref, () => ({ sendInput: state.terminalSendInput, focus: state.terminalFocus, refit: vi.fn(), getText: state.terminalGetText, paste: state.terminalPaste }));
-    return <section aria-label="Terminal session header"><div data-testid="terminal" tabIndex={-1}>{sessionId}</div>{phoneBar ? <>{phoneBar.status}{phoneBar.menu(["linux-builder · P2P"])}</> : headerActions}</section>;
+    return <section aria-label="Terminal session header"><div data-testid="terminal" data-connection={connection} tabIndex={-1}>{sessionId}</div>{phoneBar ? <>{phoneBar.status}{phoneBar.menu(["linux-builder · P2P"])}</> : headerActions}</section>;
   }) };
 });
 vi.mock("./MobileControlBar", async () => {
@@ -2275,6 +2275,14 @@ it("has Return to computers in the menu of a phone", () => {
   dashboard(true, null, [{ bridgeId: "bridge-a", label: "alpha", privateOnly: false, online: true, terminalGeneration: 0 }]);
   fireEvent.click(screen.getByRole("button", { name: "Open navigation menu" }));
   expect(within(screen.getByRole("navigation", { name: "Dashboard actions" })).getByRole("button", { name: "Return to computers" })).toBeTruthy();
+});
+
+it("keeps the terminal on the page when its computer is connected anew", () => {
+  const computer = { bridgeId: "bridge-a", label: "alpha", privateOnly: false, online: true, path: "Encrypted relay" as const, terminalGeneration: 1 };
+  const view = dashboard(true, null, [computer]); fireEvent.click(screen.getByRole("button", { name: /Regular shell/ }));
+  const before = screen.getByTestId("terminal"); expect(before.textContent).toBe("ordinary"); expect(before.dataset.connection).toBe("1");
+  view.rerender(cloneElement(view.shown, { workspaceComputers: [{ ...computer, terminalGeneration: 2 }] }));
+  expect(screen.getByTestId("terminal")).toBe(before); expect(before.dataset.connection).toBe("2");
 });
 
 describe("the Stop and Remove question", () => {

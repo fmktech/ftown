@@ -69,6 +69,7 @@ function droppable() {
 
 it('backs off relay reconnects when each replacement relay drops soon after it opens', async () => {
   vi.useFakeTimers();
+  const even = vi.spyOn(Math, 'random').mockReturnValue(0.5);
   const controller = new AbortController();
   vi.mocked(openDirectCarrier).mockRejectedValue(new Error('ICE unavailable'));
   let latest = droppable();
@@ -90,7 +91,7 @@ it('backs off relay reconnects when each replacement relay drops soon after it o
       latest.drop();
     }
     expect(waits).toEqual([1000, 2000, 4000, 8000, 16_000, 32_000]);
-  } finally { controller.abort(); }
+  } finally { even.mockRestore(); controller.abort(); }
 });
 
 it('resets the relay backoff after a relay stays up and redials at once', async () => {

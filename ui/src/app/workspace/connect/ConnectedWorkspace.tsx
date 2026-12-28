@@ -57,7 +57,7 @@ export function ConnectedWorkspace({ workspace, onDisconnect }: {
       centrifugoUrl=""
       localMode onDisconnect={onDisconnect}
       notice={!computers.some(computer => computer.online || computer.needsUnlock) ? <NoComputerAnswers computers={computers} /> : silent && computers.some(computer => computer.online) && <NoInternet computers={computers} />}
-      workspaceComputers={computers} onConnectWorkspaceBridge={connect}
+      workspaceComputers={computers} onConnectWorkspaceBridge={connect} onHurryComputer={workspace.hurry}
       workspaceRoster={roster} workspaceEndpointId={workspace.device.endpoint.endpoint.id} workspaceDeviceActions={<InviteDevice workspace={workspace} />} />
     {member && <BridgeConnectionDialog device={workspace.device} member={member} workspace={workspace}
       onConnected={connected} onCancel={close} />}

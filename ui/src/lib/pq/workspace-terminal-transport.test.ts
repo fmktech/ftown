@@ -268,3 +268,18 @@ describe('a planned change of connection', () => {
     c.router.dispose();
   });
 });
+
+it('asks for a lost computer when its terminal is opened or typed into, and not while it is connected', () => {
+  const router = new WorkspaceTerminalTransport(), wanted = vi.fn();
+  router.wanted = wanted;
+  const terminal = { screen: () => null, drawn() {}, heldInput() {}, unsent() {} };
+  const hide = router.showTerminal('s', 'a', terminal);
+  expect(wanted.mock.calls).toEqual([['a']]); expect(router.shows('a')).toBe(true); expect(router.shows('b')).toBe(false);
+  hide(); router.showTerminal('s', 'a', terminal); // the page draws it anew: nobody did anything
+  expect(wanted).toHaveBeenCalledTimes(1);
+  router.sendInput('s', 'x', true); expect(wanted).toHaveBeenCalledTimes(2);
+  router.sendInput('s', '\x1b[A', false); expect(wanted).toHaveBeenCalledTimes(2); // turned from a wheel
+  router.add('a', connectedBridge('a'));
+  router.sendInput('s', 'y', true); router.showTerminal('t', 'a', terminal); expect(wanted).toHaveBeenCalledTimes(2);
+  router.dispose();
+});

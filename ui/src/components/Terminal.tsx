@@ -56,6 +56,11 @@ interface TerminalProps {
   onInterrupt?: () => void;
   /** Set while the session's computer is offline: no attach is attempted, input is disabled and this notice is shown. */
   offlineNotice?: string | null;
+  /** The computer is dialled again only after some time; `asked`: sooner, because somebody pressed the button or typed. */
+  waiting?: "long" | "asked" | false;
+  onHurry?: () => void;
+  /** Another number: another connection to the computer. The terminal stays and asks for its screen anew. */
+  connection?: number;
   /** Set on a phone: the session bar is then one line, and `menu` shows the details that do not fit. */
   phoneBar?: { status: ReactNode; menu: (details: string[]) => ReactNode };
   /** Clipboard of the computer the person sits at. Without it, text pastes work and images and copy requests do nothing. */
@@ -123,6 +128,11 @@ const STALLED_BADGE: TransportModeBadgeConfig = {
   title: "The session’s computer has not answered your last input yet, and nothing arrives from it.",
   color: "var(--status-pending)",
 };
+
+/** A screen that comes sooner after a reconnect is not announced: nothing flickers. */
+const LOADING_AFTER_MS = 500;
+/** A computer that is there but does not send the screen says nothing. Then the person can ask again. */
+const LOADING_LONG_MS = 10_000;
 
 const INPUT_NOTICES = {
   lost: "Your last input may not have arrived",
@@ -199,7 +209,7 @@ function TransportModeBadge({
   );
 }
 
-export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({ workspacePath, transport: liveTransport, offlineNotice, sessionId, bridgeId, isRunning, bridgeIdentity, headerActions, sessionName, pullRequestUrl, usage, persistedUsage, onMobileTap, shellType, onInterrupt, clipboard, phoneBar }, ref) {
+export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({ workspacePath, transport: liveTransport, offlineNotice, waiting, onHurry, connection: connectionNumber, sessionId, bridgeId, isRunning, bridgeIdentity, headerActions, sessionName, pullRequestUrl, usage, persistedUsage, onMobileTap, shellType, onInterrupt, clipboard, phoneBar }, ref) {
   // An offline computer is never attached to; clearing the notice restores the transport and the normal attach.
   const transport = offlineNotice ? null : liveTransport;
   const containerRef = useRef<HTMLDivElement>(null);
@@ -223,20 +233,20 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
     xtermRef.current?.write(data);
   }, []);
 
-  // Full screen resync (was the `screen_dump` branch): reset then write,
-  // matching prior semantics exactly.
+  // Full screen resync (was the `screen_dump` branch): reset then write.
   const handleScreen = useCallback((data: string) => {
     const term = xtermRef.current;
     if (!term) return;
-    term.reset();
     if (screenDueRef.current) {
       screenDueRef.current = false;
       if (!data.startsWith(SCREEN_RESET + SCREEN_REDRAWN)) {
         if (sizeDueRef.current) redrawDueRef.current = true; else redrawBySizeRef.current();
       }
     }
+    // Writes are parsed later and in order, so the reset and the marks travel with them: what waits to be drawn stays above the
+    // reset, and the old screen stands until the new one is there. An older computer sends no reset of its own.
+    if (!data.startsWith(SCREEN_RESET)) term.write(SCREEN_RESET);
     if (!data) return;
-    // Writes are parsed later and in order, so the marks travel with them.
     term.write("", () => { replayingRef.current = true; });
     term.write(data, () => { replayingRef.current = false; drawnRef.current = true; });
   }, []);
@@ -273,8 +283,25 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
   const { subscribe, sendInput, sendResize, mode, fallbackReason, stalled, inputNotice, lostInput, noteUnsentInput, dismissInputNotice } = useTerminal(transport, sessionId, bridgeId, handleOutput, handleScreen, liveTransport);
   const [held, setHeld] = useState<HeldInputView | null>(null);
   const [missed, setMissed] = useState<MissedInputView | null>(null);
+  /** Connected again, and the screen is still the one from before. */
+  const [loading, setLoading] = useState(false);
+  /** How often the person asked for the screen again. */
+  const [asked, setAsked] = useState(0);
   const noteUnsentRef = useRef(noteUnsentInput);
   noteUnsentRef.current = noteUnsentInput;
+  const prevSessionIdRef = useRef<string | null>(null);
+  // Another session never shows the screen of the one before, also while its computer is offline. This runs before the terminal
+  // is shown to the transport, which reads its screen.
+  useEffect(() => {
+    const term = xtermRef.current;
+    if (!term || !sessionId || prevSessionIdRef.current === sessionId) return;
+    prevSessionIdRef.current = sessionId;
+    drawnRef.current = false;
+    term.clear();
+    term.reset();
+    // Output of the session before may still wait to be drawn.
+    term.write("\x1bc", () => { drawnRef.current = false; });
+  }, [sessionId]);
   // Also while the computer is offline and `transport` is withheld: that is when input has to be held.
   useEffect(() => {
     if (!sessionId || !bridgeId || !liveTransport?.showTerminal) return;
@@ -283,9 +310,10 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
       drawn: done => { xtermRef.current?.write("", done); },
       heldInput: setHeld,
       missedInput: setMissed,
+      loading: setLoading,
       unsent: notice => noteUnsentRef.current(notice),
     });
-    return () => { hide(); setHeld(null); setMissed(null); };
+    return () => { hide(); setHeld(null); setMissed(null); setLoading(false); };
   }, [liveTransport, sessionId, bridgeId]);
   const ended = !isRunning && !offlineNotice;
   useEffect(() => { if (ended && sessionId) liveTransport?.discardHeld?.(sessionId); }, [ended, liveTransport, sessionId]);
@@ -661,8 +689,6 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
     if (left && left.sessionId === sessionIdRef.current && Date.now() - left.at < 1_000 && document.activeElement === document.body) xtermRef.current?.focus();
   }, []);
 
-  const prevSessionIdRef = useRef<string | null>(null);
-
   // Use of one session, and what it asked to copy, never count for the next one.
   useEffect(() => { lastUseRef.current = -Infinity; setCopyNotice(null); }, [sessionId]);
 
@@ -671,14 +697,6 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
     if (!transport || !sessionId || !bridgeId || !xtermRef.current) return;
 
     const term = xtermRef.current;
-
-    // Only clear terminal when switching to a different session
-    if (prevSessionIdRef.current !== sessionId) {
-      term.clear();
-      term.reset();
-      drawnRef.current = false;
-      prevSessionIdRef.current = sessionId;
-    }
 
     // subscribe() tears down any previous subscription itself; the transport
     // attaches and delivers a full `screen` resync before incremental output.
@@ -702,11 +720,23 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
       resizeDisposable.dispose();
       cancelRedraw();
     };
-  }, [transport, sessionId, bridgeId, subscribe]);
+  }, [transport, connectionNumber, asked, sessionId, bridgeId, subscribe]);
 
   // An offline computer is not attached to, but whoever types must learn that it goes nowhere. So xterm keeps taking input
   // (no disableStdin); sendInputRef drops it.
   const offline = !!offlineNotice;
+  // Dimmed since the computer went away: that goes on without a gap. Otherwise only when it takes longer than a moment.
+  const waits = loading && isRunning && !offline, dimmedRef = useRef(false), [waited, setWaited] = useState<"moment" | "long" | null>(null);
+  if (offline) dimmedRef.current = true;
+  useEffect(() => {
+    setWaited(null);
+    if (!waits) return;
+    const moment = window.setTimeout(() => setWaited("moment"), LOADING_AFTER_MS), long = window.setTimeout(() => setWaited("long"), LOADING_LONG_MS);
+    return () => { window.clearTimeout(moment); window.clearTimeout(long); };
+  }, [waits, asked]);
+  useEffect(() => { if (!offline && !waits) dimmedRef.current = false; }, [offline, waits]);
+  const late = waits && waited === "long";
+  const cover = offlineNotice ?? (late ? "The screen has not come yet" : waits && (waited || dimmedRef.current) ? "Loading the screen" : null);
   useEffect(() => {
     if (!offline) return;
     const typed = xtermRef.current?.onData((data) => sendInputRef.current(data));
@@ -837,6 +867,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
           onSend={() => liveTransport.sendHeld?.(sessionId)} onDiscard={() => liveTransport.discardHeld?.(sessionId)} onCopy={text => void copyFromTerminal(text)} />}
         {scrolledUp && (
           <button
+            className="touch-area"
             onClick={() => {
               const term = xtermRef.current;
               if (term) {
@@ -848,7 +879,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
               position: "absolute",
               bottom: 12,
               right: 12,
-              zIndex: 10,
+              zIndex: 12, // above the scrollbar of xterm (11), which would take its right edge
               width: 36,
               height: 36,
               borderRadius: "50%",
@@ -870,14 +901,21 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
         )}
       </div>
 
-      {sessionId && offlineNotice && (
+      {sessionId && cover && (
         <div
           role="status"
-          data-terminal-offline=""
+          data-terminal-offline={offline ? "" : undefined}
           className="flex items-center justify-center px-4 text-center"
           style={{ position: "absolute", inset: 0, background: "color-mix(in srgb, var(--bg-base, #000) 70%, transparent)", zIndex: 5, pointerEvents: "none" }}
         >
-          <p style={{ fontSize: 12, color: "var(--text-muted)" }}>{offlineNotice}</p>
+          <div className="rounded-lg px-4 py-3" style={{ fontSize: 12, color: "var(--text-muted)", background: "var(--bg-base, #000)" }}>
+            <p>{cover}</p>
+            {late && <button type="button" className="btn-ghost mt-2 min-h-11 px-4" style={{ pointerEvents: "auto" }}
+              onMouseDown={event => event.preventDefault()} onClick={() => { dimmedRef.current = true; setAsked(count => count + 1); }}>Load again</button>}
+            {offline && waiting && <p className="mt-2">{waiting === "asked" ? "Trying again soon." : "The connection broke several times, so ftown waits before it tries again."}</p>}
+            {offline && waiting === "long" && onHurry && <button type="button" className="btn-ghost mt-2 min-h-11 px-4" style={{ pointerEvents: "auto" }}
+              onMouseDown={event => event.preventDefault()} onClick={onHurry}>Try now</button>}
+          </div>
         </div>
       )}
 

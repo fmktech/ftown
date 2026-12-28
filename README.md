@@ -643,11 +643,15 @@ When you come back to the page, ftown first checks that the connection is still 
 longer than half a second, the header says "Checking connection". You can type at once. For computers
 before 0.30.139 text goes as soon as the answer is there. Ctrl-C and Esc go at once if nothing waits before them.
 
+After a reconnect the old screen stays, dimmed, until the new one is there. If that takes longer than half a second, the
+terminal says "Loading the screen". After ten seconds you can press **Load again**.
+
 What the terminal has not taken, and what you type while its computer is not connected, is
 held for up to 10 seconds. It is sent by itself when the terminal comes back with exactly
 the same screen. Otherwise, and always when Ctrl-C, Ctrl-D, Ctrl-Z, Ctrl-\ or Esc was
 pressed, it waits: the terminal shows how many characters were not sent, and you can show,
-send, copy or discard them. What you type while it waits is added to it, and once
+send, copy or discard them. Text for a session whose screen you have not seen yet always waits
+like this; a key such as Enter or Ctrl-C alone is then not held. What you type while it waits is added to it, and once
 the terminal works again, so is what you type on without pausing for more than a second. After a pause
 you type in the terminal again, and text held after that is offered on its own. Held text stays
 in the page's memory and is forgotten five minutes after the last key, when you leave the
