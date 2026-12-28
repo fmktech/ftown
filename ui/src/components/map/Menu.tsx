@@ -77,7 +77,7 @@ export function Menu({ computers, offline, updates, hiddenProjects, workers, set
     </ul>
     <h3>On the map</h3>
     <button type="button" role="switch" aria-checked={workers === "shown"} className="m2-entry m2-switch" onClick={actions.toggleWorkers}><span><b>Show all workers</b><small>Otherwise a manager is one tile</small></span><i aria-hidden="true" /></button>
-    {hiddenProjects.length > 0 && <><h3>Hidden projects</h3><ul>{hiddenProjects.map(name => <Entry key={name} icon="revive" name={name} text="Show it on the map again" onClick={() => actions.showProject(name)} />)}</ul></>}
+    {hiddenProjects.length > 0 && <><h3>Hidden projects</h3><ul>{hiddenProjects.map(name => <Entry key={name} icon="revive" name={name || "No project"} text="Show it on the map again" onClick={() => actions.showProject(name)} />)}</ul></>}
     {settings && <><h3>Settings</h3><div className="m2-today">{settings}</div></>}
     <ul className="m2-last">
       <Entry icon="left" name="Back to the list view" onClick={go(actions.openList)} />

@@ -2797,6 +2797,13 @@ describe("the map as the page: nobody loses the way", () => {
       fireEvent.click(await screen.findByRole("button", { name: "Show them" })); await waitFor(() => expect(shownRow("Boss")).toBeTruthy());
       expect(screen.queryByText(/is hidden on the map/)).toBeNull(); expect(stored()).toEqual([]);
     });
+    it("moves up and down from its menu, in the same order as in the list", async () => {
+      useLayout("mobile"); hide(); localStorage.removeItem("ftown:hiddenProjects"); await start();
+      const order = () => screen.getAllByRole("heading", { level: 2 }).map(item => item.textContent).filter(text => text === "Lantern" || text === "Harbour");
+      const choose = async (project: string, name: string) => { fireEvent.click(screen.getByRole("button", { name: `More about ${project}` })); return screen.findByRole<HTMLButtonElement>("menuitem", { name }); };
+      expect(order()).toEqual(["Lantern", "Harbour"]); expect((await choose("Lantern", "Move up")).disabled).toBe(true); fireEvent.click(screen.getByRole("menuitem", { name: "Move down" }));
+      await waitFor(() => expect(order()).toEqual(["Harbour", "Lantern"])); fireEvent.click(await choose("Lantern", "Move up")); await waitFor(() => expect(order()).toEqual(["Lantern", "Harbour"]));
+    });
     it("counts in the title of the page, and \"Show it\" brings the project and goes there", async () => {
       useLayout("wide"); document.title = "ftown"; ask(); hide(); dashboard(); await mapThere(); await waitFor(() => expect(document.title).toBe("(1) ftown"));
       fireEvent.click(screen.getByRole("button", { name: "1 waiting agent is in a hidden project. Show it" })); await waitFor(() => expect(shownRow("Boss")).toBeTruthy());

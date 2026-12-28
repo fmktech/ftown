@@ -180,3 +180,12 @@ it("tells the last activity only of who is idle or done, and not of a plain shel
   const old = new Map(demo.sessions.map(({ id }) => [id, "15 min ago"])), model = buildMapModel({ ...input, lastActive: old, computerOf: () => ({ id: "birch", name: "Birch", path: "local" }) }), text = (id: string) => model.tiles.get(id)!.stateText;
   expect([text("t1"), text("k3"), text("t3"), text("l0"), text("t2")]).toEqual(["idle, 15 min ago", "done, 15 min ago", "running", "working, 2 of 4", "to review"]);
 });
+
+it.each([["Crew", "Kiosk"], ["Kiosk", "Crew"]])("counts a worker in a project of its own only there: %s is hidden, %s is shown", (away, there) => {
+  const input = demoInput(smallDemo()), crew = { name: "Crew", roots: ["k1"], boards: 0, color: 0 }, every = [...input.projects, crew];
+  const model = buildMapModel({ ...input, projects: every.filter(({ name }) => name !== away), hidden: every.filter(({ name }) => name === away) }), one = away === "Crew";
+  expect(model.waiting.question).toEqual(["k1"]); expect(model.projects.map(({ name }) => name)).toContain(there);
+  expect(model.hidden).toEqual([{ name: away, sessions: one ? ["k1"] : ["k0", "k2", "k3"] }]);
+  expect(model.seenAt("k1")).toBe(one ? undefined : "k1"); expect(model.tileOf("k0")!.children).toEqual(["k2", "k3"]); expect(model.tileOf("k1")!.project).toBe("Crew");
+  expect(model.projects.flatMap(({ counts }) => counts).filter(({ state }) => state === "asks")).toEqual(one ? [] : [{ state: "asks", count: 1 }]);
+});
