@@ -1,3 +1,4 @@
+import { isFinishedNotice } from './finished-notice.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -89,7 +90,9 @@ export class ProjectBoardChanged extends Error {
 export async function sessionBlocksTicket(session: Session, attention: AttentionStore): Promise<boolean> {
   if (session.block) return true;
   if (session.status !== 'pending' && session.status !== 'running') return false;
-  return !!(await attention.explicitSnapshot(session.id)).attention;
+  // A note about finished work comes only when nothing else is open.
+  const { attention: shown } = await attention.explicitSnapshot(session.id);
+  return !!shown && !isFinishedNotice(shown);
 }
 
 export const supportedProjectVersion = 4;
