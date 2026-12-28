@@ -25,6 +25,8 @@ export function useSideState() {
   const [mobileTab, setMobileTab] = useState<SideTab>("sessions");
   const terminalRef = useRef<TerminalHandle>(null);
   const mobileControlRef = useRef<MobileControlBarHandle>(null);
+  /** The terminal and what stands beside it. */
+  const workspaceFocusRef = useRef<HTMLDivElement>(null);
 
   const scheduleTerminalRenderAdjustment = useCallback(() => {
     const refit = () => terminalRef.current?.refit();
@@ -40,7 +42,7 @@ export function useSideState() {
     };
   }, []);
 
-  return { openAttention, setOpenAttention, openAttentionId, openAttentionPane, paneItemId, setOpenAttentionPane, mobileTab, setMobileTab, terminalRef, mobileControlRef, scheduleTerminalRenderAdjustment };
+  return { openAttention, setOpenAttention, openAttentionId, openAttentionPane, paneItemId, setOpenAttentionPane, mobileTab, setMobileTab, terminalRef, mobileControlRef, workspaceFocusRef, scheduleTerminalRenderAdjustment };
 }
 
 /** What stands beside the terminal of one open agent: the waiting item, the preview, the review and, on a phone, which of them is on screen. */
@@ -54,7 +56,7 @@ export function useSide({ side, sessionId, session, sessions, inbox, inboxRef, i
   /** What waits is shown below the terminal, not in the pane beside it. */
   askedBelow?: boolean;
 }) {
-  const { openAttentionPane, setOpenAttention, mobileTab, setMobileTab, terminalRef, scheduleTerminalRenderAdjustment } = side;
+  const { openAttentionPane, setOpenAttention, mobileTab, setMobileTab, terminalRef, workspaceFocusRef, scheduleTerminalRenderAdjustment } = side;
   const { isDismissed, setPreviewDismissed } = previewDismissal;
   const selectedWaitingEntry = session && !askedBelow ? inbox.find(e => e.session.id === session.id && !isWithParent(e.notice)) ?? null : null;
   // The pane shows one item: a closed one with typed text stays in it before the next item takes the place.
@@ -92,9 +94,11 @@ export function useSide({ side, sessionId, session, sessions, inbox, inboxRef, i
   // nothing, and on a phone it would raise the keyboard. The tab may only be selected one render later, so this waits for it.
   useEffect(() => {
     if (!moveFocusAfterHideRef.current) return;
-    const terminalPanel = document.getElementById("session-terminal-panel");
+    // On a phone the tabs stand above the workspace.
+    const own = isDesktop ? workspaceFocusRef.current : document;
+    const terminalPanel = own?.querySelector<HTMLElement>(".session-terminal-pane");
     if (isDesktop && terminalPanel && !terminalPanel.hidden) { moveFocusAfterHideRef.current = false; terminalRef.current?.focus(); return; }
-    const tab = document.querySelector<HTMLElement>(`[role="tablist"][aria-label="${isDesktop ? "Session view" : "Workspace navigation"}"] [role="tab"][aria-selected="true"]`);
+    const tab = own?.querySelector<HTMLElement>(`[role="tablist"][aria-label="${isDesktop ? "Session view" : "Workspace navigation"}"] [role="tab"][aria-selected="true"]`);
     if (tab) { moveFocusAfterHideRef.current = false; tab.focus(); }
   });
   const closeReview = useCallback(() => {

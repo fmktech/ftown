@@ -1,7 +1,6 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MessageClient } from "@/lib/message-client";
 import type { SecurityCommand, SecurityCommandResults } from "@security/protocol";
-import type { SessionHeaderActionsProps } from "@/components/SessionHeaderActions";
 import type { WorkspaceComputer } from "@/lib/pq/workspace-dashboard";
 import type { WorkspaceSnapshot } from "../../../../bridge/src/workspace/pq/ledger-core";
 import { ConnectionStatus } from "@/hooks/useCentrifugo";
@@ -13,8 +12,8 @@ import { attentionLinkTarget, parseAttentionDeepLink } from "@/components/child-
 import { followVisibleArea } from "@/lib/visible-area";
 import { isPreviewDescriptor } from "@/lib/session-preview";
 import { isWithParent } from "@/components/SessionInbox";
-import { offlineNotice } from "@/lib/session-reachability";
-import { reviewIdentityFor, useSide, useSideState } from "@/hooks/dashboard/useSide";
+import { reviewIdentityFor, useSideState } from "@/hooks/dashboard/useSide";
+import { useOpenAgent } from "@/hooks/dashboard/useOpenAgent";
 import { sessionLineage } from "@/lib/session-lineage";
 import { supportsNestedSessionsAndProjectMoves, useBridgeUpdates } from "@/hooks/useBridgeUpdates";
 import { type HomeProject, useProjectDirectory } from "@/hooks/useProjectDirectory";
@@ -88,7 +87,7 @@ export function useDashboardController({ client, connectionStatus, connectionErr
   const [selectedBoard, setOpenBoard] = useState<HomeProject | null>(null);
   const [inboxOpen, setInboxOpen] = useState(false);
   const side = useSideState();
-  const { openAttention, setOpenAttention, openAttentionId, openAttentionPane, paneItemId, setOpenAttentionPane, mobileTab, setMobileTab, terminalRef, mobileControlRef, scheduleTerminalRenderAdjustment } = side;
+  const { setOpenAttention, openAttentionId, openAttentionPane, mobileTab, setMobileTab, terminalRef, scheduleTerminalRenderAdjustment, workspaceFocusRef } = side;
   /** Deep-linked attention id (plus its session hint) waiting to be opened. Read once so a later URL write cannot drop it. */
   const [pendingAttention, setPendingAttention] = useState<{ attentionId: string; sessionHint: string | null; asked?: number } | null>(() => {
     if (typeof window === "undefined") return null;
@@ -113,7 +112,6 @@ export function useDashboardController({ client, connectionStatus, connectionErr
   const [modelRoutingBridgeId, setModelRoutingBridgeId] = useState<string | null>(null);
   const [securityBridgeId, setSecurityBridgeId] = useState<string | undefined>(undefined);
   const inboxTriggerRef = useRef<HTMLButtonElement>(null);
-  const workspaceFocusRef = useRef<HTMLDivElement>(null);
   const focusOpenedSessionRef = useRef(false);
   const restoreInboxFocusRef = useRef(false);
   useEffect(() => {
@@ -242,19 +240,9 @@ export function useDashboardController({ client, connectionStatus, connectionErr
       return !hiddenProjects.has(projectOf(root));
     });
   }, [sessions, hiddenProjects, projectOf]);
-  const selectedSession = sessions.find((s) => s.id === selectedSessionId) ?? null;
-  const selectedOfflineBridge = selectedSession ? offlineBridges.get(selectedSession.bridgeId) : undefined;
-  const selectedOffline = !!selectedOfflineBridge;
-  const selectedOfflineNotice = selectedSession && selectedOfflineBridge
-    ? offlineNotice(bridgeIdentities.get(selectedSession.bridgeId)?.name || selectedSession.bridgeId, selectedOfflineBridge) : null;
-  const selectedComputer = selectedSession ? workspaceById?.get(selectedSession.bridgeId) : undefined;
-  const workspacePath = selectedComputer?.path;
   const lockedComputer = workspaceComputers?.find(computer => computer.needsUnlock);
   const openComputers = workspaceComputers?.filter(computer => computer.path);
   const boardComputer = openBoard && workspaceById?.get(openBoard.bridgeId);
-  const workspaceStatus = openComputers && (openBoard ? `${bridgeIdentities.get(openBoard.bridgeId)?.name || boardComputer?.label || "Home computer"} · ${boardComputer?.path ?? "Not connected"}`
-    : selectedSession ? workspacePath ?? "Not connected"
-    : openComputers.length === 1 ? openComputers[0].path : "Workspace");
   useEffect(() => {
     if (selectedSessionId && !projectSessions.some(session => session.id === selectedSessionId)) setSelectedSessionId(null);
   }, [projectSessions, selectedSessionId]);
@@ -266,14 +254,6 @@ export function useDashboardController({ client, connectionStatus, connectionErr
     setInboxOpen(true);
   }, []);
   const previewDismissal = usePreviewDismissal();
-  const { selectedWaitingEntry, paneEntry, onWaitingDraft, selectedPreviewDescriptor, previewOpen, setPreviewOpen, reviewIdentity, reviewOpen, reviewActivation, setOpenAttentionFront, openReview, closeReview, startReview,
-    sessionActivation, attentionMarker, attentionShown, showAttention, hideAttention, clearHiddenAttention, enter, sidePaneOpen, selectedHasChildren, focusAfterMove, userChoseTab, refitTerminal, sessionRelaunchLabel,
-    copySheetText, handleMobilePaste, hostPasteAvailable, handleHostPaste, handleMobileSelectText, handleCopySheetClose } = useSide({ side, sessionId: selectedSessionId, session: selectedSession, sessions, inbox, inboxRef, inboxOpen, isDesktop, describeClosed, previewDismissal, askedBelow: !!view?.Face });
-
-  const handleReorderSessions = useCallback((orderedIds: string[]) => {
-    setSessionOrder(orderedIds);
-  }, [setSessionOrder]);
-
   // Stopping a live session and removing any session ask first. A question whose session has ended or left the list goes away.
   const [confirming, setConfirming] = useState<{ action: "stop" | "remove"; sessionId: string } | null>(null);
   const confirmTarget = confirming && sessions.find(row => row.id === confirming.sessionId);
@@ -285,27 +265,22 @@ export function useDashboardController({ client, connectionStatus, connectionErr
     if (status === "running" || status === "pending") setConfirming({ action: "stop", sessionId }); else stopSession(sessionId);
   }, [sessions, stopSession]);
   const requestRemove = useCallback((sessionId: string) => setConfirming({ action: "remove", sessionId }), []);
-  const handleStopSession = useCallback(() => {
-    if (selectedSessionId) requestStop(selectedSessionId);
-  }, [selectedSessionId, requestStop]);
-
-  const handleRelaunchSession = useCallback(() => {
-    if (selectedSessionId) retrySession(selectedSessionId);
-  }, [selectedSessionId, retrySession]);
-  const selectedTransportMode = selectedSessionId ? transport?.getMode(selectedSessionId) ?? "connecting" : null;
-  const sessionActionProps: SessionHeaderActionsProps | null = selectedSession && { hasPreview: Boolean(selectedPreviewDescriptor), previewOpen,
-    running: selectedSession.status === "running", relaunchLabel: sessionRelaunchLabel ?? null,
-    onPreview: () => { setPreviewOpen(true); setOpenAttentionFront(false); if (attentionShown) hideAttention(false); }, onStop: handleStopSession, onRelaunch: handleRelaunchSession, hasReview: !!reviewIdentity, onReview: openReview, hasWaiting: attentionMarker !== null && !inboxOpen && !attentionShown, onWaiting: () => { setOpenAttentionFront(false); showAttention(); }, offline: offlineBridges.has(selectedSession.bridgeId) };
   // Claude's Stop hook does not fire on user interrupt, so a lone ESC leaves the
   // dashboard stuck on "thinking"/"tool_use". Optimistically clear it locally.
   // Cursor reports interrupts via postToolUseFailure, so it needs no heuristic.
   const markInterruptIdle = useCallback((sessionId: string | null, shellType?: ShellType) => {
     if (sessionId && shellType !== "cursor") markSessionIdle(sessionId);
   }, [markSessionIdle]);
+  const open = useOpenAgent({ side, selectedSessionId, sessions, inbox, inboxRef, inboxOpen, isDesktop, describeClosed, previewDismissal, askedBelow: !!view?.Face,
+    offlineBridges, bridgeIdentities, workspaceById, transport, requestStop, retrySession, markInterruptIdle });
+  const { selectedSession, workspacePath, selectedWaitingEntry, setOpenAttentionFront, startReview, clearHiddenAttention, enter, selectedHasChildren, userChoseTab } = open;
+  const workspaceStatus = openComputers && (openBoard ? `${bridgeIdentities.get(openBoard.bridgeId)?.name || boardComputer?.label || "Home computer"} · ${boardComputer?.path ?? "Not connected"}`
+    : selectedSession ? workspacePath ?? "Not connected"
+    : openComputers.length === 1 ? openComputers[0].path : "Workspace");
 
-  const handleTerminalInterrupt = useCallback(() => {
-    markInterruptIdle(selectedSessionId, selectedSession?.shellType);
-  }, [selectedSessionId, selectedSession?.shellType, markInterruptIdle]);
+  const handleReorderSessions = useCallback((orderedIds: string[]) => {
+    setSessionOrder(orderedIds);
+  }, [setSessionOrder]);
 
   const handleRemoveSession = useCallback((sessionId: string, onlyIfFinished?: boolean) => {
     // Only let removeSession drop the row optimistically when the owning bridge
@@ -374,10 +349,6 @@ export function useDashboardController({ client, connectionStatus, connectionErr
     },
     [createSession, bring, handleSelectSession, scheduleTerminalRenderAdjustment, launchTicket, ticketProject, rpc.sendCommand]
   );
-
-  const handleOpenAttentionChange = useCallback((id: string | null) => {
-    setOpenAttention(id ? { id, front: true } : null);
-  }, []);
 
   useEffect(() => {
     if (!pendingAttention) return;
@@ -465,12 +436,6 @@ export function useDashboardController({ client, connectionStatus, connectionErr
     }
   }, [scheduleTerminalRenderAdjustment, openAttentionPane, setOpenAttentionFront, view]);
 
-  // A tab SessionWorkspace moves to because its view went away, or because a child item opened or closed. The owner tapped nothing, so the Inbox page stays open.
-  const handleMobileTabFallback = useCallback((tab: "terminal" | "overview" | "preview" | "review") => {
-    setMobileTab(tab);
-    if (tab === "terminal") scheduleTerminalRenderAdjustment();
-  }, [scheduleTerminalRenderAdjustment]);
-
   const handleCloneSession = useCallback((session: Session) => {
     setSessionDefaults({
       source: `clone:${session.id}`,
@@ -485,25 +450,22 @@ export function useDashboardController({ client, connectionStatus, connectionErr
   }, []);
 
   return {
-    accountId, activeBridgeIds, answerChildAttention, answerInbox, attentionShown, boardLinkError, boards, bridgeIdentities, bridges, canReply, centrifugoUrl,
-    changeProjectBridges, clearSessionAttention, client, closeNavigation, closeReview, commandReadyIds, computerCount, confirmLive, confirmOpen, confirmTarget,
-    confirming, connecting, connectionError, connectionStatus, connections, copySheetText, currentComputerIds, describeClosed, directlyReachableBridgeIds,
-    dismissChildAttention, dismissSessionBlock, executeSecurity, focusAfterMove, focusOpenedSessionRef, handleCloneSession, handleCopySheetClose, handleCreateSession,
-    handleCreateSessionOnBridge, handleHandoff, handleHostPaste, handleMobilePaste, handleMobileSelectText, handleMobileTabFallback, handleMobileTabSwitch,
-    handleOpenAttentionChange, handleRemoveSession, handleReorderSessions, handleReviewPullRequest, handleSelectSession, handleTerminalInterrupt, hasBridges,
-    hideAttention, hostPasteAvailable, idleSince, inbox, inboxOpen, inboxTriggerRef, instructionBridge, isDesktop, jumpIds, lastActivity, listing, localMode,
-    lockedComputer, missingLists, mobileControlRef, mobileTab, modelRoutingBridgeId, navigationButtonRef, navigationRef, notice, offlineBridges, onConnectWorkspaceBridge,
-    onDisconnect, onHurryComputer, onWaitingDraft, onlineComputers, openAttention, openAttentionBySession, openAttentionId, openAttentionPane, openBoard,
-    openInboxFromNotification, openSecurity, paneEntry, paneItemId, peerLastSeen, peerRoutes, previewOpen, projectBridges, projectDirectory, projectGroups, projectOf,
-    projectSessions, readyBridges, refitTerminal, refreshSessions, renameSession, replyChildAttention, replyToInbox, requestRemove, requestStop, resourcesByBridge,
-    restoreInboxFocusRef, reviewActivation, reviewOpen, rootRef, rpc, scheduleTerminalRenderAdjustment, securityBridgeId, securityBridges, securityGeneration,
-    securityRuntime, selectedComputer, selectedHasChildren, selectedOffline, selectedOfflineBridge, selectedOfflineNotice, selectedSession, selectedSessionId,
-    selectedTransportMode, sessionActionProps, sessionActivation, sessionActivity, sessionClipboard, sessionDefaults, sessions, setBoardLinkError, setConfirming,
-    setInboxOpen, setInstructionBridge, setLaunchTicket, setMobileTab, setModelRoutingBridgeId, setOpenAttention, setOpenAttentionFront, setOpenAttentionPane,
-    setOpenBoard, setPreviewOpen, setSessionDefaults, setSessionParent, setShowBridges, setShowNavigation, setShowNewSession, setShowSecurity, setShowSkills,
-    setShowToken, setShowUserMenu, setUpdateBridgeId, setUsageViewSessionId, showAttention, showBridges, showNavigation, showNewSession, showSecurity, showSkills,
-    showToken, showUserMenu, sidePaneOpen, stopSession, terminalRef, token, transport, updateBridgeId, updateIds, updates, upgradedBridges, userId, userMenuRef,
-    waitingCount, workspaceById, workspaceComputers, workspaceDeviceActions, workspaceEndpointId, workspaceFocusRef, workspacePath, workspaceRoster, workspaceStatus,
+    ...open,
+    accountId, activeBridgeIds, answerChildAttention, answerInbox, boardLinkError, boards, bridgeIdentities, bridges, canReply, centrifugoUrl,
+    changeProjectBridges, clearSessionAttention, client, closeNavigation, commandReadyIds, computerCount, confirmLive, confirmOpen, confirmTarget, confirming,
+    connecting, connectionError, connectionStatus, connections, currentComputerIds, describeClosed, directlyReachableBridgeIds, dismissChildAttention,
+    dismissSessionBlock, executeSecurity, focusOpenedSessionRef, handleCloneSession, handleCreateSession, handleCreateSessionOnBridge, handleHandoff,
+    handleMobileTabSwitch, handleRemoveSession, handleReorderSessions, handleReviewPullRequest, handleSelectSession, hasBridges, idleSince, inbox, inboxOpen,
+    inboxTriggerRef, instructionBridge, isDesktop, jumpIds, lastActivity, listing, localMode, lockedComputer, missingLists, modelRoutingBridgeId,
+    navigationButtonRef, navigationRef, notice, offlineBridges, onConnectWorkspaceBridge, onDisconnect, onHurryComputer, onlineComputers, openAttentionBySession,
+    openBoard, openInboxFromNotification, openSecurity, peerLastSeen, peerRoutes, projectBridges, projectDirectory, projectGroups, projectOf, projectSessions,
+    readyBridges, refreshSessions, renameSession, replyChildAttention, replyToInbox, requestRemove, requestStop, resourcesByBridge, restoreInboxFocusRef, rootRef,
+    rpc, securityBridgeId, securityBridges, securityGeneration, securityRuntime, sessionActivity, sessionClipboard, sessionDefaults, sessions, setBoardLinkError,
+    setConfirming, setInboxOpen, setInstructionBridge, setLaunchTicket, setModelRoutingBridgeId, setOpenBoard, setSessionDefaults, setSessionParent,
+    setShowBridges, setShowNavigation, setShowNewSession, setShowSecurity, setShowSkills, setShowToken, setShowUserMenu, setUpdateBridgeId, setUsageViewSessionId,
+    showBridges, showNavigation, showNewSession, showSecurity, showSkills, showToken, showUserMenu, stopSession, token, transport, updateBridgeId, updateIds,
+    updates, upgradedBridges, userId, userMenuRef, waitingCount, workspaceById, workspaceComputers, workspaceDeviceActions, workspaceEndpointId, workspaceRoster,
+    workspaceStatus,
   };
 }
 export type DashboardController = ReturnType<typeof useDashboardController>;

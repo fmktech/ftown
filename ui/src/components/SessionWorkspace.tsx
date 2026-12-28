@@ -1,5 +1,6 @@
 "use client";
 
+import { useOwnId } from "@/lib/own-id";
 import { nameComputer } from '@/lib/computer-name';
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
 import type { MessageClient } from '@/lib/message-client';
@@ -92,9 +93,10 @@ function childItemName({ entry: { session } }: ChildAttentionItem): string {
 /** Nothing on screen holds focus: the document has it, or it is left on a hidden element or in the Overview being covered. */
 function focusIsIdle(): boolean {
   const active = document.activeElement;
-  return !active || active === document.body || !!active.closest('#session-overview-panel');
+  return !active || active === document.body || !!active.closest('[id$="session-overview-panel"]');
 }
 export function SessionWorkspace({ session, computerName, client, userId, readable, offlineNotice, visible = true, onUsageVisibilityChange, sendCommand, subscribeAuthority, securityGeneration, open, onClose, isDesktop, mobileTab, onMobileTab, onRefit, children, sessions = [], activity, activityBySession, openAttentionBySession, idleSince, reviewOpen = false, reviewActivation = 0, onCloseReview = () => {}, sessionActivation = 0, attention, onHandoff, attentionEntries, describeClosed, openAttentionId = null, openAttentionFront = true, onOpenAttentionChange, onOpenAttentionFront, onOpenAttentionPane, onDismissAttention, onReplyAttention, onAnswerAttention, onOpenSessionById }: Props) {
+  const own = useOwnId();
   const mainRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
   const [ratio, setRatio] = useState(50);
@@ -362,7 +364,7 @@ export function SessionWorkspace({ session, computerName, client, userId, readab
       const opener = childOpener.current;
       focusOverviewRow.current = null;
       childOpener.current = null;
-      const panel = mainRef.current?.querySelector<HTMLElement>('#session-overview-panel');
+      const panel = mainRef.current?.querySelector<HTMLElement>('[id$="session-overview-panel"]');
       const row = (attribute: string, value: string) => Array.from(panel?.querySelectorAll<HTMLElement>(`[${attribute}]`) ?? []).find(element => element.getAttribute(attribute) === value);
       const target = (opener && panel?.contains(opener) ? opener : null) ?? row('data-attention-open', eventId) ?? row('data-overview-row', childId)
         ?? panel?.querySelector<HTMLElement>('[data-overview-row]') ?? panel;
@@ -513,22 +515,22 @@ export function SessionWorkspace({ session, computerName, client, userId, readab
     if (activeExpanded && event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); setExpanded(false); }
   }}>
     {(hasAux || hasChildSessions) && compact && isDesktop && !activeExpanded && <div role="tablist" aria-label="Session view" onKeyDown={tabKeys} className="session-preview-tabs">
-      {tabs.map(tab => <button key={tab} id={`compact-${tab}-tab`} data-preview-tab={tab} role="tab" aria-selected={view === tab} aria-controls={`session-${tab}-panel`} tabIndex={view === tab ? 0 : -1} onClick={() => choose(tab)} className={`mobile-tab ${view === tab ? 'mobile-tab-active' : ''}`}>{tabLabel(tab)}</button>)}
+      {tabs.map(tab => <button key={tab} id={own(`compact-${tab}-tab`)} data-preview-tab={tab} role="tab" aria-selected={view === tab} aria-controls={own(`session-${tab}-panel`)} tabIndex={view === tab ? 0 : -1} onClick={() => choose(tab)} className={`mobile-tab ${view === tab ? 'mobile-tab-active' : ''}`}>{tabLabel(tab)}</button>)}
     </div>}
     <div className="session-workspace-panes">
-      <div id="session-terminal-panel" role={compact && (hasAux || hasChildSessions) ? 'tabpanel' : undefined} aria-label="Terminal" hidden={!terminalVisible} className="session-terminal-pane" style={{ position: 'relative', ...((hasAux || switcherColumn) && !compact && !activeExpanded ? { flex: `0 0 calc((100% - 8px) * ${actualRatio / 100})` } : {}) }}>
+      <div id={own("session-terminal-panel")} role={compact && (hasAux || hasChildSessions) ? 'tabpanel' : undefined} aria-label="Terminal" hidden={!terminalVisible} className="session-terminal-pane" style={{ position: 'relative', ...((hasAux || switcherColumn) && !compact && !activeExpanded ? { flex: `0 0 calc((100% - 8px) * ${actualRatio / 100})` } : {}) }}>
         {children}
         {/* Compact layouts cover the still-mounted terminal with the Overview; on a desktop the Overview has its own column beside it.
             Behind an opened child item the Overview stays mounted, so its open rows are as they were when the pane closes. */}
-        {compact && overviewMounted && <div id="session-overview-panel" role="tabpanel" aria-label="Overview" tabIndex={-1} style={{ position: 'absolute', inset: 0, zIndex: 5, display: view === 'overview' ? 'flex' : 'none', background: 'var(--bg-base)' }}>
+        {compact && overviewMounted && <div id={own("session-overview-panel")} role="tabpanel" aria-label="Overview" tabIndex={-1} style={{ position: 'absolute', inset: 0, zIndex: 5, display: view === 'overview' ? 'flex' : 'none', background: 'var(--bg-base)' }}>
           {overview}
         </div>}
       </div>
       {(hasAux || switcherColumn) && !compact && !activeExpanded && <div role="separator" aria-label="Resize terminal and preview" aria-orientation="vertical" aria-valuemin={Number(min.toFixed(1))} aria-valuemax={Number(max.toFixed(1))} aria-valuenow={Number(actualRatio.toFixed(1))} tabIndex={0} className="session-preview-separator" onPointerDown={start} onPointerMove={move} onPointerUp={finish} onPointerCancel={finish} onLostPointerCapture={finish} onKeyDown={keyDown} onDoubleClick={() => setSplit(50)} />}
       {(hasAux || attention || mountedChildItems.length > 0 || switcherColumn) && <div className="session-aux-pane" hidden={(!hasAux && !switcherColumn) || (compact && (view === 'terminal' || view === 'overview'))}>
-      {!compact && auxTabs.length > 1 && <div role="tablist" aria-label="Auxiliary view" onKeyDown={tabKeys} className="session-preview-tabs">{auxTabs.map(tab => <button key={tab} data-preview-tab={tab} role="tab" aria-selected={view === tab} aria-controls={`session-${tab}-panel`} tabIndex={view === tab ? 0 : -1} onClick={() => choose(tab)} className={`mobile-tab ${view === tab ? 'mobile-tab-active' : ''}`}>{tabLabel(tab)}</button>)}</div>}
+      {!compact && auxTabs.length > 1 && <div role="tablist" aria-label="Auxiliary view" onKeyDown={tabKeys} className="session-preview-tabs">{auxTabs.map(tab => <button key={tab} data-preview-tab={tab} role="tab" aria-selected={view === tab} aria-controls={own(`session-${tab}-panel`)} tabIndex={view === tab ? 0 : -1} onClick={() => choose(tab)} className={`mobile-tab ${view === tab ? 'mobile-tab-active' : ''}`}>{tabLabel(tab)}</button>)}</div>}
       {!compact && auxTabs.length === 1 && auxTabs[0] === 'overview' && <div className="session-preview-tabs" style={{ padding: '6px 12px', fontWeight: 600 }}>Overview</div>}
-      {(slotOpen || attention || mountedChildItems.length > 0) && <section id="session-preview-panel" role={!slotOpen ? undefined : tabbed ? 'tabpanel' : attentionShown ? undefined : 'region'} aria-label={!slotOpen ? undefined : attentionShown ? (tabbed ? 'Waiting' : undefined) : 'Session preview'} hidden={!slotOpen || view !== 'preview'} className="session-preview-pane">
+      {(slotOpen || attention || mountedChildItems.length > 0) && <section id={own("session-preview-panel")} role={!slotOpen ? undefined : tabbed ? 'tabpanel' : attentionShown ? undefined : 'region'} aria-label={!slotOpen ? undefined : attentionShown ? (tabbed ? 'Waiting' : undefined) : 'Session preview'} hidden={!slotOpen || view !== 'preview'} className="session-preview-pane">
         <div className="session-preview-toolbar">
           {viewSelector}
           {attentionShown ? <button type="button" className="btn-ghost session-preview-icon" aria-label="Close waiting" title="Close waiting" onClick={() => childShown ? closeChildItem() : attention?.onHide(true)}>
@@ -577,7 +579,7 @@ export function SessionWorkspace({ session, computerName, client, userId, readab
           {dragging && <div className="session-preview-drag-shield" />}
         </div>}
       </section>}
-      {switcherColumn && overviewMounted && <div id="session-overview-panel" role="tabpanel" aria-label="Overview" tabIndex={-1} style={{ flex: 1, minHeight: 0, display: view === 'overview' ? 'flex' : 'none' }}>
+      {switcherColumn && overviewMounted && <div id={own("session-overview-panel")} role="tabpanel" aria-label="Overview" tabIndex={-1} style={{ flex: 1, minHeight: 0, display: view === 'overview' ? 'flex' : 'none' }}>
         {overview}
       </div>}
       {reviewOpen && <PullRequestReview session={session} computerName={computerName} client={client} userId={userId} visible={reviewVisible} readable={readable} securityGeneration={securityGeneration} sendCommand={sendCommand} subscribeAuthority={subscribeAuthority} onClose={onCloseReview} expanded={activeExpanded} onExpand={() => setExpanded(value => !value)} />}

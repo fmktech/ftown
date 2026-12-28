@@ -1,5 +1,6 @@
 "use client";
 
+import { useOwnId } from "@/lib/own-id";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FileDiff } from "@/components/pr-review/FileDiff";
 import { FileList } from "@/components/pr-review/FileList";
@@ -76,6 +77,7 @@ export function FilesView({ diff, viewedScopeKey }: FilesViewProps) {
     setCollapseState({ diff, scope: viewedScopeKey, set: collapsed });
   }
 
+  const own = useOwnId();
   const viewedRef = useRef(viewed);
   useEffect(() => {
     viewedRef.current = viewed;
@@ -129,7 +131,7 @@ export function FilesView({ diff, viewedScopeKey }: FilesViewProps) {
       { root, rootMargin: "0px 0px -70% 0px" },
     );
     for (const file of visible) {
-      const el = document.getElementById(prReviewFileDomId(file.index));
+      const el = document.getElementById(own(prReviewFileDomId(file.index)));
       if (!el) continue;
       byElement.set(el, file.index);
       io.observe(el);
@@ -140,7 +142,7 @@ export function FilesView({ diff, viewedScopeKey }: FilesViewProps) {
   // Scroll to a selected file after the commit that un-collapsed it.
   useEffect(() => {
     if (!scrollTarget) return;
-    const el = document.getElementById(prReviewFileDomId(scrollTarget.index));
+    const el = document.getElementById(own(prReviewFileDomId(scrollTarget.index)));
     if (el && typeof el.scrollIntoView === "function") el.scrollIntoView({ block: "start" });
   }, [scrollTarget]);
 
@@ -222,7 +224,7 @@ export function FilesView({ diff, viewedScopeKey }: FilesViewProps) {
             type="button"
             className="btn-ghost pr-review-button pr-review-files-toggle"
             aria-expanded={drawerOpen}
-            aria-controls={DRAWER_ID}
+            aria-controls={own(DRAWER_ID)}
             onClick={() => setDrawerOpen((open) => !open)}
           >
             {`Files (${visible.length})`}
@@ -273,7 +275,7 @@ export function FilesView({ diff, viewedScopeKey }: FilesViewProps) {
           </aside>
         )}
         {!wide && drawerOpen && (
-          <div className="pr-review-drawer" id={DRAWER_ID}>
+          <div className="pr-review-drawer" id={own(DRAWER_ID)}>
             <FileList files={visible} activeIndex={activeIndex} viewed={viewed} onSelect={onSelect} />
           </div>
         )}
