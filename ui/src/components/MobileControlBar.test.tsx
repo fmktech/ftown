@@ -203,7 +203,9 @@ describe("narrow phones", () => {
   it("every word knows its length, by which its letters get smaller", () => {
     render(<MobileControlBar onSendInput={() => {}} onPaste={() => {}} onSelectText={() => {}} onHostPaste={() => {}} />);
     for (const word of ["ESC", "⇧Tab", "Paste", "Host", "Select", "PgUp", "PgDn"]) expect(screen.getByText(word).style.getPropertyValue("--letters"), word).toBe(String(word.length));
-    expect(rule(".mobile-ctrl-btn")).toContain("font-size: min(13px, calc(((100cqw + 4px) / var(--keys, 7) - 7px) / (var(--letters, 1) * 0.61)))");
+    // A browser that does not know cqw would otherwise take the size of the text around the keys.
+    expect(rule(".mobile-ctrl-btn")).toContain("font-size: 13px;"); expect(rule(".mobile-ctrl-btn")).not.toContain("cqw");
+    expect(rule("@supports (width: 1cqw)")).toContain("font-size: min(13px, calc(((100cqw + 4px) / var(--keys, 7) - 7px) / (var(--letters, 1) * 0.61)))");
     expect(rule(".mobile-key-row")).toContain("container-type: inline-size");
     expect(document.querySelectorAll(".mobile-key-row > button")).toHaveLength(14);
     // It would take the place of the page for the hidden input, and a phone scrolls to that when the keyboard opens.
