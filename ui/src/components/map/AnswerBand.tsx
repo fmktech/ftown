@@ -31,16 +31,21 @@ export function AnswerBand({ sessionId, entries, look, describeClosed, onDismiss
   const [openFor, setOpenFor] = useState<string | null>(null), [chosen, setChosen] = useState<string | null>(null);
   const [writing, setWriting] = useState<string | null>(null);
   const [result, setResult] = useState<{ sessionId: string; message: string } | null>(null);
-  const panelId = useId(), toggle = useRef<HTMLButtonElement>(null), panel = useRef<HTMLDivElement>(null), hadFocus = useRef(false);
+  const panelId = useId(), toggle = useRef<HTMLButtonElement>(null), panel = useRef<HTMLDivElement>(null), band = useRef<HTMLElement>(null), hadFocus = useRef(false), ownDoing = useRef(false);
   useEffect(() => { if (!result) return; const timer = setTimeout(() => setResult(null), SHOW_RESULT_MS); return () => clearTimeout(timer); }, [result]);
   const at = Math.max(0, all.findIndex(entry => inboxItemKey(entry) === chosen)), entry = all[at], open = !!entry && openFor === sessionId;
   const itemKey = entry && inboxItemKey(entry);
-  // An answered item takes the focus with it. Only then: its button already loses the focus while it is sending.
+  // The keyboard goes to the terminal only after the person's own sending or dismissing. What goes away by itself, or is switched off, may
+  // do so in the middle of a sentence: then the focus waits on the band, where a letter or a space does nothing.
   const terminal = useRef(onTerminal); terminal.current = onTerminal;
+  useEffect(() => {
+    if (!hadFocus.current || document.activeElement !== document.body) return;
+    if (open) band.current?.focus({ preventScroll: true });
+  });
   useEffect(() => () => {
-    if (!hadFocus.current) return;
-    hadFocus.current = false;
-    setTimeout(() => { if (document.activeElement !== document.body) return; if (toggle.current) toggle.current.focus(); else terminal.current(); });
+    const own = ownDoing.current, had = hadFocus.current;
+    ownDoing.current = hadFocus.current = false;
+    if (had) setTimeout(() => { if (document.activeElement !== document.body) return; if (band.current) band.current.focus({ preventScroll: true }); else if (own) terminal.current(); });
   }, [itemKey]);
   // A phone's keyboard leaves little room: the button that sends stays in view while somebody writes.
   const showSend = () => { if (document.activeElement?.tagName === "TEXTAREA" && panel.current?.contains(document.activeElement)) panel.current.querySelector("[type=submit]")?.scrollIntoView?.({ block: "nearest" }); };
@@ -54,23 +59,26 @@ export function AnswerBand({ sessionId, entries, look, describeClosed, onDismiss
 
   const { notice } = entry, withParent = isWithParent(notice), question = !!notice.prompt;
   const text = notice.prompt?.questions[0]?.question ?? (notice.message || notice.title);
-  const fold = () => { hadFocus.current = false; setOpenFor(null); setWriting(null); onTerminal(); };
+  const fold = () => { hadFocus.current = false; setOpenFor(null); setChosen(null); setWriting(null); onTerminal(); };
+  /** The item can be gone before the answer to the sending arrives. */
+  const own = async <T,>(doing: Promise<T>) => { ownDoing.current = true; try { return await doing; } catch (failure) { ownDoing.current = false; throw failure; } };
   return (
-    <section className="m2 m2-band-host" data-look={look} data-writing={(open && writing === itemKey) || undefined} aria-label={question ? "Open question" : "Open message"}
+    <section ref={band} tabIndex={-1} className="m2 m2-band-host" data-look={look} data-writing={(open && writing === itemKey) || undefined} aria-label={question ? "Open question" : "Open message"}
       onBlur={event => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) hadFocus.current = false; }}
       onKeyDown={event => { if (open && event.key === "Escape" && !event.nativeEvent.isComposing) { event.stopPropagation(); fold(); } }}>
       {said && <p className="m2-band-result" role="status">{said}</p>}
       <div ref={panel} id={panelId} className="m2-band-panel" hidden={!open} onInput={() => requestAnimationFrame(showSend)}
         onFocus={event => { hadFocus.current = true; if (event.target.tagName === "TEXTAREA") setWriting(itemKey); showSend(); }}>
-        <InboxItemBody key={itemKey} layout="card" hideOpenSession entry={entry} onDraft={onDraft} onDismiss={onDismiss} onReply={onReply} onOpenSession={fold}
-          onAnswer={async (item, answers) => { const done = await onAnswer(item, answers); if (done.ok) setResult({ sessionId: item.session.id, message: done.message }); return done; }} />
+        <InboxItemBody key={itemKey} layout="card" hideOpenSession entry={entry} onDraft={onDraft} onOpenSession={fold}
+          onDismiss={item => own(onDismiss(item))} onReply={(item, message) => own(onReply(item, message))}
+          onAnswer={async (item, answers) => { const done = await own(onAnswer(item, answers)); if (!done.ok) ownDoing.current = false; if (done.ok) setResult({ sessionId: item.session.id, message: done.message }); return done; }} />
       </div>
       <div className="m2-band" data-kind={withParent ? "parent" : question ? "question" : "review"}>
         {withParent ? <Icon name="up" small /> : <Mark state={question ? "asks" : "review"} />}
         {/* Open, the panel above says it in full. */}
         <p className="m2-band-text" title={open ? undefined : text}>{withParent && <b>With its manager{open ? "" : ": "}</b>}{!open && text}</p>
         {all.length > 1 && <button type="button" className="m2-button" aria-label={`${at + 1} of ${all.length}, show the next one`} title="Show the next one" onClick={() => setChosen(inboxItemKey(all[(at + 1) % all.length]))}>{at + 1} of {all.length}<Icon name="right" small /></button>}
-        <button ref={toggle} type="button" className="m2-button m2-band-open" aria-expanded={open} aria-controls={panelId} onClick={() => open ? fold() : setOpenFor(sessionId)}>
+        <button ref={toggle} type="button" className="m2-button m2-band-open" aria-expanded={open} aria-controls={panelId} onClick={() => { if (open) { fold(); return; } setOpenFor(sessionId); setChosen(itemKey); /* It stays in front, whatever comes. */ }}>
           {open ? "Close" : question ? "Answer" : "Show"}<Icon name={open ? "down" : "up"} small />
         </button>
       </div>

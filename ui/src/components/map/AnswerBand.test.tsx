@@ -36,7 +36,7 @@ it("sends the chosen answer for this item and says what became of it", async () 
 it("gives the keyboard back to the terminal after sending, also when the button loses the focus while it sends", async () => {
   let arrived!: () => void; const s = show([paper, other]), wait = { onAnswer: vi.fn(() => new Promise<{ ok: true; message: string }>(done => { arrived = () => done({ ok: true, message: "Sent." }); })) }; s.again({ entries: [paper], ...wait }); s.press("Answer");
   fireEvent.click(screen.getByRole("radio", { name: "80 mm" })); const send = screen.getByRole("button", { name: "Send answer" }); send.focus(); act(() => send.blur()); fireEvent.click(send);
-  s.again({ entries: [paper], ...wait, look: "dark" }); expect(document.activeElement).toBe(document.body); expect(s.onTerminal).not.toHaveBeenCalled();
+  s.again({ entries: [paper], ...wait, look: "dark" }); expect(document.activeElement).toBe(s.container.querySelector("section")); expect(s.onTerminal).not.toHaveBeenCalled();
   await act(async () => arrived()); s.again({ entries: [] }); await waitFor(() => expect(s.onTerminal).toHaveBeenCalledTimes(1));
 });
 
@@ -92,4 +92,34 @@ it("says quietly that a question is first with the manager, and shows untrusted 
 it("closes with Escape right after opening, from its own button", () => {
   const s = show(); s.press("Answer"); const close = screen.getByRole("button", { name: "Close" }); close.focus();
   fireEvent.keyDown(close, { key: "Escape" }); expect(panel().hidden).toBe(true); expect(s.onTerminal).toHaveBeenCalled();
+});
+
+it("goes by itself to no button and not to the terminal when the item closes before the first letter", async () => {
+  const s = show([paper]); s.press("Answer"); s.press(/^Other/); act(() => panel().querySelector("textarea")!.focus());
+  s.again({ entries: [other] }); await act(async () => { await new Promise(done => setTimeout(done)); }); expect(document.activeElement).toBe(s.container.querySelector("section"));
+  s.press(/^Other/); act(() => panel().querySelector("textarea")!.focus()); s.again({ entries: [] }); await new Promise(done => setTimeout(done)); expect(document.activeElement).toBe(document.body); expect(s.onTerminal).not.toHaveBeenCalled();
+});
+
+it("keeps the keys when its field is switched off, and Escape still closes it", () => {
+  const s = show(); s.press("Answer"); s.press(/^Other/); const field = panel().querySelector("textarea")!; act(() => field.focus()); fireEvent.change(field, { target: { value: "76 m" } });
+  act(() => field.blur()); s.again({ entries: [{ ...paper, replyDisabledReason: "Heron is offline." }] }); const band = s.container.querySelector("section")!; expect(document.activeElement).toBe(band); expect(panel().querySelector("textarea")!.value).toBe("76 m");
+  fireEvent.keyDown(band, { key: " " }); expect(panel().hidden).toBe(false); expect(s.onTerminal).not.toHaveBeenCalled(); fireEvent.keyDown(band, { key: "Escape" }); expect(panel().hidden).toBe(true);
+});
+
+it("has the most urgent item in its line again once it is closed", () => {
+  const s = show([paper]); s.press("Answer"); s.again({ entries: [other, paper] }); expect(panel().textContent).toContain("Which paper width?"); s.press("Close"); expect(document.querySelector(".m2-band-text")!.textContent).toBe("Which printer?");
+});
+
+it("does not give the keyboard to the terminal when a failed sending is followed by a closed item", async () => {
+  const s = show(); const fails = { onAnswer: vi.fn(async () => ({ ok: false, message: "Not connected." })) }; s.again({ entries: [paper], ...fails }); s.press("Answer"); const choice = screen.getByRole("radio", { name: "80 mm" }); act(() => choice.focus()); fireEvent.click(choice);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Send answer" })); }); s.again({ entries: [], ...fails }); await new Promise(done => setTimeout(done)); expect(s.onTerminal).not.toHaveBeenCalled();
+});
+
+it("leaves Escape to an input method that is composing", () => {
+  const s = show(); s.press("Answer"); s.press(/^Other/); fireEvent.keyDown(panel().querySelector("textarea")!, { key: "Escape", isComposing: true }); expect(panel().hidden).toBe(false);
+});
+
+it("shows nothing of what was typed for another agent and closed since", () => {
+  const s = show(); s.press("Answer"); s.press(/^Other/); fireEvent.change(panel().querySelector("textarea")!, { target: { value: "110 mm" } }); s.again({ entries: [] }); expect(s.container.innerHTML).toContain("110 mm");
+  s.again({ sessionId: "s2", entries: [entry("s2", "b1", "Ship it?")] }); expect(screen.queryByRole("button", { name: /1 of 2/ })).toBeNull();
 });
