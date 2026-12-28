@@ -345,3 +345,10 @@ it('input that could not be counted is still told when the rest has arrived afte
   const tab = await typing('make', 4); tab.router.remove(B); await tick(KEEP_MS + 30_000); tab.router.noteUnsentInput(S); tab.connect().both();
   expect(tab.router.lostInput(S)).toBeNull(); expect(tab.router.getInputNotice(S)).toBe('unsent');
 });
+
+it('text given up because of its age stays counted when the person leaves the terminal and comes back', async () => {
+  const tab = await typing('make', 1); tab.router.remove(B); tab.type('ls'); await tick(KEEP_MS + 30_000);
+  const before = tab.router.lostInput(S); expect(before).toMatchObject({ unsent: 2, maybe: 4 });
+  tab.close(); await tick(); expect(tab.router.lostInput(S)).toEqual(before); tab.open(); await tick(); expect(tab.router.lostInput(S)).toEqual(before);
+  await tab.gone(); expect((await opened()).missed?.characters).toBe(6);
+});
