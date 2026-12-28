@@ -43,6 +43,12 @@ export interface BrowserSessionApplication {
 }
 export interface Limits {
   handshakeMs: number;
+  /**
+   * Over the relay, once the page has sent something: on a slow line this computer's certificate alone can take longer than `handshakeMs`,
+   * and nothing arrives meanwhile. The page gives up 20 s after it began.
+   */
+  slowHandshakeMs: number;
+  slowOpeningMs: number;
   helloMs: number;
   idleMs: number;
   /** Of each way: a page holds a direct session and one over the relay as its reserve. Counted together they would fill the places of two pages. */
@@ -67,7 +73,7 @@ export interface Limits {
   proofMs: number;
 }
 const DEFAULT_LIMITS: Limits = {
-  handshakeMs: 10_000, helloMs: 5_000, idleMs: 90_000, sessionsPerMemberEachWay: 4, pairingSessionsPerInvite: 2, sessionsTotal: 64,
+  handshakeMs: 10_000, slowHandshakeMs: 18_000, slowOpeningMs: 20_000, helloMs: 5_000, idleMs: 90_000, sessionsPerMemberEachWay: 4, pairingSessionsPerInvite: 2, sessionsTotal: 64,
   localUnproven: 8, localUnprovenPerAddress: 3, localProofMs: 5_000, localTotal: 16,
   outboundQueueBytes: 8 * 1024 * 1024, inboundBufferBytes: 1024 * 1024, rpcInFlight: MAX_RPC_IN_FLIGHT, sockets: MAX_SOCKETS,
   heldBytes: MAX_HELD_BYTES, proofMs: PROOF_MS,
@@ -168,8 +174,23 @@ export class BrowserSessionServer {
   }
 
   accept(carrier: ByteCarrier, expect: { memberId?: string; mode?: 'session' | 'pair'; inviteId?: string } = {}): void {
-    if (this.#closed || this.#count(session => !session.localUnproven) >= this.#limits.sessionsTotal) return this.#turnAway(carrier);
+    if (this.#closed || !this.#roomInTotal()) return this.#turnAway(carrier);
     this.#start(carrier, expect);
+  }
+
+  /**
+   * Ends the oldest opening that has had its usual time, so that another connection gets its place. `of`: only one from the same device or
+   * invitation. Without anybody who needs the place it may go on.
+   */
+  giveWay(of?: { memberId?: string; inviteId?: string }): boolean {
+    let oldest: ServerSession | undefined;
+    for (const session of this.#sessions) if (session.overtime && (!of || session.isFrom(of)) && (!oldest || session.startedAt < oldest.startedAt)) oldest = session;
+    oldest?.close();
+    return !!oldest;
+  }
+
+  #roomInTotal(): boolean {
+    return this.#count(session => !session.localUnproven) < this.#limits.sessionsTotal || this.giveWay();
   }
 
   /** A connection over the fixed port, from the device that knocked. It can only become a session of that device. */
@@ -207,8 +228,7 @@ export class BrowserSessionServer {
 
   /** Whether one over the fixed port that has just proved its device may leave the places for unproven ones. */
   roomForLocal(): boolean {
-    return this.#count(session => !session.localUnproven) < this.#limits.sessionsTotal
-      && this.#count(session => session.local !== undefined && !session.localUnproven) < this.#limits.localTotal;
+    return this.#count(session => session.local !== undefined && !session.localUnproven) < this.#limits.localTotal && this.#roomInTotal();
   }
 
   unlockedUntil(memberId: string): number | null {
@@ -375,12 +395,15 @@ class ServerSession implements PlaceHolder {
   #unread = 0;
   #finished = false;
   #proven = false;
+  #begun = false;
+  /** TLS stood within the usual time. */
+  #inTime = false;
   mode: 'session' | 'pair' | undefined;
   memberId: string | undefined;
   /** The proven device while its session waits for a place. */
   seeks: string | undefined;
   #leave: (() => void) | undefined;
-  readonly #startedAt: number;
+  readonly startedAt: number;
   readonly life: SignOfLife;
   inviteId: string | undefined;
   #accountId = '';
@@ -395,7 +418,7 @@ class ServerSession implements PlaceHolder {
     this.#server = server;
     this.#carrier = carrier;
     this.#expect = expect;
-    this.#startedAt = server.monotonic();
+    this.startedAt = server.monotonic();
     this.life = new SignOfLife(() => server.monotonic());
     this.#gate = new StopGate({
       ask: () => { this.#question = 'stop-' + randomBytes(9).toString('base64url'); this.#send({ t: 'ping', id: this.#question }); },
@@ -423,6 +446,11 @@ class ServerSession implements PlaceHolder {
   get localUnproven() { return this.#expect.local !== undefined && !this.#proven; }
   /** One that was offered over another session. Those have few places; one over the fixed port takes none of them. */
   get direct() { return this.#carrier.kind === 'direct' && this.local === undefined; }
+  /** Still being opened after the time that every opening has. */
+  get overtime() {
+    return (this.#phase === 'handshake' || (this.#phase === 'hello' && !this.#inTime)) && this.local === undefined && this.#age() >= this.#server.limits.handshakeMs;
+  }
+  isFrom(of: { memberId?: string; inviteId?: string }) { return this.way === 'relay' && this.#expect.memberId === of.memberId && this.#expect.inviteId === of.inviteId; }
   get queued() { return this.#queued(); }
   ask(id: string) { this.#send({ t: 'ping', id }); }
   letGo() {
@@ -436,6 +464,10 @@ class ServerSession implements PlaceHolder {
     this.#carrier.onData(bytes => {
       if (this.closed) return;
       if (!(bytes instanceof Uint8Array) || this.#wire.readableLength + bytes.length > limits.inboundBufferBytes) return this.close();
+      if (this.#phase === 'handshake' && this.way === 'relay' && !this.#begun) {
+        this.#begun = true;
+        this.#arm(limits.slowHandshakeMs - this.#age());
+      }
       this.#wire.push(Buffer.from(bytes));
     });
     this.#wire.on('error', () => this.close());
@@ -451,6 +483,8 @@ class ServerSession implements PlaceHolder {
       socket.on('data', (data: Buffer) => this.#receive(data));
     } catch { this.close(); }
   }
+
+  #age() { return this.#server.monotonic() - this.startedAt; }
 
   #arm(ms: number) {
     clearTimeout(this.#timer);
@@ -470,7 +504,9 @@ class ServerSession implements PlaceHolder {
       this.#unlockBinding = socket.exportKeyingMaterial(EXPORTER_LENGTH, ACCOUNT_UNLOCK_LABEL, context);
     } catch { return this.close(); }
     this.#phase = 'hello';
-    if (this.local === undefined) this.#arm(this.#server.limits.helloMs);
+    const { handshakeMs, helloMs, slowOpeningMs } = this.#server.limits;
+    this.#inTime = this.#age() < handshakeMs;
+    if (this.local === undefined) this.#arm(Math.min(helloMs, slowOpeningMs - this.#age()));
   }
 
   #receive(data: Buffer) {
@@ -593,7 +629,7 @@ class ServerSession implements PlaceHolder {
     this.seeks = hello.member;
     clearTimeout(this.#timer);
     const seeker: PlaceSeeker = {
-      until: this.#startedAt + PLACE_WAIT_MS,
+      until: this.startedAt + PLACE_WAIT_MS,
       usable: () => this.#phase === 'waiting' && this.#current(hello.member) !== null,
       take: () => this.#welcome(hello.member),
       refuse: () => { if (this.#phase === 'waiting') refuse('unknown'); },

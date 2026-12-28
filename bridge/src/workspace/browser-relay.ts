@@ -7,7 +7,7 @@ import { browserInviteGrants } from './enrollment.js';
 import { BrokerCooldownError } from './pq/broker-gate.js';
 import { RelayClient, RelayAuthorizationError, RELAY_MAX_PEERS, type RelayChannel } from './pq/relay-client.js';
 import { inviteRelayId } from './pq/relay-identity.js';
-import { RelayStreamMux, relayCarrier } from './pq/relay-stream.js';
+import { RelayStreamMux, relayCarrier, type RelayFrame } from './pq/relay-stream.js';
 import { proxyFromEnvironment, RelayLineWatch, watchedWebSocket, type RelayLineWatchOptions } from './relay-line-watch.js';
 import { RendezvousBroker, RendezvousBrokerError } from './rendezvous-client.js';
 import { rendezvousAddress, rendezvousAuthority, rendezvousCapabilityDigest, rendezvousNamespace, sharedDelay } from './rendezvous-wire.js';
@@ -23,6 +23,21 @@ export const ENDED_PER_MINUTE = 30;
 const jitter = (ms: number) => Math.round(ms * (0.8 + Math.random() * 0.4));
 
 type Expected = { mode: 'session'; memberId: string } | { mode: 'pair'; inviteId: string };
+
+/**
+ * The streams that one page opens over its channel. One more than a device may have sessions over the relay: the one that comes on top must be
+ * able to prove itself before anybody makes room for it. If even that one is taken, an opening that takes longer than usual gives way.
+ */
+export function pageStreams(sessions: BrowserSessionServer, publish: (frame: RelayFrame) => Promise<void>, expected: () => Expected | undefined, opened = () => {}): RelayStreamMux {
+  return new RelayStreamMux({ publish, maxInboundStreams: sessions.limits.sessionsPerMemberEachWay + 1,
+    makeRoom() { const expect = expected(); return !!expect && sessions.giveWay(expect); },
+    accept(stream) {
+      const expect = expected();
+      if (!expect) return void stream.close();
+      opened();
+      sessions.accept(relayCarrier(stream), expect);
+    } });
+}
 interface Options {
   dataDir: string; memberId: string; brokerOrigin: string; application: BrowserSessionApplication; pairingOnly?: boolean;
   refreshMemberGrants?(): Promise<void>;
@@ -97,12 +112,8 @@ export function startBrowserRelay(options: Options) {
   };
   function attach(channel: RelayChannel, source: RelayClient) {
     if (client !== source || !endpoints.has(channel.peer)) { source.removePeer(channel.peer); return; }
-    // One more than a device may have sessions over the relay: the one that comes on top must be able to prove itself before anybody makes room for it.
-    const mux = new RelayStreamMux({ publish: data => channel.publish(data), maxInboundStreams: sessions.limits.sessionsPerMemberEachWay + 1, accept(stream) {
-      const expect = endpoints.get(channel.peer);
-      if (client !== source || !expect) stream.close();
-      else { console.log(`[Bridge] Browser relay: stream opened by ${short(channel.peer)}`); sessions.accept(relayCarrier(stream), expect); }
-    } });
+    const mux = pageStreams(sessions, data => channel.publish(data), () => client === source ? endpoints.get(channel.peer) : undefined,
+      () => console.log(`[Bridge] Browser relay: stream opened by ${short(channel.peer)}`));
     muxes.set(channel.peer, mux);
     note(`serving ${muxes.size}/${endpoints.size} browser channel(s): ${[...muxes.keys()].map(short).join(', ')}`);
     channel.onPublication(data => mux.receive(data));

@@ -55,6 +55,8 @@ export interface RelayStreamOptions {
   /** Called once per stream the other party opens. Without it, inbound streams are refused. */
   accept?(stream: RelayStream): void;
   maxInboundStreams?: number;
+  /** Asked when one more would be too many: ends another stream for it, or says no. */
+  makeRoom?(): boolean;
   /** Close a stream whose open exchange does not complete within this time. */
   openTimeoutMs?: number;
   randomBytes?(length: number): Uint8Array;
@@ -224,6 +226,8 @@ class Stream implements RelayStream {
     this.closeListener = listener;
     if (this.closed) listener(this.closed.error);
   }
+
+  get ending(): boolean { return !!this.closing; }
 
   /** Ends the stream after writes already accepted have been published. */
   close(): Promise<void> {
@@ -400,12 +404,19 @@ export class RelayStreamMux {
     const stream = new Stream(frame.s, 1, this, this.openTimeoutMs);
     this.remote.set(frame.s, stream);
     stream.receive(frame);
-    if (!this.options.accept || this.remote.size > this.maxInbound) {
+    if (!this.options.accept || !this.roomForRemote()) {
       stream.fail(new RelayStreamError('The relay channel refused another stream'));
       return;
     }
     void stream.send('open').catch(() => {});
     this.options.accept(stream);
+  }
+
+  /** One that this side has ended takes no place while the relay confirms that. Only so many may wait for it, though. */
+  private roomForRemote(): boolean {
+    let open = 0;
+    for (const stream of this.remote.values()) if (!stream.ending) open++;
+    return this.remote.size <= 2 * this.maxInbound && (open <= this.maxInbound || !!this.options.makeRoom?.());
   }
 
   /** For a party that only dials and must not answer the streams of others: takes the echoes of its own frames, nothing else. */
