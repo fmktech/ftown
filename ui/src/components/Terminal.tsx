@@ -280,7 +280,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
     }, 120);
   };
 
-  const { subscribe, resume, sendInput, sendResize, mode, fallbackReason, stalled, inputNotice, lostInput, noteUnsentInput, dismissInputNotice } = useTerminal(transport, sessionId, bridgeId, handleOutput, handleScreen, liveTransport);
+  const { subscribe, resume, opening, sendInput, sendResize, mode, fallbackReason, stalled, inputNotice, lostInput, noteUnsentInput, dismissInputNotice } = useTerminal(transport, sessionId, bridgeId, handleOutput, handleScreen, liveTransport);
   /** The transport has asked a new connection for the screen, see `opening`. */
   const openedRef = useRef(false);
   const askedBeforeRef = useRef(0);
@@ -423,6 +423,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
   };
 
   openingRef.current = () => {
+    opening();
     const size = saidRef.current = fit();
     openedRef.current = screenDueRef.current = true;
     // The screen may come before the computer counts as online here: until then no size can be said.

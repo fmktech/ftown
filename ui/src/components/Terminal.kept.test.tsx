@@ -157,6 +157,25 @@ it("asks again when the computer was called offline for a moment on the same con
   s.show(OFFLINE); await pass(50); s.show(); await pass(50); expect(next.asks.length).toBe(before + 1);
 });
 
+it.each(["$ make", "Delete all? "])("never shows the agent before under the name of the one chosen while the computer was offline (its own screen: %s)", async own => {
+  const s = await open("$ one"); s.cut(); s.show(OFFLINE); s.show({ ...OFFLINE, sessionId: "s2" }); await pass(50);
+  // The connection stands before the page calls the computer online.
+  const next = s.back({ ...OFFLINE, sessionId: "s2" }); await pass(50); expect([...next.attached.keys()]).not.toContain("s1");
+  s.type("ls\r"); await pass(50); s.show({ sessionId: "s2" }); await pass(50); expect([...next.attached.keys()]).toEqual(["s2"]);
+  await next.screen(own, "s2"); await pass(200); expect(s.text()).toContain(own.trim()); expect(next.sent).toEqual([]); expect(screen.getByRole("button", { name: "Send" })).toBeTruthy();
+});
+
+it("ends the subscription of an agent when another one is chosen, and when none is", async () => {
+  const s = await open("$ one"); s.show({ sessionId: "s2" }); expect([...s.first.attached.keys()]).toEqual(["s2"]); s.show({ sessionId: null }); expect([...s.first.attached.keys()]).toEqual([]);
+});
+
+it("still says that the computer does not answer when a new connection falls silent before the page calls it online", async () => {
+  const s = await open("$ "), badge = () => screen.queryAllByText("Not responding").length;
+  act(() => s.first.attached.get("s1")!.onInputEvent!("stalled")); const shown = badge(); expect(shown).toBeGreaterThan(0);
+  s.cut(); s.show(OFFLINE); const next = s.back(OFFLINE); act(() => next.attached.get("s1")!.onInputEvent!("stalled")); s.show(); await pass(50); expect(badge()).toBe(shown);
+  s.cut(); s.show(OFFLINE); s.back(); await pass(50); expect(badge()).toBe(0);
+});
+
 describe("with a size", () => {
   let size = { cols: 80, rows: 24 }, restore: Array<() => void> = [];
   beforeEach(() => {
