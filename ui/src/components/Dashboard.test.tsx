@@ -2734,6 +2734,58 @@ describe("the map as the page: nobody loses the way", () => {
     dashboard(); expect(await screen.findByText("All projects are hidden.", {}, { timeout: 10_000 })).toBeTruthy(); expect(screen.queryByText("No agents yet")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Show them" })); expect(await screen.findByRole("button", { name: /^Boss, / })).toBeTruthy();
   });
+  describe("a hidden project", () => {
+    const hide = () => { localStorage.setItem("ftown:hiddenProjects", JSON.stringify(["Lantern"])); state.sessions = [...state.sessions, session("other", "Other", { projectName: "Harbour" })]; };
+    const mapThere = () => screen.findByRole("button", { name: /^Other, / }, { timeout: 10_000 });
+    const notify = (item = {}) => act(async () => { for (const run of [...listeners]) run({ data: { type: "ftown-open-session", sessionId: "boss", ...item } } as MessageEvent); });
+    const redraw = (view: ReturnType<typeof dashboard>) => act(async () => { view.rerender(cloneElement(view.shown)); });
+
+    it.each([["wide", {}], ["mobile", {}], ["wide", { attentionId: "att-1" }], ["mobile", { attentionId: "att-1" }]] as const)("%s: its agent opened from a notification stays open, %o", async (layout, item) => {
+      useLayout(layout); ask(); hide(); const view = dashboard(); await mapThere(); fireEvent.keyDown(document.body, { key: "Shift" });
+      await notify(item); await opened(); await redraw(view); await opened();
+      expect(screen.queryByText("Boss is no longer in the list.")).toBeNull();
+    });
+    it.each(["wide", "mobile"] as const)("%s: its agent is still open after a reload, and goes when it is really gone", async layout => {
+      useLayout(layout); hide(); window.history.replaceState({ ftownMap: { at: "boss", above: true } }, ""); const view = dashboard(); await opened();
+      state.sessions = state.sessions.filter(row => row.id === "other"); await redraw(view);
+      await waitFor(() => expect(covered()).toBe(true)); expect(screen.getByTestId("terminal").textContent).toBe("");
+    });
+    it.each(["wide", "mobile"] as const)("%s: its agent opened by a link before the map's code is there stays open", async layout => {
+      useLayout(layout); hide(); window.history.replaceState(null, "", "/dashboard?session=boss"); dashboard(); await opened();
+    });
+    it("its question is in the inbox of the map", async () => {
+      useLayout("wide"); ask(); hide(); dashboard(); await mapThere();
+      fireEvent.click(screen.getByRole("button", { name: /^Inbox, / }));
+      expect(within(await screen.findByRole("dialog", { name: "Inbox" })).getByText("Which port?")).toBeTruthy();
+    });
+    it.each([true, false])("the jump key goes only to agents of shown projects, map on: %s", async on => {
+      useLayout("wide"); ask(); hide(); if (!on) localStorage.removeItem(ON); dashboard(); if (on) await mapThere();
+      const jump = () => fireEvent.keyDown(window, { key: "J", code: "KeyJ", ctrlKey: true, shiftKey: true });
+      jump(); expect(screen.getByTestId("terminal").textContent).toBe("");
+      state.activity = new Map([...state.activity, ["other", { activity: "idle", attention: { type: "agent_needs_input", title: "And here?", message: "", receivedAt: 2, attentionId: "att-2" } }]]);
+      cleanup(); dashboard(); if (on) await mapThere(); jump(); expect(screen.getByTestId("terminal").textContent).toBe("other");
+    });
+    it.each([[true, "Lantern", 0], [false, "Lantern", 0], [true, "Moon", 1], [false, "Moon", 1]] as const)("sends no notification, map on: %s, hidden: %s", async (on, hidden, times) => {
+      useLayout("wide"); hide(); localStorage.setItem("ftown:hiddenProjects", JSON.stringify([hidden])); if (!on) localStorage.removeItem(ON);
+      const sent = vi.fn(); vi.stubGlobal("Notification", Object.assign(function Notification(...all: unknown[]) { sent(...all); }, { permission: "granted" }));
+      localStorage.setItem("ftown.workspace.notifications.v1.user", "1");
+      Object.assign(navigator.serviceWorker, { getRegistration: async () => undefined });
+      const away = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+      try {
+        const view = dashboard(false, null, []); if (on) await mapThere();
+        state.activity = new Map([["boss", { activity: "idle", attention: { type: "agent_needs_input", title: "Which port?", message: "", receivedAt: Date.now() + 60_000, attentionId: "att-1" } }]]);
+        await redraw(view); await act(async () => {}); expect(sent).toHaveBeenCalledTimes(times);
+      } finally { away.mockRestore(); }
+    });
+    it("today's page is as before: hiding closes the open agent, and its question is not counted", async () => {
+      useLayout("wide"); localStorage.removeItem(ON); document.title = "ftown"; ask(); hide(); localStorage.removeItem("ftown:hiddenProjects"); dashboard();
+      fireEvent.click((await screen.findAllByRole("button", { name: /Boss/ }))[0]);
+      expect(screen.getByTestId("terminal").textContent).toBe("boss"); await waitFor(() => expect(document.title).toBe("(1) ftown"));
+      fireEvent.click(screen.getByRole("button", { name: "More actions for Lantern" })); fireEvent.click(await screen.findByRole("menuitem", { name: "Hide project" }));
+      await waitFor(() => expect(screen.getByTestId("terminal").textContent).toBe("")); expect(document.title).toBe("ftown");
+      fireEvent.click(screen.getByRole("button", { name: /^Inbox/ })); expect(screen.queryByText("Which port?")).toBeNull();
+    });
+  });
   const late = async (layout: "wide" | "mobile", props = {}) => {
     useLayout(layout); vi.mocked(window.requestAnimationFrame).mockImplementation(run => { queueMicrotask(() => run(0)); return 1; });
     window.history.replaceState({ ftownMap: { at: "late", above: true } }, ""); ask(); const view = await start(); await act(async () => { view.rerender(cloneElement(view.shown, props)); });

@@ -28,7 +28,7 @@ export function Dashboard(props: DashboardProps) {
     accountId, activeBridgeIds, answerInbox, boardLinkError, bridgeIdentities, clearSessionAttention, commandReadyIds, connectionStatus, connections, copySheetText,
     describeClosed, focusOpenedSessionRef, handleCopySheetClose, handleSelectSession, inbox, inboxOpen, isDesktop, lockedComputer, mobileTab, notice,
     onConnectWorkspaceBridge, openAttentionBySession, openBoard, openInboxFromNotification, projectSessions, readyBridges, replyToInbox, restoreInboxFocusRef, rootRef,
-    rpc, scheduleTerminalRenderAdjustment, securityBridges, sessions, setBoardLinkError, setInboxOpen, setLaunchTicket, setMobileTab, setOpenBoard, setSessionDefaults,
+    rpc, scheduleTerminalRenderAdjustment, securityBridges, sessions, shownInbox, setBoardLinkError, setInboxOpen, setLaunchTicket, setMobileTab, setOpenBoard, setSessionDefaults,
     setShowNewSession, setUpdateBridgeId, updateIds, userId, waitingCount, workspaceById, workspaceComputers,
   } = c;
   /** The map is the page. Header, tabs and list are left out at their place, so that the terminal keeps its own. */
@@ -36,7 +36,7 @@ export function Dashboard(props: DashboardProps) {
   const covered = map && view.atMap && !openBoard;
   const inboxPage = { entries: inbox, describeClosed, onReply: replyToInbox, onAnswer: answerInbox,
     notificationSettings: workspaceComputers && <WorkspaceNotifications key={userId} workspaceId={userId}
-      entries={inbox} waitingCount={view.count ?? waitingCount} openInbox={openInboxFromNotification} />,
+      entries={shownInbox} waitingCount={view.count ?? waitingCount} openInbox={openInboxFromNotification} />,
     onClose: () => { restoreInboxFocusRef.current = true; setInboxOpen(false); scheduleTerminalRenderAdjustment(); },
     onOpenSession: (id: string) => { focusOpenedSessionRef.current = true; handleSelectSession(id); scheduleTerminalRenderAdjustment(); },
     onDismiss: (entry: InboxEntry) => clearSessionAttention(entry.session.id, entry.notice) };

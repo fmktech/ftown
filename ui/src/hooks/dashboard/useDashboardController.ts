@@ -242,6 +242,8 @@ export function useDashboardController({ client, connectionStatus, connectionErr
       return !hiddenProjects.has(projectOf(root));
     });
   }, [sessions, hiddenProjects, projectOf]);
+  // On the map a hidden project only has no place: its open agent stays open, and its questions are in the inbox. Also while the map's code is on its way.
+  const kept = view?.Face || view?.waiting ? sessions : projectSessions;
   const selectedSession = sessions.find((s) => s.id === selectedSessionId) ?? null;
   const selectedOfflineBridge = selectedSession ? offlineBridges.get(selectedSession.bridgeId) : undefined;
   const selectedOffline = !!selectedOfflineBridge;
@@ -256,10 +258,10 @@ export function useDashboardController({ client, connectionStatus, connectionErr
     : selectedSession ? workspacePath ?? "Not connected"
     : openComputers.length === 1 ? openComputers[0].path : "Workspace");
   useEffect(() => {
-    if (selectedSessionId && !projectSessions.some(session => session.id === selectedSessionId)) setSelectedSessionId(null);
-  }, [projectSessions, selectedSessionId]);
-  const { canReply, inbox, inboxRef, waitingCount, openAttentionBySession, jumpIds, describeClosed, replyToInbox, answerInbox, answerChildAttention, dismissChildAttention, replyChildAttention } = useAttentionActions({
-    account: accountId ?? userId, sendCommand: rpc.sendCommand, securityRuntime, commandReadyIds, bridges, peerRoutes, bridgeIdentities, sessions, projectSessions, sessionActivity,
+    if (selectedSessionId && !kept.some(session => session.id === selectedSessionId)) setSelectedSessionId(null);
+  }, [kept, selectedSessionId]);
+  const { canReply, inbox, shownInbox, inboxRef, waitingCount, openAttentionBySession, jumpIds, describeClosed, replyToInbox, answerInbox, answerChildAttention, dismissChildAttention, replyChildAttention } = useAttentionActions({
+    account: accountId ?? userId, sendCommand: rpc.sendCommand, securityRuntime, commandReadyIds, bridges, peerRoutes, bridgeIdentities, sessions, kept, projectSessions, sessionActivity,
     answerSessionAttention, answerAttentionItem, clearSessionAttention, dismissAttentionItem, refreshSessionAttention });
   const openInboxFromNotification = useCallback(() => {
     setOpenBoard(null);
@@ -495,7 +497,7 @@ export function useDashboardController({ client, connectionStatus, connectionErr
     lockedComputer, missingLists, mobileControlRef, mobileTab, modelRoutingBridgeId, navigationButtonRef, navigationRef, notice, offlineBridges, onConnectWorkspaceBridge,
     onDisconnect, onHurryComputer, onWaitingDraft, onlineComputers, openAttention, openAttentionBySession, openAttentionId, openAttentionPane, openBoard,
     openInboxFromNotification, openSecurity, paneEntry, paneItemId, peerLastSeen, peerRoutes, previewOpen, projectBridges, projectDirectory, projectGroups, projectOf,
-    projectSessions, readyBridges, refitTerminal, refreshSessions, renameSession, replyChildAttention, replyToInbox, requestRemove, requestStop, resourcesByBridge,
+    projectSessions, shownInbox, readyBridges, refitTerminal, refreshSessions, renameSession, replyChildAttention, replyToInbox, requestRemove, requestStop, resourcesByBridge,
     restoreInboxFocusRef, reviewActivation, reviewOpen, rootRef, rpc, scheduleTerminalRenderAdjustment, securityBridgeId, securityBridges, securityGeneration,
     securityRuntime, selectedComputer, selectedHasChildren, selectedOffline, selectedOfflineBridge, selectedOfflineNotice, selectedSession, selectedSessionId,
     selectedTransportMode, sessionActionProps, sessionActivation, sessionActivity, sessionClipboard, sessionDefaults, sessions, setBoardLinkError, setConfirming,
