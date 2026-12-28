@@ -1,26 +1,14 @@
 import { MAX_ROSTER_BYTES, leaseOrdering, canonical, digest, exportWorkspaceState, importWorkspaceState, readWorkspace, verifyWorkspaceState, workspaceForkEvidence, type WorkspaceSnapshot } from './authority.js';
+import { isWorkspaceVersion, sameVersion, workspaceVersion, type WorkspaceVersion } from './pq/member-list-mark.js';
 
 export const ROSTER_PREFIX = '@ftown-roster/1 ';
 export { MAX_ROSTER_BYTES } from './authority.js';
+export { sameVersion, workspaceVersion } from './pq/member-list-mark.js';
 const CHUNK = 96 * 1024;
 const MAX_RECEIVERS = 2;
 const STALL_MS = 10_000;
 
-export function workspaceVersion(s: Pick<WorkspaceSnapshot, 'generation' | 'revision' | 'head' | 'leaseUntil' | 'leaseOrder'>) {
-  return { generation: s.generation, revision: s.revision, head: s.head, leaseUntil: s.leaseUntil, ...(s.leaseOrder === undefined ? {} : {leaseOrder:s.leaseOrder}) };
-}
-type Version = ReturnType<typeof workspaceVersion>;
-function version(value: unknown): value is Version {
-  if (!value || typeof value !== 'object') return false;
-  const v = value as Version;
-  return Number.isSafeInteger(v.generation) && v.generation >= 0 && Number.isSafeInteger(v.revision) && v.revision >= 0
-    && (v.leaseOrder === undefined || Number.isSafeInteger(v.leaseOrder) && v.leaseOrder > 0)
-    && typeof v.head === 'string' && /^[\w-]{43}$/.test(v.head) && Number.isSafeInteger(v.leaseUntil) && v.leaseUntil > 0;
-}
-export function sameVersion(a: Version, b: Version): boolean {
-  return a.generation === b.generation && a.revision === b.revision && a.head === b.head && a.leaseUntil === b.leaseUntil && leaseOrdering(a) === leaseOrdering(b);
-}
-function advertisedAdvance(local: Version, remote: Version): boolean {
+function advertisedAdvance(local: WorkspaceVersion, remote: WorkspaceVersion): boolean {
   if (local.generation !== remote.generation) return remote.generation > local.generation;
   return remote.revision > local.revision || (remote.revision === local.revision && (remote.head !== local.head || leaseOrdering(remote) > leaseOrdering(local)));
 }
@@ -32,23 +20,23 @@ export interface RosterSync { attach(peer: { id: string; fingerprint: string; lo
 export class WorkspacePeerSync implements RosterSync {
   private readonly listeners = new Set<() => void>();
   private receiving = 0;
-  private cached?: { version: Version; wire: Buffer };
+  private cached?: { version: WorkspaceVersion; wire: Buffer };
   private timer?: ReturnType<typeof setInterval>;
   constructor(private readonly dir: string, private readonly workspaceId: string, private readonly changed: () => void) {}
 
-  private current(): Version {
+  private current(): WorkspaceVersion {
     const s = readWorkspace(this.dir);
     if (!s || s.workspaceId !== this.workspaceId) throw new Error('Workspace identity changed');
     return workspaceVersion(s);
   }
-  private needs(local: Version, remote: Version): boolean {
+  private needs(local: WorkspaceVersion, remote: WorkspaceVersion): boolean {
     if (remote.generation !== local.generation || remote.revision >= local.revision) return advertisedAdvance(local, remote);
     const b = exportWorkspaceState(this.dir);
     const point = remote.revision ? b.records[remote.revision - 1]?.body : b.delegation.body;
     return point !== undefined && digest(canonical(point)) !== remote.head;
   }
 
-  private bytes(v: Version): Buffer {
+  private bytes(v: WorkspaceVersion): Buffer {
     if (this.cached && sameVersion(this.cached.version, v)) return this.cached.wire;
     const wire = Buffer.from(JSON.stringify(exportWorkspaceState(this.dir)));
     if (wire.length > MAX_ROSTER_BYTES) throw new Error('Workspace ledger exceeds the peer transfer limit');
@@ -58,13 +46,13 @@ export class WorkspacePeerSync implements RosterSync {
   private tick() { for (const update of this.listeners) update(); }
 
   attach(peer: { id: string; fingerprint: string; local: string }, send: (frame: string) => boolean, disconnect: () => void): RosterSyncLink {
-    let closed = false, last: Version | undefined, desired: Version | undefined;
-    let download: { target: Version; chunks: Buffer[]; offset: number; total?: number; progress: number } | undefined;
-    let served: { target: Version; offset: number } | undefined;
-    let lastServe: { version: Version; at: number } | undefined;
+    let closed = false, last: WorkspaceVersion | undefined, desired: WorkspaceVersion | undefined;
+    let download: { target: WorkspaceVersion; chunks: Buffer[]; offset: number; total?: number; progress: number } | undefined;
+    let served: { target: WorkspaceVersion; offset: number } | undefined;
+    let lastServe: { version: WorkspaceVersion; at: number } | undefined;
     let headWindow = performance.now(), heads = 0;
-    let drain: { version: Version; wire: Buffer; until: number } | undefined;
-    const sendPart = (v: Version, bytes: Buffer, offset: number) => {
+    let drain: { version: WorkspaceVersion; wire: Buffer; until: number } | undefined;
+    const sendPart = (v: WorkspaceVersion, bytes: Buffer, offset: number) => {
       if (!served || served.offset !== offset || !sameVersion(served.target, v) || offset >= bytes.length) throw new Error('Unexpected workspace read');
       const part = bytes.subarray(offset, offset + CHUNK);
       served.offset += part.length;
@@ -103,7 +91,7 @@ export class WorkspacePeerSync implements RosterSync {
         if (closed) return;
         if (frame.length > CHUNK * 1.4 + 2048) throw new Error('Oversized workspace frame');
         const m = JSON.parse(frame.slice(ROSTER_PREFIX.length));
-        if (!version(m.version)) throw new Error('Invalid workspace head');
+        if (!isWorkspaceVersion(m.version)) throw new Error('Invalid workspace head');
         if (m.type === 'received') {
           if (served && sameVersion(served.target, m.version)) served = undefined;
           if (drain) disconnect();

@@ -127,7 +127,7 @@ export function rosterArrived(roster: WorkspaceSnapshot): void {
 }
 
 /** A stored roster whose lease ends sooner than this is fetched again before anything is opened with it. */
-const LEASE_LEFT_MS = 10 * 60_000;
+export const LEASE_LEFT_MS = 10 * 60_000;
 
 /**
  * The local way waits this long for the relay, or until that has failed. With internet everything stays as it is, the relay as the reserve
