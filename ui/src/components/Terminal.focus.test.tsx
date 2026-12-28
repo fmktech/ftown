@@ -23,3 +23,12 @@ it("keeps the keyboard when the terminal is mounted anew for a new connection, a
   focusTerminal(); act(() => container.querySelector("input")!.focus());
   rerender(element(5, "s2")); expect(document.activeElement).toBe(container.querySelector("input"));
 });
+it("two terminals made anew at the same moment: the keyboard is again where it was, whichever comes first", () => {
+  const transport = { subscribeTerminal: () => () => {}, sendInput: vi.fn(), sendResize: vi.fn(), getMode: () => "local", onModeChange: () => () => {}, getFallbackReason: () => null } as unknown as TerminalTransportApi;
+  const both = (connection: number) => <>{["left", "right"].map(id => <div key={id} data-testid={id}><Terminal key={connection} transport={transport} sessionId={id} bridgeId="b1" isRunning shellType="shell" /></div>)}</>;
+  const { getByTestId, rerender } = render(both(1)); let connection = 1;
+  for (const id of ["left", "right"]) {
+    act(() => getByTestId(id).querySelector("textarea")!.focus()); rerender(both(++connection));
+    expect(getByTestId(id).querySelector(".xterm")!.contains(document.activeElement)).toBe(true);
+  }
+});
