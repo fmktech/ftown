@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import type { DiscussionAuthor, DiscussionThread, DiscussionPost } from './project-discussion-protocol.js';
+import { noteTicketChange } from './ticket-changes.js';
 
 const id = z.uuid().refine(value => value === value.toLowerCase());
 const channelId = z.union([id, z.literal('general')]);
@@ -175,6 +176,7 @@ export function writeDiscussion(db: DatabaseSync, projectName: string, payload: 
       const first = db.prepare('SELECT id FROM board_columns ORDER BY position LIMIT 1').get();
       if (!first) throw new Error('Create a project board first');
       db.prepare('INSERT INTO tickets(id,title,stage) VALUES(?,?,?)').run(m.ticketId,m.title,first.id);
+      noteTicketChange(db, m.ticketId);
     } else if (!existing) throw new Error('Ticket not found');
     db.prepare('UPDATE discussion_threads SET ticket_id=? WHERE id=?').run(m.ticketId,m.threadId);
     return { id: m.ticketId };
