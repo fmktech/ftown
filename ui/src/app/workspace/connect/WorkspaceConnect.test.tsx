@@ -8,6 +8,7 @@ import { createWorkspacePairingLink } from '../../../../../bridge/src/workspace/
 import { pairStorageKey } from './PqWorkspace';
 import { loadDevice } from '@/lib/pq/device-store';
 import { StorageSilentError } from '@/lib/storage-wait';
+import { WasmLoadError } from '@/lib/pq/wasm';
 import type { StartGuard } from '@/lib/start-guard';
 
 const router = { replace: (url: string) => window.history.replaceState(null, '', url) };
@@ -124,4 +125,19 @@ it('keeps an invitation in progress when the storage of the browser does not ans
     expect(sessionStorage.getItem(pairStorageKey())).toBe(raw);
     expect(screen.queryByRole('alert')).toBeNull();
   } finally { delete window.__ftownStart; }
+});
+
+it('keeps the invitation while a part of the app does not arrive, and asks for it again', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const id = 'A'.repeat(43);
+    const raw = new URL(createWorkspacePairingLink({ version: 1, workspaceId: id, namespace: id, writerId: id, writerKeyDigest: id, secret: id,
+      inviteId: crypto.randomUUID(), expiresAt: Date.now() - 60_000, origin: window.location.origin })).hash;
+    sessionStorage.setItem(pairStorageKey(), raw);
+    vi.mocked(loadDevice).mockRejectedValue(new WasmLoadError('no network'));
+    render(<WorkspaceConnect />);
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    expect(vi.mocked(loadDevice).mock.calls.length).toBeGreaterThan(6);
+    expect(sessionStorage.getItem(pairStorageKey())).toBe(raw); expect(screen.queryByRole('alert')).toBeNull(); expect(screen.getByRole('status').textContent).toBe('Opening workspace…');
+  } finally { vi.useRealTimers(); }
 });
