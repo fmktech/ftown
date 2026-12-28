@@ -409,8 +409,14 @@ function dials(t: TestContext, ends: { ice?: string[]; opens?: boolean; state?: 
         }); } };
     } });
   t.after(() => links.closeAll());
-  const signal = (name: string) => async (offer: { pairId: string }) => { pairs.push(offer.pairId); via.push(name); return { sdp: answer }; };
-  return { links, pairs, via, logs, used: () => used, later: (ms: number) => { now += ms; }, outcome: () => links.lastDial(peer.bridgeId)?.outcome,
+  /** From offer number `silentFrom` on nobody answers; `asked` runs before each one. */
+  const quiet = { silentFrom: Infinity, asked: () => {} };
+  const signal = (name: string) => async (offer: { pairId: string }) => {
+    pairs.push(offer.pairId); via.push(name); quiet.asked();
+    if (pairs.length >= quiet.silentFrom) throw new Error('no answer');
+    return { sdp: answer };
+  };
+  return { links, pairs, via, logs, quiet, used: () => used, later: (ms: number) => { now += ms; }, outcome: () => links.lastDial(peer.bridgeId)?.outcome,
     dial: (options: PeerLinkDialOptions = {}) => links.ensure(peer, signal('first'), options), signal };
 }
 const BREAKS = { ice: ['checking', 'connected'] }, NO_PATH = { ice: ['checking', 'failed'] }, OPENS = { ice: ['connected'], opens: true, state: '' };
@@ -446,6 +452,20 @@ test('without a path, or after a refusal, nothing is dialed again', async t => {
   }
   const refused = dials(t, [{ ice: ['connected'], opens: true }, OPENS], description, open => !open);
   assert.equal(await refused.dial(), false); assert.equal(refused.used(), 1); assert.equal(refused.outcome(), 'refused');
+});
+
+test('when nobody answers the second offer, the first result counts: the computer did answer', async t => {
+  const srflx = description + 'a=candidate:1 1 UDP 1 192.0.2.1 42 typ srflx\r\n';
+  const f = dials(t, [BREAKS, OPENS], srflx); f.quiet.silentFrom = 2;
+  const during: unknown[] = []; f.quiet.asked = () => during.push(f.outcome());
+  assert.equal(await f.dial({ remoteFallback: f.signal('hosted') }), false);
+  assert.deepEqual(f.via, ['first', 'first'], 'the hosted way would find the same path');
+  assert.deepEqual(during, [undefined, 'broken'], 'a caller may stop waiting meanwhile');
+  assert.equal(f.outcome(), 'broken');
+  // Without a public address in the answer the hosted way is still tried, as after any first dial.
+  const g = dials(t, [BREAKS, OPENS]); g.quiet.silentFrom = 2;
+  assert.equal(await g.dial({ remoteFallback: g.signal('hosted') }), false);
+  assert.deepEqual(g.via, ['first', 'first', 'hosted']); assert.equal(g.outcome(), 'broken');
 });
 
 test('a requested dial has its 10 seconds after both', async t => {

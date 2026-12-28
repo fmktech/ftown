@@ -1066,7 +1066,10 @@ export class PeerLinks {
       if (first.ok || first.outcome !== 'broken' || !extra || this.stopped || !this.isPeer(peer) || this.open(peer.bridgeId, true)) return first;
       extra = false;
       this.log(`[Peers] The connection with ${peer.label || peer.bridgeId} broke while it was being set up; dialing once more`);
-      return this.dial(peer, by, options.publicIce !== false);
+      // A caller may stop waiting during the second dial. It should learn what the first one found, also when nobody answers the second.
+      this.noteUnlessRefused(peer.bridgeId, first.outcome);
+      const second = await this.dial(peer, by, options.publicIce !== false);
+      return second.outcome === 'no-signal' ? first : second;
     };
     const attempt = (async () => {
       let result = await dial(signal);
