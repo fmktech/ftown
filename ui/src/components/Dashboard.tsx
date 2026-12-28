@@ -1,10 +1,10 @@
 "use client";
 
 import { computerName } from "@/lib/computer-name";
-import { projectLabeler } from "@/lib/session-project";
 import { BridgeBadge } from "./BridgeBadge";
 import { useComputerList, useComputers, useOfflineComputers, useReachability } from "@/hooks/dashboard/useComputers";
 import { useAttentionActions } from "@/hooks/dashboard/useAttentionActions";
+import { useProjectGroups, type ProjectBoardControls } from "@/hooks/dashboard/useProjectGroups";
 import { useHookInstall } from "@/hooks/dashboard/useHookInstall";
 import { reviewIdentityFor, useSide, useSideState } from "@/hooks/dashboard/useSide";
 import { useHostReadings } from "@/hooks/dashboard/useHostReadings";
@@ -37,7 +37,7 @@ import type { SecurityCommand, SecurityCommandResults } from "@security/protocol
 import { SecurityPanel } from "./SecurityPanel";
 import { SecurityLockIcon } from "./SecurityLockIcon";
 import { MissingLists } from "./MissingLists";
-import { SessionList, SessionAccountBadge } from "./SessionList";
+import { SessionListView, SessionAccountBadge } from "./SessionList";
 import { WorkspaceNotifications } from "./WorkspaceNotifications";
 import { AttentionDraftsProvider } from "./AttentionDrafts";
 import { SessionInboxPage, SessionInboxTrigger, isWithParent } from "./SessionInbox";
@@ -298,8 +298,26 @@ export function Dashboard({ client, connectionStatus, connectionError, userId, t
     });
   }, [rawSessions, sessionOrder]);
 
-  const [hiddenProjects, setHiddenProjects] = useState(new Set<string>());
-  const projectOf = useMemo(() => projectLabeler(sessions, projectDirectory.projects), [sessions, projectDirectory.projects]);
+  const boards: ProjectBoardControls = { projects: projectDirectory.projects, activeProjectId: openBoard?.id,
+    homes: updateIds.map(id => ({ id, label: bridgeIdentities.get(id)?.name || id })),
+    move: async (project, target) => {
+      const next = await projectDirectory.move(project, target);
+      setOpenBoard(current => current?.id === project.id ? next : current);
+    },
+    create: projectDirectory.create, open: project => { setInboxOpen(false); setOpenBoard(project); },
+    change: async (project, name) => {
+      await projectDirectory.mutate(project, name === null ? "delete_project" : "rename_project", name ?? undefined);
+      setOpenBoard(current => current?.id === project.id ? (name ? { ...current, name } : null) : current);
+    },
+  };
+  const changeProjectBridges = (project: string, ids: string[] | undefined) => setPlacements(previous => {
+    const next = new Map(previous);
+    if (ids === undefined) next.delete(project); else next.set(project, ids);
+    return Array.from(next);
+  });
+  const projectGroups = useProjectGroups({ boards, sessions, onMoveSessionToProject: moveSessionToProject, projectBridges, onProjectBridgesChange: changeProjectBridges,
+    projectStorageKey: `ftown:projects:${accountId ?? userId}`, offlineBridges });
+  const { hiddenProjects, projectOf } = projectGroups;
   const projectSessions = useMemo(() => {
     const byId = new Map(sessions.map(session => [session.id, session]));
     return sessions.filter(session => {
@@ -1123,41 +1141,23 @@ export function Dashboard({ client, connectionStatus, connectionError, userId, t
               const computers = readyBridges.filter(bridge => missingLists.get(bridge.bridgeId) === state), names = computers.map(bridge => bridgeIdentities.get(bridge.bridgeId)?.name || bridge.hostname);
               return names.length > 0 && <MissingLists key={state} names={names} loading={state === "loading"} onRetry={() => { for (const bridge of computers) refreshSessions(bridge.bridgeId); }} />;
             })}
-            <SessionList
+            <SessionListView
               offlineBridges={offlineBridges} emptyText={connecting ? "Connecting…" : hasBridges && listing === "silent" ? "The computers did not answer. Reconnect to try again." : undefined}
-              boards={{ projects: projectDirectory.projects, activeProjectId: openBoard?.id,
-                homes: updateIds.map(id => ({ id, label: bridgeIdentities.get(id)?.name || id })),
-                move: async (project, target) => {
-                  const next = await projectDirectory.move(project, target);
-                  setOpenBoard(current => current?.id === project.id ? next : current);
-                },
-                create: projectDirectory.create, open: project => { setInboxOpen(false); setOpenBoard(project); },
-                change: async (project, name) => {
-                  await projectDirectory.mutate(project, name === null ? "delete_project" : "rename_project", name ?? undefined);
-                  setOpenBoard(current => current?.id === project.id ? (name ? { ...current, name } : null) : current);
-                },
-              }}
+              groups={projectGroups} boards={boards}
               upgradedBridges={upgradedBridges}
               bridgeIdentities={bridgeIdentities}
               projectBridges={projectBridges}
               projectComputers={securityBridges.filter(b => workspaceById?.has(b.bridgeId) || b.security.status !== "revoked").map(b => ({ id: b.bridgeId, label: b.label || b.bridgeId }))}
-              onProjectBridgesChange={(project, ids) => setPlacements(previous => {
-                const next = new Map(previous);
-                if (ids === undefined) next.delete(project); else next.set(project, ids);
-                return Array.from(next);
-              })}
-              projectStorageKey={`ftown:projects:${accountId ?? userId}`}
+              onProjectBridgesChange={changeProjectBridges}
               onAddSession={hasBridges ? (projectName, parent) => {
                 setSessionDefaults({ projectName, ...(parent && { parentSessionId: parent.id, parentBridgeId: parent.bridgeId, bridgeId: parent.bridgeId, shellType: parent.shellType }) });
                 setShowNewSession(true);
               } : undefined}
-              onHiddenProjectsChange={setHiddenProjects}
               sessions={sessions}
               selectedSessionId={openBoard ? null : selectedSessionId}
               onSelectSession={handleSelectSession}
               onReviewPullRequest={handleReviewPullRequest}
               onRenameSession={renameSession}
-              onMoveSessionToProject={moveSessionToProject}
               onStopSession={requestStop}
               onRemoveSession={requestRemove}
               onCloneSession={handleCloneSession}

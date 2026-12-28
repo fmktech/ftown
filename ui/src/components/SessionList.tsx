@@ -1,13 +1,11 @@
 "use client";
 
-import { projectLabeler } from "@/lib/session-project";
-import type { HomeProject } from "@/hooks/useProjectDirectory";
-import { SidebarFormDialog } from "./SidebarFormDialog";
-import { ProjectSettingsDialog } from "./ProjectSettingsDialog";
 import { BridgeBadge, type BridgeIdentity } from "./BridgeBadge";
-import { useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo, type ReactElement } from "react";
-import { createPortal } from "react-dom";
+import { useState, useRef, useEffect, useCallback, useMemo, type ReactElement } from "react";
 import { Session } from "@/types";
+import { useProjectGroups, type ProjectGroups, type ProjectGroupsInput } from "@/hooks/dashboard/useProjectGroups";
+import { buildSessionTree, flattenSessionTree } from "@/lib/session-tree";
+import { ProjectMenu, useProjectDialogs, useSessionMenu } from "./SessionMenus";
 import { SessionActivity } from "@/hooks/useAllSessionEvents";
 import { sessionLineage } from "@/lib/session-lineage";
 import { getSessionDropZone, resolveSessionDrop, type SessionDropZone } from "@/lib/session-drop";
@@ -17,8 +15,6 @@ import { HarnessIcon } from "./HarnessIcon";
 import { LastActivityAge } from "./LastActivityAge";
 import type { LastActivity } from "@/lib/last-activity";
 import { SessionRowStatus, sessionRowStatus } from "./SessionRowStatus";
-import type { OfflineBridge } from "@/lib/session-reachability";
-import { HandoffDialog } from "./SessionBlockBadge";
 import { formatCardRollup, rollupChildCards } from "./SessionCardChip";
 import { PullRequestBadgePlaceholder, PullRequestLink } from "./PullRequestLink";
 
@@ -28,36 +24,20 @@ export function SessionAccountBadge({ account, narrow = false }: { account?: str
     className={`${narrow ? "max-w-16" : "max-w-28"} inline-block shrink-0 truncate rounded border border-[var(--border-muted)] bg-[var(--bg-base)] px-1.5 py-px font-mono text-[10px] leading-4 text-[var(--text-muted)]`}>{account}</span>;
 }
 
-interface ProjectBoardControls {
-  activeProjectId?: string;
-  projects: HomeProject[];
-  homes: Array<{ id: string; label: string }>;
-  open: (project: HomeProject) => void;
-  move?: (project: HomeProject, target: string) => Promise<void>;
-  create: (name: string, home: string) => Promise<HomeProject>;
-  change: (project: HomeProject, name: string | null) => Promise<void>;
-}
-
-interface SessionListProps {
-  boards?: ProjectBoardControls;
+interface SessionListProps extends ProjectGroupsInput {
   upgradedBridges?: ReadonlySet<string>;
   bridgeIdentities?: ReadonlyMap<string, BridgeIdentity>;
   bridges?: import("@/hooks/useBridges").BridgeInfo[];
-  sessions: Session[];
   selectedSessionId: string | null;
   onSelectSession: (sessionId: string) => void;
   onReviewPullRequest?: (sessionId: string) => void;
-  onMoveSessionToProject?: (session: Session, project: string, detach?: boolean, projectId?: string) => Promise<void>;
   onRenameSession?: (sessionId: string, name: string) => void;
   onStopSession?: (sessionId: string) => void;
   onRemoveSession?: (sessionId: string, onlyIfFinished?: boolean) => void;
   onCloneSession?: (session: Session) => void;
   onSetSessionParent?: (sessionId: string, parentSessionId: string | null) => void | Promise<void>;
   onReorderSessions?: (orderedIds: string[]) => void;
-  projectBridges?: ReadonlyMap<string, string[]>;
   projectComputers?: Array<{ id: string; label: string }>;
-  onProjectBridgesChange?: (project: string, bridges: string[] | undefined) => void;
-  projectStorageKey?: string;
   onAddSession?: (project: string, parent?: Session) => void;
   onHiddenProjectsChange?: (projects: Set<string>) => void;
   sessionActivity?: Map<string, SessionActivity>;
@@ -65,29 +45,13 @@ interface SessionListProps {
   collapsed?: boolean;
   onHandoff?: (sessionId: string, input: { shellType?: string; model?: string; name?: string }) => Promise<void>;
   onDismissBlock?: (session: Session) => Promise<void>;
-  /** Computers that are currently unreachable, by bridgeId. Their sessions are greyed and their actions disabled. */
-  offlineBridges?: ReadonlyMap<string, OfflineBridge>;
   /** Why the list is empty, when that is not because there are no sessions. */
   emptyText?: string;
 }
 
-type ContextMenuState = { kind: "session"; session: Session; x: number; y: number };
-
 type DragState =
   | { kind: "project"; id: string }
   | { kind: "session"; id: string; bridgeId: string };
-
-interface SessionTreeNode {
-  session: Session;
-  children: SessionTreeNode[];
-}
-
-interface FlatSessionRow {
-  session: Session;
-  depth: number;
-  hasChildren: boolean;
-  descendantCount: number;
-}
 
 interface SessionRowTreeProps {
   depth: number;
@@ -97,340 +61,23 @@ interface SessionRowTreeProps {
   onToggleCollapse: () => void;
 }
 
-/**
- * Build a parent→child forest from a pre-sorted list of sessions.
- *
- * A session nests under another only when its parentSessionId points to another
- * session present in the account-wide list.
- * Sessions with a missing, self-referential, or out-of-list parent become roots.
- * Ancestor cycles (A→B→A) are detected via a per-node walk and demoted to roots
- * so no node is lost and traversal can never loop. Sibling order mirrors the
- * incoming order because we iterate the list once in place.
- */
-function buildSessionTree(orderedSessions: Session[]): SessionTreeNode[] {
-  const byId = new Map<string, Session>();
-  const nodeById = new Map<string, SessionTreeNode>();
-  for (const s of orderedSessions) {
-    byId.set(s.id, s);
-    nodeById.set(s.id, { session: s, children: [] });
-  }
-
-  const hasAncestorCycle = (startId: string): boolean => {
-    const seen = new Set<string>();
-    let current: string | undefined = startId;
-    while (current !== undefined) {
-      if (seen.has(current)) return true;
-      seen.add(current);
-      const row = byId.get(current);
-      const parent = row?.parentSessionId && byId.get(row.parentSessionId);
-      current = parent && (!row?.parentBridgeId || row.parentBridgeId === parent.bridgeId) ? parent.id : undefined;
-    }
-    return false;
-  };
-
-  const roots: SessionTreeNode[] = [];
-  for (const s of orderedSessions) {
-    const node = nodeById.get(s.id);
-    if (node === undefined) continue;
-    const parentId = s.parentSessionId;
-    const parentNode =
-      parentId !== undefined && parentId !== s.id ? nodeById.get(parentId) : undefined;
-    if (parentNode !== undefined && (!s.parentBridgeId || s.parentBridgeId === parentNode.session.bridgeId) && !hasAncestorCycle(s.id)) {
-      parentNode.children.push(node);
-    } else {
-      roots.push(node);
-    }
-  }
-  return roots;
-}
-
-function countTreeDescendants(node: SessionTreeNode): number {
-  let total = 0;
-  for (const child of node.children) {
-    total += 1 + countTreeDescendants(child);
-  }
-  return total;
-}
-
-/** Depth-first flatten that skips the subtree of any collapsed parent. */
-function flattenSessionTree(
-  roots: SessionTreeNode[],
-  collapsedSessions: Set<string>,
-): FlatSessionRow[] {
-  const rows: FlatSessionRow[] = [];
-  const walk = (nodes: SessionTreeNode[], depth: number): void => {
-    for (const node of nodes) {
-      const hasChildren = node.children.length > 0;
-      rows.push({
-        session: node.session,
-        depth,
-        hasChildren,
-        descendantCount: hasChildren ? countTreeDescendants(node) : 0,
-      });
-      if (hasChildren && !collapsedSessions.has(node.session.id)) {
-        walk(node.children, depth + 1);
-      }
-    }
-  };
-  walk(roots, 0);
-  return rows;
-}
-
 const EMPTY_ID_SET: Set<string> = new Set();
 
-const menuButtonStyle = {
-  display: "block" as const,
-  width: "100%",
-  textAlign: "left" as const,
-  padding: "6px 12px",
-  background: "transparent",
-  border: "none",
-  cursor: "pointer",
-  fontFamily: "var(--font-mono)",
-  fontSize: 11,
-};
-
-const contextMenuPanelStyle = {
-  position: "fixed" as const,
-  zIndex: 9999,
-  background: "var(--bg-elevated)",
-  border: "1px solid var(--border-muted)",
-  borderRadius: 6,
-  padding: "4px 0",
-  minWidth: 120,
-  boxShadow: "0 4px 12px rgba(0, 0, 0, 0.4)",
-  fontFamily: "var(--font-mono)",
-  fontSize: 11,
-};
-
-function useDismissContextMenu(onClose: () => void, menuRef: React.RefObject<HTMLDivElement | null>): void {
-  useEffect(() => {
-    function handleClickOutside(e: MouseEvent | TouchEvent): void {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        onClose();
-      }
-    }
-    function handleKeyDown(e: KeyboardEvent): void {
-      if (e.key === "Escape") onClose();
-    }
-    function handleScroll(): void {
-      onClose();
-    }
-
-    document.addEventListener("mousedown", handleClickOutside);
-    document.addEventListener("touchstart", handleClickOutside);
-    document.addEventListener("keydown", handleKeyDown);
-    // A scroll that was already under way when the menu opened (the list settling after a section expanded, or the row being
-    // brought into view for the very click that opened it) reports its event on the next frame. That event is not the user
-    // scrolling away from the menu, so scrolls only dismiss from the frame after the one the menu opened in.
-    const armed = requestAnimationFrame(() => window.addEventListener("scroll", handleScroll, true));
-    return () => {
-      cancelAnimationFrame(armed);
-      document.removeEventListener("mousedown", handleClickOutside);
-      document.removeEventListener("touchstart", handleClickOutside);
-      document.removeEventListener("keydown", handleKeyDown);
-      window.removeEventListener("scroll", handleScroll, true);
-    };
-  }, [onClose, menuRef]);
+/** The list with a project model of its own. Where the model is shared, `SessionListView` takes it. */
+export function SessionList(props: SessionListProps) {
+  const groups = useProjectGroups(props);
+  const { onHiddenProjectsChange } = props;
+  useEffect(() => { onHiddenProjectsChange?.(groups.hiddenProjects); }, [groups.hiddenProjects, onHiddenProjectsChange]);
+  return <SessionListView {...props} groups={groups} />;
 }
 
-// Keep a context menu fully on screen: measure it after mount and clamp the
-// desired (x, y) into the viewport with a small margin. Without this, menus
-// opened on rows near the bottom of the list render partly off-screen.
-function useClampedMenuPosition(
-  x: number,
-  y: number,
-  menuRef: React.RefObject<HTMLDivElement | null>,
-): { top: number; left: number } {
-  const [pos, setPos] = useState({ top: y, left: x });
-  useLayoutEffect(() => {
-    const el = menuRef.current;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    const margin = 8;
-    const maxLeft = window.innerWidth - rect.width - margin;
-    const maxTop = window.innerHeight - rect.height - margin;
-    setPos({
-      top: Math.max(margin, Math.min(y, maxTop)),
-      left: Math.max(margin, Math.min(x, maxLeft)),
-    });
-  }, [x, y, menuRef]);
-  return pos;
-}
-
-function ContextMenuButton({
-  label,
-  onClick,
-  color = "var(--text-secondary)",
-  disabled = false,
-  largeOnMobile = false,
-}: {
-  label: string;
-  onClick: () => void;
-  color?: string;
-  disabled?: boolean;
-  largeOnMobile?: boolean;
-}) {
-  return (
-    <button
-      type="button"
-      role="menuitem"
-      onClick={onClick}
-      disabled={disabled}
-      className={`${largeOnMobile ? "min-h-11 text-sm md:min-h-0 md:text-[11px]" : ""} session-context-menu-item`}
-      style={{
-        ...menuButtonStyle,
-        fontSize: largeOnMobile ? undefined : menuButtonStyle.fontSize,
-        color: disabled ? "var(--text-faint)" : color,
-        cursor: disabled ? "not-allowed" : "pointer",
-        opacity: disabled ? 0.5 : 1,
-      }}
-      onMouseEnter={(e) => {
-        if (!disabled) e.currentTarget.style.background = "var(--bg-hover)";
-      }}
-      onMouseLeave={(e) => {
-        e.currentTarget.style.background = "transparent";
-      }}
-    >
-      {label}
-    </button>
-  );
-}
-
-function ProjectMenu({ anchor, onClose, onSettings, onHide, moveUp, moveDown }: {
-  anchor: HTMLButtonElement;
-  onClose: () => void;
-  onSettings?: () => void;
-  onHide: () => void;
-  moveUp?: () => void;
-  moveDown?: () => void;
-}) {
-  const ref = useRef<HTMLDivElement>(null);
-  useDismissContextMenu(onClose, ref);
-  const rect = anchor.getBoundingClientRect();
-  const pos = useClampedMenuPosition(rect.left, rect.bottom, ref);
-  useEffect(() => { ref.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus(); }, []);
-  function act(action?: () => void) { onClose(); anchor.focus(); action?.(); }
-  return createPortal(<div ref={ref} role="menu" aria-label="Project actions" style={{ ...contextMenuPanelStyle, ...pos }}
-    onKeyDown={event => {
-      if (event.key === "Escape") { event.stopPropagation(); act(); return; }
-      if (event.key === "Tab") { onClose(); anchor.focus(); return; }
-      const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"));
-      const index = items.indexOf(document.activeElement as HTMLButtonElement);
-      const next = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: items.length - 1 }[event.key];
-      if (next !== undefined) { event.preventDefault(); items[(next + items.length) % items.length].focus(); }
-    }}>
-    {onSettings && <ContextMenuButton largeOnMobile label="Project settings" onClick={() => act(onSettings)} />}
-    <ContextMenuButton largeOnMobile label="Move up" disabled={!moveUp} onClick={() => act(moveUp)} />
-    <ContextMenuButton largeOnMobile label="Move down" disabled={!moveDown} onClick={() => act(moveDown)} />
-    <ContextMenuButton largeOnMobile label="Hide project" onClick={() => act(onHide)} />
-  </div>, document.body);
-}
-
-function SessionContextMenu({
-  menu,
-  onRename,
-  canMove,
-  onAddChild,
-  onMoveToProject,
-  onReviewPullRequest,
-  onStop,
-  onRemove,
-  onClone,
-  onHandoff,
-  onDismissBlock,
-  onClose,
-  offline = false,
-}: {
-  menu: Extract<ContextMenuState, { kind: "session" }>;
-  /** The session's computer is unreachable: every action that needs it is disabled. */
-  offline?: boolean;
-  onRename: (session: Session) => void;
-  canMove: boolean;
-  onAddChild?: () => void;
-  onMoveToProject: () => void;
-  onReviewPullRequest?: (sessionId: string) => void;
-  onStop: (sessionId: string) => void;
-  onRemove: (sessionId: string) => void;
-  onClone: (session: Session) => void;
-  onHandoff?: (session: Session) => void;
-  onDismissBlock?: (session: Session) => Promise<void>;
-  onClose: () => void;
-}) {
-  const menuRef = useRef<HTMLDivElement>(null);
-  useDismissContextMenu(onClose, menuRef);
-  const pos = useClampedMenuPosition(menu.x, menu.y, menuRef);
-  useEffect(() => { menuRef.current?.focus(); }, []);
-
-  const isRunning = menu.session.status === "running" || menu.session.status === "pending";
-  const pullRequest = parsePullRequestUrl(menu.session.pullRequestUrl);
-
-  return createPortal(
-    <div
-      ref={menuRef}
-      role="menu"
-      aria-label="Session actions"
-      tabIndex={-1}
-      className="w-[220px] max-w-[calc(100vw-16px)] md:w-auto md:max-w-none md:min-w-[120px]"
-      style={{ ...contextMenuPanelStyle, minWidth: undefined, top: pos.top, left: pos.left, outline: "none" }}
-    >
-      {pullRequest && onReviewPullRequest ? (
-        <ContextMenuButton largeOnMobile label="Review pull request" color="var(--accent)" onClick={() => { onReviewPullRequest(menu.session.id); onClose(); }} />
-      ) : pullRequest && (
-        <a
-          role="menuitem"
-          href={pullRequest.url}
-          target="_blank"
-          rel="noopener noreferrer"
-          aria-label={`Open pull request: PR #${pullRequest.number} in ${pullRequest.repository}: ${pullRequest.url}`}
-          title={pullRequest.url}
-          className="min-h-11 text-sm md:min-h-0 md:text-[11px] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--accent)]"
-          style={{ ...menuButtonStyle, fontSize: undefined, color: "var(--accent)" }}
-          onClick={(event) => { event.stopPropagation(); onClose(); }}
-          onMouseEnter={(event) => { event.currentTarget.style.background = "var(--bg-hover)"; }}
-          onMouseLeave={(event) => { event.currentTarget.style.background = "transparent"; }}
-        >
-          Open pull request
-        </a>
-      )}
-      {menu.session.block && onHandoff && (
-        <ContextMenuButton largeOnMobile label="Hand off" color="var(--status-pending)" disabled={offline} onClick={() => { onHandoff(menu.session); onClose(); }} />
-      )}
-      {menu.session.block && onDismissBlock && (
-        <ContextMenuButton largeOnMobile label="Dismiss badge" disabled={offline} onClick={() => { void onDismissBlock(menu.session).catch(console.error); onClose(); }} />
-      )}
-      {onAddChild && <ContextMenuButton largeOnMobile label="Create subsession" disabled={offline} onClick={() => { onAddChild(); onClose(); }} />}
-      {canMove && <ContextMenuButton largeOnMobile label="Move to project…" disabled={offline} onClick={() => { onMoveToProject(); onClose(); }} />}
-      <ContextMenuButton largeOnMobile label="Rename" disabled={offline} onClick={() => { onRename(menu.session); onClose(); }} />
-      <ContextMenuButton largeOnMobile label="Clone" disabled={offline} onClick={() => { onClone(menu.session); onClose(); }} />
-      {isRunning && (
-        <ContextMenuButton
-          largeOnMobile
-          disabled={offline}
-          label="Stop"
-          color="var(--status-error)"
-          onClick={() => { onStop(menu.session.id); onClose(); }}
-        />
-      )}
-      <ContextMenuButton
-        largeOnMobile
-        label="Remove"
-        disabled={offline}
-        color="var(--status-error)"
-        onClick={() => { onRemove(menu.session.id); onClose(); }}
-      />
-    </div>,
-    document.body
-  );
-}
-
-export function SessionList({
-  boards, upgradedBridges, sessions, bridgeIdentities, onHiddenProjectsChange, onAddSession, projectBridges, projectComputers = [], onProjectBridgesChange, projectStorageKey = "ftown:projects",
+export function SessionListView({
+  groups,
+  boards, upgradedBridges, sessions, bridgeIdentities, onAddSession, projectBridges, projectComputers = [], onProjectBridgesChange,
   selectedSessionId,
   onSelectSession,
   onReviewPullRequest,
   onRenameSession,
-  onMoveSessionToProject,
   onStopSession,
   onRemoveSession,
   onCloneSession,
@@ -443,28 +90,14 @@ export function SessionList({
   onDismissBlock,
   offlineBridges,
   emptyText,
-}: SessionListProps) {
-  const [handoffTarget, setHandoffTarget] = useState<Session | null>(null);
-  const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
-  const [editValue, setEditValue] = useState("");
-  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+}: Omit<SessionListProps, "onHiddenProjectsChange" | "onMoveSessionToProject" | "projectStorageKey"> & { groups: ProjectGroups }) {
+  const { projects, locations, visibleProjects, hiddenProjects, collapsedProjects, setCollapsedProjects, moveError, setMoveError, canMoveToProject, moveToProject, reorderProject, toggleProject } = groups;
+  const { menuSessionId, openMenu, startEditing, sessionMenu } = useSessionMenu({ groups, onAddSession, onRenameSession, onReviewPullRequest, onStopSession, onRemoveSession, onCloneSession, onHandoff, onDismissBlock, offlineBridges });
+  const projectDialogs = useProjectDialogs({ groups, boards, upgradedBridges, projectComputers, projectBridges, onProjectBridgesChange });
   const [dragOverKey, setDragOverKey] = useState<string | null>(null);
   const [dragOverZone, setDragOverZone] = useState<SessionDropZone | null>(null);
-  const [projectOrder, setProjectOrder] = usePersistentState<Set<string>>(`${projectStorageKey}:order`, EMPTY_ID_SET, stringSetCodec);
   const [projectMenu, setProjectMenu] = useState<{ project: string; anchor: HTMLButtonElement } | null>(null);
   const closeProjectMenu = useCallback(() => setProjectMenu(null), []);
-  const [savedProjects, setSavedProjects] = usePersistentState<Set<string>>(projectStorageKey, EMPTY_ID_SET, stringSetCodec);
-  const [editingProject, setEditingProject] = useState<string | null>(null);
-  const [moveError, setMoveError] = useState<string | null>(null);
-  const [newProject, setNewProject] = useState<string | null>(null);
-  const [chosenHome, setChosenHome] = useState("");
-  const [movingSession, setMovingSession] = useState<Session | null>(null);
-  const [destination, setDestination] = useState("");
-  const home = boards?.homes.some(item => item.id === chosenHome) ? chosenHome : boards?.homes[0]?.id ?? "";
-  const [adopting, setAdopting] = useState<string | null>(null);
-  const [hiddenProjects, setHiddenProjects] = usePersistentState<Set<string>>("ftown:hiddenProjects", EMPTY_ID_SET, stringSetCodec);
-  useEffect(() => { onHiddenProjectsChange?.(hiddenProjects); }, [hiddenProjects, onHiddenProjectsChange]);
-  const [collapsedProjects, setCollapsedProjects] = usePersistentState<Set<string>>("ftown:collapsedProjects", EMPTY_ID_SET, stringSetCodec);
   const [collapsedSessions, setCollapsedSessions] = usePersistentState<Set<string>>(
     "ftown:collapsedSessions",
     EMPTY_ID_SET,
@@ -580,19 +213,10 @@ export function SessionList({
     return map;
   }, [sessions]);
 
-  const closeContextMenu = useCallback(() => {
-    setContextMenu(null);
-  }, []);
-
-  function startEditing(session: Session): void {
-    setEditingSessionId(session.id);
-    setEditValue(session.name || session.prompt?.slice(0, 36) || "Session");
-  }
-
   function handleContextMenu(e: React.MouseEvent, session: Session): void {
     e.preventDefault();
     e.stopPropagation();
-    setContextMenu({ kind: "session", session, x: e.clientX, y: e.clientY });
+    openMenu(session, e.clientX, e.clientY);
   }
 
   function clearDragState(): void {
@@ -842,7 +466,7 @@ export function SessionList({
           const touch = e.touches[0];
           longPressTimer.current = setTimeout(() => {
             longPressFired.current = true;
-            setContextMenu({ kind: "session", session, x: touch.clientX, y: touch.clientY });
+            openMenu(session, touch.clientX, touch.clientY);
           }, 500);
         }}
         onTouchEnd={() => {
@@ -977,21 +601,21 @@ export function SessionList({
               role="button"
               tabIndex={0}
               aria-haspopup="menu"
-              aria-expanded={contextMenu?.kind === "session" && contextMenu.session.id === session.id}
+              aria-expanded={menuSessionId === session.id}
               aria-label="Session actions"
               title="Session actions"
               className="inline-flex min-h-11 min-w-11 items-center justify-center text-xl md:min-h-0 md:min-w-0 md:text-base"
               onClick={(e) => {
                 e.stopPropagation();
                 const r = e.currentTarget.getBoundingClientRect();
-                setContextMenu({ kind: "session", session, x: r.right, y: r.bottom + 4 });
+                openMenu(session, r.right, r.bottom + 4);
               }}
               onKeyDown={(e) => {
                 if (e.key === "Enter" || e.key === " ") {
                   e.preventDefault();
                   e.stopPropagation();
                   const r = e.currentTarget.getBoundingClientRect();
-                  setContextMenu({ kind: "session", session, x: r.right, y: r.bottom + 4 });
+                  openMenu(session, r.right, r.bottom + 4);
                 }
               }}
               style={{
@@ -1083,110 +707,9 @@ export function SessionList({
     );
   }
 
-  const projects = new Map<string, SessionTreeNode[]>();
-  const projectOf = projectLabeler(sessions, boards?.projects);
-  for (const root of buildSessionTree(sessions)) {
-    const project = projectOf(root.session);
-    const roots = projects.get(project) ?? [];
-    roots.push(root);
-    projects.set(project, roots);
-  }
-  for (const board of boards?.projects ?? []) if (!projects.has(board.name)) projects.set(board.name, []);
-  for (const project of savedProjects) if (!projects.has(project)) projects.set(project, []);
-  function treeMembers(node: SessionTreeNode): Session[] {
-    return [...node.children.flatMap(treeMembers), node.session];
-  }
-  const locations = new Map<string, { project: string; node: SessionTreeNode }>();
-  function indexTree(node: SessionTreeNode, project: string) {
-    locations.set(node.session.id, { project, node });
-    for (const child of node.children) indexTree(child, project);
-  }
-  for (const [project, roots] of projects) for (const root of roots) indexTree(root, project);
-
-  function canMoveToProject(session: Session, project: string): boolean {
-    const source = locations.get(session.id);
-    const allowed = projectBridges?.get(project);
-    return Boolean(source && onMoveSessionToProject && project && project !== source.project
-      && !hiddenProjects.has(project) && treeMembers(source.node).every(member => !offlineBridges?.has(member.bridgeId)) && (!allowed || treeMembers(source.node).every(member => allowed.includes(member.bridgeId))));
-  }
-
-  async function transferTree(root: SessionTreeNode, destination: string, detach = false, destinationId?: string) {
-    if (!onMoveSessionToProject) throw new Error("Session moves are unavailable.");
-    // Only board projects have an ID; older bridges ignore it and keep the name.
-    const move = (member: Session, detachMember: boolean) => destinationId
-      ? onMoveSessionToProject(member, destination, detachMember, destinationId)
-      : detachMember ? onMoveSessionToProject(member, destination, true) : onMoveSessionToProject(member, destination);
-    for (const member of treeMembers(root)) {
-      if (detach && member === root.session) await move(member, true);
-      else if ((member.projectName || "") !== destination || (destinationId !== undefined && member.projectId !== destinationId)) await move(member, false);
-    }
-  }
-
-  async function moveToProject(session: Session, project: string) {
-    const source = locations.get(session.id);
-    if (!source || !canMoveToProject(session, project)) throw Error("This session cannot move to that project.");
-    if (source.project && !boards?.projects.some(board => board.name === source.project)) setSavedProjects(previous => new Set(previous).add(source.project));
-    setMoveError(null);
-    const board = boards?.projects.filter(entry => entry.name === project);
-    await transferTree(source.node, project, Boolean(session.parentSessionId), board?.length === 1 ? board[0].id : undefined);
-  }
-
-  const pendingRename = useRef<{ from: string; to: string } | null>(null);
-  async function changeProject(from: string, to: string | null) {
-    if (to !== null && (!to || (projects.has(to) && !(pendingRename.current?.from === from && pendingRename.current.to === to)))) {
-      throw new Error("Choose an unused project name.");
-    }
-    const hosted = boards?.projects.filter(project => project.name === from) ?? [];
-    if (hosted.length > 1) throw new Error("Multiple home computers have a board with this name.");
-    if (hosted[0] && !boards?.homes.some(home => home.id === hosted[0].bridgeId)) throw new Error("The project home computer is offline.");
-    pendingRename.current = to ? { from, to } : null;
-    for (const root of projects.get(from) ?? []) await transferTree(root, to ?? "", false, to ? hosted[0]?.id : undefined);
-    if (hosted[0]) await boards!.change(hosted[0], to);
-    function replace(previous: Set<string>) {
-      return new Set([...previous].flatMap(name => name !== from ? [name] : to ? [to] : []));
-    }
-    setSavedProjects(previous => hosted.length ? new Set([...previous].filter(n => n !== from)) : replace(new Set(previous).add(from)));
-    setProjectOrder(replace(new Set(orderedProjects)));
-    setHiddenProjects(replace);
-    setCollapsedProjects(replace);
-    const policy = projectBridges?.get(from);
-    if (to && policy) onProjectBridgesChange?.(to, policy);
-    onProjectBridgesChange?.(from, undefined);
-    pendingRename.current = null;
-  }
-
-  const orderedProjects = [...new Set([...projectOrder, ...projects.keys()])];
-  const visibleProjects = orderedProjects.filter(name => projects.has(name) && !hiddenProjects.has(name));
-  function reorderProject(project: string, other: string) {
-    const order = [...orderedProjects];
-    const from = order.indexOf(project), to = order.indexOf(other);
-    if (from < 0 || to < 0 || from === to) return;
-    order.splice(from, 1);
-    order.splice(to, 0, project);
-    setProjectOrder(new Set(order));
-  }
-  function toggleProject(project: string) {
-    setHiddenProjects(previous => {
-      const next = new Set(previous);
-      if (next.has(project)) next.delete(project);
-      else next.add(project);
-      return next;
-    });
-  }
-  const editedHomes = boards?.projects.filter(p => p.name === editingProject);
   return (
     <div className="flex flex-col">
-      {editingProject && <ProjectSettingsDialog key={editingProject} project={editingProject}
-        storageHomes={boards?.move && editedHomes?.map(editedHome => ({
-          id: editedHome.id,
-          home: boards.homes.find(b => b.id === editedHome.bridgeId)?.label ?? projectComputers.find(b => b.id === editedHome.bridgeId)?.label ?? editedHome.bridgeId,
-          available: upgradedBridges?.has(editedHome.bridgeId) ?? false,
-          destinations: boards.homes.filter(b => b.id !== editedHome.bridgeId && upgradedBridges?.has(b.id)),
-          move: target => boards.move!(editedHome, target),
-        }))}
-        computers={projectComputers} allowed={projectBridges?.get(editingProject)}
-        changeBridges={ids => onProjectBridgesChange?.(editingProject, ids)}
-        changeName={to => changeProject(editingProject, to)} close={() => setEditingProject(null)} />}
+      {projectDialogs.settings}
       {moveError && <p role="alert" className="px-2 py-1 text-xs text-[var(--status-error)]">{moveError}</p>}
       {visibleProjects.map((project, index) => {
         const roots = projects.get(project)!;
@@ -1243,7 +766,7 @@ export function SessionList({
                 <button key={board.bridgeId + board.id} data-project-board="" aria-pressed={boards.activeProjectId === board.id} type="button" className={`btn-ghost touch-size ${hosted.length > 1 ? "min-w-0 truncate" : ""}`} title={hosted.length > 1 ? `Board on ${bridgeIdentities?.get(board.bridgeId)?.name || board.bridgeId}` : undefined} aria-label={`Open board for ${project} on ${bridgeIdentities?.get(board.bridgeId)?.name || board.bridgeId}`}
                   onClick={() => boards.open(board)}>Board{hosted.length > 1 ? " · " + (bridgeIdentities?.get(board.bridgeId)?.name || board.bridgeId) : ""}</button>
               ) : <button className="btn-ghost touch-size" type="button" aria-label={`Set up board for ${project}`}
-                onClick={() => { setAdopting(project); setNewProject(project); setMoveError(null); }}>Board</button>)}
+                onClick={() => projectDialogs.openCreate(project)}>Board</button>)}
               {project && <button type="button" className="btn-ghost touch-size shrink-0 px-2" disabled={!onAddSession}
                 aria-label={`Add session to ${project}`} onClick={() => onAddSession?.(project)}>+</button>}
               <button type="button" className="btn-ghost touch-size shrink-0 px-2" aria-haspopup="menu" aria-expanded={projectMenu?.project === project}
@@ -1251,7 +774,7 @@ export function SessionList({
                 onClick={event => setProjectMenu({ project, anchor: event.currentTarget })}>…</button>
               {projectMenu?.project === project && <ProjectMenu anchor={projectMenu.anchor} onClose={closeProjectMenu}
                 onHide={() => toggleProject(project)}
-                onSettings={project && onProjectBridgesChange ? () => setEditingProject(editingProject === project ? null : project) : undefined}
+                onSettings={project && onProjectBridgesChange ? () => projectDialogs.toggleSettings(project) : undefined}
                 moveUp={index > 0 ? () => reorderProject(project, visibleProjects[index - 1]) : undefined}
                 moveDown={index + 1 < visibleProjects.length ? () => reorderProject(project, visibleProjects[index + 1]) : undefined} />}
             </div>
@@ -1268,69 +791,9 @@ export function SessionList({
           <button type="button" className="btn-ghost touch-size block text-xs" key={project} onClick={() => toggleProject(project)}>Show {project || "No project"}</button>)}
       </details>}
       {!projects.size && !collapsed && <p className="p-4 text-xs text-[var(--text-muted)]">{emptyText ?? "No sessions yet"}</p>}
-      {!collapsed && <button type="button" className="btn-ghost touch-size m-2 text-left text-sm" onClick={() => {
-        setAdopting(null); setNewProject(""); setMoveError(null);
-      }}>+ Create project</button>}
-      {newProject !== null && <SidebarFormDialog title={adopting ? "Set up project board" : "Create project"} action="Create"
-        disabled={!newProject.trim() || (!!boards && !home)} close={() => { setNewProject(null); setAdopting(null); }}
-        submit={async () => {
-          const name = newProject.trim();
-          if (boards) {
-            if (!home) throw Error("Connect a home computer first.");
-            if (boards.projects.some(project => project.name === name)) throw Error("This project already has a board.");
-            const project = await boards.create(name, home);
-            setSavedProjects(previous => new Set([...previous].filter(p => p !== name)));
-            if (adopting) boards.open(project);
-          } else setSavedProjects(previous => new Set(previous).add(name));
-          if (hiddenProjects.has(name)) toggleProject(name);
-        }}>
-        <label className="block text-sm">Project name
-          <input className="mt-1 w-full rounded border border-[var(--border-muted)] p-2" maxLength={256} value={newProject}
-            disabled={!!adopting} onChange={event => setNewProject(event.target.value)} /></label>
-        {boards && <label className="block text-sm">Home computer
-          <select className="mt-1 w-full rounded border border-[var(--border-muted)] p-2" value={home} onChange={event => setChosenHome(event.target.value)}>
-            {!boards.homes.length && <option value="">No connected computer</option>}
-            {boards.homes.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
-          </select></label>}
-      </SidebarFormDialog>}
-      {editingSessionId && <SidebarFormDialog title="Rename session" action="Rename" disabled={!editValue.trim()}
-        close={() => setEditingSessionId(null)} submit={() => onRenameSession?.(editingSessionId, editValue.trim())}>
-        <label className="block text-sm">Session name
-          <input className="mt-1 w-full rounded border border-[var(--border-muted)] p-2" value={editValue}
-            onFocus={event => event.target.select()} onChange={event => setEditValue(event.target.value)} /></label>
-      </SidebarFormDialog>}
-      {movingSession && <SidebarFormDialog title="Move session to project" action="Move" disabled={!canMoveToProject(movingSession, destination)}
-        close={() => setMovingSession(null)} submit={() => moveToProject(movingSession, destination)}>
-        <label className="block text-sm">Destination project
-          <select className="mt-1 w-full rounded border border-[var(--border-muted)] p-2" value={destination} onChange={event => setDestination(event.target.value)}>
-            <option value="" disabled>Choose a project</option>
-            {[...projects.keys()].filter(project => canMoveToProject(movingSession, project)).map(project => <option key={project}>{project}</option>)}
-          </select></label>
-      </SidebarFormDialog>}
-      {contextMenu?.kind === "session" && onStopSession && onRemoveSession && (
-        <SessionContextMenu
-          menu={contextMenu}
-          onRename={startEditing}
-          canMove={Array.from(projects.keys()).some(project => canMoveToProject(contextMenu.session, project))}
-          onMoveToProject={() => { setMovingSession(contextMenu.session); setDestination(""); }}
-          onReviewPullRequest={onReviewPullRequest}
-          onStop={onStopSession}
-          onRemove={onRemoveSession}
-          onAddChild={onAddSession && !contextMenu.session.lastKnownOnly ? () => onAddSession(locations.get(contextMenu.session.id)?.project ?? "", contextMenu.session) : undefined}
-          onClone={onCloneSession ?? (() => {})}
-          onHandoff={onHandoff ? (session) => setHandoffTarget(session) : undefined}
-          onDismissBlock={onDismissBlock}
-          onClose={closeContextMenu}
-          offline={offlineBridges?.has(contextMenu.session.bridgeId)}
-        />
-      )}
-      {handoffTarget && onHandoff && (
-        <HandoffDialog
-          sessionName={handoffTarget.name}
-          onClose={() => setHandoffTarget(null)}
-          onSubmit={(input) => onHandoff(handoffTarget.id, input)}
-        />
-      )}
+      {!collapsed && <button type="button" className="btn-ghost touch-size m-2 text-left text-sm" onClick={() => projectDialogs.openCreate()}>+ Create project</button>}
+      {projectDialogs.create}
+      {sessionMenu}
     </div>
   );
 }
