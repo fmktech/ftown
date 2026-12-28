@@ -137,13 +137,10 @@ export function useMapView(account: string): MapView {
     return false;
   }, []);
   useLayoutEffect(() => {
-    if (wanted) return onAct(() => { setOffer(wanted); toMap(); });
-  }, [wanted, toMap]);
-  // The agent of a reload may still be missing from the list. If it does not come, it is gone.
-  useEffect(() => {
     if (!wanted) return;
-    const timer = window.setTimeout(toMap, AGENT_WAIT_MS);
-    return () => window.clearTimeout(timer);
+    // The agent of a reload may still be missing from the list. On a slow line it may come after the wait: then it is offered too.
+    const end = () => { setOffer(wanted); toMap(); }, timer = window.setTimeout(end, AGENT_WAIT_MS), quiet = onAct(end);
+    return () => { window.clearTimeout(timer); quiet(); };
   }, [wanted, toMap]);
   const turnOff = useCallback((problem: MapProblem | null = null) => {
     storeMapOn(account, false);

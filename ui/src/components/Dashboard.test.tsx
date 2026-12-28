@@ -2673,7 +2673,7 @@ describe("the map as the page: nobody loses the way", () => {
   };
 
   it.each([["wide", {}], ["mobile", {}], ["wide", { attentionId: "att-1" }], ["mobile", { attentionId: "att-1" }]] as const)("%s: a notification brings its agent to the front, %o", async (layout, item) => {
-    useLayout(layout); ask(); await start();
+    useLayout(layout); ask(); await start(); fireEvent.keyDown(document.body, { key: "Shift" }); // What was done before the notification does not count.
     await act(async () => { for (const run of [...listeners]) run({ data: { type: "ftown-open-session", sessionId: "boss", ...item } } as MessageEvent); });
     await opened();
   });
@@ -2734,10 +2734,10 @@ describe("the map as the page: nobody loses the way", () => {
     dashboard(); expect(await screen.findByText("All projects are hidden.", {}, { timeout: 10_000 })).toBeTruthy(); expect(screen.queryByText("No agents yet")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Show them" })); expect(await screen.findByRole("button", { name: /^Boss, / })).toBeTruthy();
   });
-  const late = async (layout: "wide" | "mobile") => {
+  const late = async (layout: "wide" | "mobile", props = {}) => {
     useLayout(layout); vi.mocked(window.requestAnimationFrame).mockImplementation(run => { queueMicrotask(() => run(0)); return 1; });
-    window.history.replaceState({ ftownMap: { at: "late", above: true } }, ""); ask(); const view = await start();
-    return async () => { state.terminalFocus.mockClear(); state.sessions = [...state.sessions, session("late", "Late", { projectName: "Lantern" })]; await act(async () => { view.rerender(cloneElement(view.shown)); }); await act(async () => { await new Promise(done => setTimeout(done, 50)); }); };
+    window.history.replaceState({ ftownMap: { at: "late", above: true } }, ""); ask(); const view = await start(); await act(async () => { view.rerender(cloneElement(view.shown, props)); });
+    return async () => { state.terminalFocus.mockClear(); state.sessions = [...state.sessions, session("late", "Late", { projectName: "Lantern" })]; await act(async () => { view.rerender(cloneElement(view.shown, props)); }); await act(async () => { await new Promise(done => setTimeout(done, 50)); }); };
   };
   it.each([["wide", "note"], ["mobile", "note"], ["wide", "inbox"], ["mobile", "inbox"]] as const)("%s: an agent of a reload that comes late takes nothing from somebody who types in the %s, and is offered", async (layout, place) => {
     const arrive = await late(layout);
@@ -2751,8 +2751,9 @@ describe("the map as the page: nobody loses the way", () => {
     expect(covered()).toBe(false); expect(screen.getByTestId("terminal").textContent).toBe("late"); expect(screen.queryByText("Late is there now.")).toBeNull();
   });
   it("unlocking a computer beside the map does not stop the agent of a reload", async () => {
-    const arrive = await late("wide"), beside = document.body.appendChild(document.createElement("button")); beside.dataset.beside = "";
-    fireEvent.pointerDown(beside); fireEvent.click(beside); beside.remove();
+    const connect = vi.fn(), arrive = await late("wide", { onConnectWorkspaceBridge: connect, workspaceComputers: [
+      { bridgeId: "bridge-a", label: "Mac Studio", privateOnly: false, online: true, terminalGeneration: 0 }, { bridgeId: "locked", label: "Laptop", privateOnly: false, online: false, terminalGeneration: 0, needsUnlock: true }] });
+    const unlock = screen.getByRole("button", { name: "Unlock with passkey" }); fireEvent.pointerDown(unlock); fireEvent.click(unlock); expect(connect).toHaveBeenCalledOnce();
     await arrive(); expect(covered()).toBe(false); expect(screen.getByTestId("terminal").textContent).toBe("late");
   });
   it("letters typed on when the open agent goes are no commands of the map, until the line is closed", async () => {
@@ -2825,6 +2826,28 @@ describe("the map as the page: nobody loses the way", () => {
       const fresh = session("fresh", "Fresh"); state.sessions = [...state.sessions, fresh]; await act(async () => { made(fresh); }); await draw(page);
       expect(screen.getByTestId("terminal").textContent).toBe("next");
       fireEvent.click(within(screen.getByText("Fresh is there now.").parentElement!).getByRole("button", { name: "Open it" })); expect(screen.getByTestId("terminal").textContent).toBe("fresh");
+    });
+    it("an agent just created is offered to somebody who went on, and opens for somebody who waited", async () => {
+      useLayout("wide"); const page = await start();
+      for (const wait of [false, true]) {
+        let made = (_: Session) => {}; state.createSession.mockImplementationOnce(() => new Promise(done => { made = done; }));
+        fireEvent.click(screen.getByRole("button", { name: "New agent" })); fireEvent.click(await screen.findByRole("button", { name: "Submit new session" }));
+        if (!wait) fireEvent.keyDown(document.body, { key: "Shift" });
+        const fresh = session(`fresh-${wait}`, "Fresh"); state.sessions = [...state.sessions, fresh]; await act(async () => { made(fresh); }); await draw(page);
+        expect(covered()).toBe(!wait); expect(screen.queryByText("Fresh is there now.") === null).toBe(wait);
+      }
+      expect(screen.getByTestId("terminal").textContent).toBe("fresh-true");
+    });
+    it("a notification opens its agent behind an open dialog, and the keyboard stays in the field", async () => {
+      useLayout("wide"); vi.mocked(window.requestAnimationFrame).mockImplementation(run => { queueMicrotask(() => run(0)); return 1; });
+      const page = await start(), field = typeIn(await places["a dialog"]()); state.terminalFocus.mockClear();
+      await act(async () => { for (const run of [...listeners]) run({ data: { type: "ftown-open-session", sessionId: "boss" } } as MessageEvent); }); await draw(page);
+      expect(screen.getByTestId("terminal").textContent).toBe("boss"); expect(document.activeElement).toBe(field); expect(state.terminalFocus).not.toHaveBeenCalled();
+    });
+    it("a new version is a line beside the map", async () => {
+      useLayout("wide"); vi.stubEnv("FTOWN_UI_BUILD_ID", "old-build"); vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, json: async () => ({ buildId: "new-build" }) })));
+      try { await start(); expect(await screen.findByText("App update available")).toBeTruthy(); expect(screen.queryByRole("dialog")).toBeNull(); }
+      finally { vi.unstubAllEnvs(); vi.unstubAllGlobals(); }
     });
     it("a link whose agent comes late", async () => {
       useLayout("wide"); window.history.replaceState(null, "", "/dashboard?session=late"); const page = await start(); fireEvent.click(screen.getByRole("button", { name: "Menu" }));
