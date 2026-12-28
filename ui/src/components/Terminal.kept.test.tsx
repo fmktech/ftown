@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /** The terminal stays on the page while its computer is away and when it is connected anew. The real router, a stand-in for the connection. */
 import { createRef, type ComponentProps } from "react";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { Terminal as XTerm } from "@xterm/xterm";
 import { Terminal, type TerminalHandle } from "@/components/Terminal";
@@ -112,4 +112,10 @@ it("stays when the session has ended meanwhile, and does not grow over fifty rec
   for (let i = 0; i < 50; i++) { s.cut(); s.show(OFFLINE); const next = s.back(); await next.screen("$ "); expect(next.attached.size).toBe(1); }
   expect(s.container.querySelector(".xterm")).toBe(terminal); expect(s.container.querySelectorAll("*").length).toBe(parts);
   s.type("x"); await pass(50); s.cut(); s.show(OFFLINE); s.back({ isRunning: false }); await pass(100); expect(s.text()).toContain("$");
+});
+
+it("keeps text for a session chosen while the computer is offline, also under the same prompt, until the person sends it", async () => {
+  const s = await open("$ "); s.cut(); s.show(OFFLINE); s.show({ ...OFFLINE, sessionId: "s2" }); await pass(50); s.type("ls"); expect(screen.getByText("2 characters not sent")).toBeTruthy();
+  const next = s.back({ sessionId: "s2" }); await next.screen("$ ", "s2"); await pass(200); expect(next.sent).toEqual([]);
+  fireEvent.click(screen.getByRole("button", { name: "Send" })); expect(next.sent).toEqual(["ls"]);
 });

@@ -792,14 +792,14 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     // Typed on without a pause: it belongs to the text that waits. A stop key does not wait where the terminal works.
     const joins = shown && byHand && shown.held.goesOn && Date.now() - shown.typedAt <= RUN_MS && !isStopKey(data);
     if (shown && byHand && !shown.held.isSending) shown.typedAt = Date.now();
-    // A terminal that never showed a screen hands its input to the connection, which reports what it cannot send.
-    const opening = shown && this.isAttached(id) && !shown.ready && shown.before === null && shown.terminal.screen() === null;
+    // A terminal that never showed a screen hands its input to the connection, which reports what it cannot send. Not past text that waits.
+    const opening = shown && !shown.held.view && this.isAttached(id) && !shown.ready && shown.before === null && shown.terminal.screen() === null;
     // Input of a planned change keeps its order there. What is held already goes first.
     const change = this.handoverOf(id);
     const planned = shown && shown.held.view?.state !== 'holding' && (this.isPlanned(id, shown) || (this.isAttached(id) && change && !change.open.has(id) && (!shown.held.view || change.ready.has(id))));
     const alive = !!shown && !!this.silent.get(shown.bridgeId)?.alive?.has(id), stops = alive && isStopKey(data) && !shown.held.view;
     if (shown && !this.disposed && (joins || (!opening && !planned && !stops && !this.isReady(id, shown)))) {
-      if (byHand && !shown.held.add(data, alive)) this.dropped(id, [data]);
+      if (byHand && !shown.held.add(data, alive, !this.isAttached(id) && !this.silent.has(shown.bridgeId))) this.dropped(id, [data]);
       return;
     }
     // What is sent again was typed before what waits: it does not go past it.
