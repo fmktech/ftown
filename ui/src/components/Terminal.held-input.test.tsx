@@ -4,6 +4,7 @@ import { createRef, type ComponentProps } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { HeldInputNotice } from "@/components/HeldInputNotice";
+import { Terminal as XTerm } from "@xterm/xterm";
 import { Terminal, type TerminalHandle } from "@/components/Terminal";
 import type { TerminalDataHandlers, TerminalTransportApi } from "@/lib/direct-transport/contract";
 import { RUN_MS, WorkspaceTerminalTransport } from "@/lib/pq/workspace-terminal-transport";
@@ -14,12 +15,20 @@ beforeAll(() => {
 });
 afterEach(cleanup);
 
+/** xterm draws in slices, and a busy computer needs several: `drawn` waits until the terminal written to last has no work left. */
+const work = new WeakMap<XTerm, number>(), write = XTerm.prototype.write; let written: XTerm;
+XTerm.prototype.write = function (data, done) {
+  written = this; work.set(this, (work.get(this) ?? 0) + 1);
+  write.call(this, data, () => { work.set(this, work.get(this)! - 1); done?.(); });
+};
+const drawn = () => act(async () => { while (work.get(written)) await new Promise(next => setTimeout(next, 0)); });
+
 function connection() {
   let handlers: TerminalDataHandlers | undefined;
   const sent: string[] = [];
   const api = { subscribeTerminal: (_s: string, _b: string, h: TerminalDataHandlers) => { handlers = h; return () => {}; }, sendInput: (_s: string, data: string) => { sent.push(data); }, sendResize() {}, dispose() {},
     getMode: () => "local", getFallbackReason: () => null, onModeChange: () => () => {}, onBridgeReachabilityChange: () => () => {}, getDirectlyReachableBridgeIds: () => ["b1"], onDirectCommandBridgesChange: () => () => {} } as unknown as TerminalTransportApi;
-  return { api, sent, screen: (data: string) => act(async () => { handlers!.onScreen("\x1bc" + data); await new Promise(done => setTimeout(done, 20)); }) };
+  return { api, sent, screen: async (data: string) => { act(() => handlers!.onScreen("\x1bc" + data)); await drawn(); } };
 }
 const OFFLINE = { offlineNotice: "laptop is offline", isRunning: false };
 /** Shows a session with `$ ` on its screen, then takes the connection away as the dashboard does. */
