@@ -30,6 +30,8 @@ const REFRESH_RETRY_DELAYS_MS = [2_000, 5_000, 15_000];
 const AWAITED_ROSTER_RETRY_MS = 30_000;
 // While a bridge session is open the roster is fetched over it, with no hosted request.
 export const ROSTER_SESSION_REFRESH_MS = 5 * 60_000;
+/** The computers left the question unanswered which list they have. */
+export const ROSTER_SESSION_AGAIN_MS = 60_000;
 // Without one, each refresh dials the relay broker (one hosted request per bridge tried), so it is spaced widely; a
 // return to the page, a restore or connectivity coming back refreshes once that spacing has passed.
 export const ROSTER_BROKER_REFRESH_MS = 20 * 60_000;
@@ -184,6 +186,12 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
         if (open) {
           lastSessionRefresh = Date.now();
           const next = await open.rosterFromOpenSession(signal);
+          if (next === 'later') {
+            // Not over the broker: new connections would cost more than the list.
+            lastSessionRefresh = Date.now() - ROSTER_SESSION_REFRESH_MS + ROSTER_SESSION_AGAIN_MS - 1_000; // a timer may be a little early
+            retryTimer = window.setTimeout(() => void refresh(), ROSTER_SESSION_AGAIN_MS);
+            return;
+          }
           if (next && !signal.aborted) { acceptRoster(next); failures = 0; setWarning(''); return; }
           if (!retry && Date.now() - lastRefresh < ROSTER_BROKER_REFRESH_MS) return;
         }

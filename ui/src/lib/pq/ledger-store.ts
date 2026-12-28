@@ -1,4 +1,4 @@
-import { fromBase64Url } from "../../../../bridge/src/workspace/pq/bytes";
+import { concatBytes, fromBase64Url, toBase64Url } from "../../../../bridge/src/workspace/pq/bytes";
 import {
   ML_DSA_87_SIGNATURE_BYTES, ML_DSA_87_SPKI_PREFIX, advanceWorkspaceView, bundleSchema, mlDsa87Spki, mlKem1024Spki, verifyWorkspaceState,
   type LedgerHooks, type WorkspaceBundle, type WorkspaceSnapshot,
@@ -30,6 +30,15 @@ export class RosterQuarantinedError extends Error {
   }
 }
 
+/**
+ * Signatures this page has found right, by the hash of key, signature and message. The same list is verified several times at each opening,
+ * and it grows with every change of the workspace. Only the calculation is spared: the same three always give the same answer. What was
+ * found wrong is never kept, nothing is stored, and all other checks (order, content, lease) are made each time.
+ */
+const verified = new Set<string>();
+/** More than any list has entries. Then it begins anew. */
+export const VERIFIED_KEPT = 20_000;
+
 /** Ledger hooks that verify every ML-DSA-87 signature inline with the bundled implementation. */
 export function browserLedgerHooks(wasm: FtownTls): LedgerHooks {
   return {
@@ -42,9 +51,14 @@ export function browserLedgerHooks(wasm: FtownTls): LedgerHooks {
         raw = mlDsa87Spki(publicKey).subarray(ML_DSA_87_SPKI_PREFIX.length);
         sig = fromBase64Url(signature, ML_DSA_87_SIGNATURE_BYTES);
       } catch { throw new Error(INVALID_SIGNATURE); }
+      // Key and signature have a fixed length, so nothing can move from one part into another.
+      const seen = toBase64Url(wasm.sha256(concatBytes(raw, sig, message)));
+      if (verified.has(seen)) return;
       let ok = false;
       try { ok = wasm.mlDsa87.verify(raw, message, sig); } catch { ok = false; }
       if (!ok) throw new Error(INVALID_SIGNATURE);
+      if (verified.size >= VERIFIED_KEPT) verified.clear();
+      verified.add(seen);
     },
     now: () => Date.now(),
   };

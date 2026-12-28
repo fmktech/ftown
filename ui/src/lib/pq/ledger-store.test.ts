@@ -3,7 +3,9 @@ import path from "node:path";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { loadFtownTls } from "../../../wasm/ftown-tls/ftown-tls.node.mjs";
 import { DEVICES, ROSTERS, deviceKey } from "./device-store";
-import { acceptRosterUpdate, acceptStoredRoster, verifyRoster } from "./ledger-store";
+import { acceptRosterUpdate, acceptStoredRoster, browserLedgerHooks, verifyRoster } from "./ledger-store";
+import { ML_DSA_87_SPKI_PREFIX } from "../../../../bridge/src/workspace/pq/ledger-core";
+import { concatBytes, toBase64Url } from "../../../../bridge/src/workspace/pq/bytes";
 import { rosterFixtures, type RosterFixtures } from "./test-fixtures";
 import type { FtownTls } from "./wasm";
 
@@ -94,4 +96,28 @@ it("refuses a stored roster whose signature is wrong", async () => {
   record.bundle.lease.body.expiresAt += 1;
   stores[ROSTERS].set(key, record);
   await expect(accept(view)).rejects.toThrow("Invalid workspace signature");
+});
+
+it("calculates each signature once, and answers the same three again without it", async () => {
+  const view = viewOf(fixtures.genesis), calculate = vi.fn(wasm.mlDsa87.verify), counting = { ...wasm, sha256: wasm.sha256.bind(wasm), mlDsa87: { ...wasm.mlDsa87, verify: calculate } } as FtownTls;
+  expect(verifyRoster(fixtures.genesis, fixtures.workspaceId, counting).head).toBe(verifyRoster(fixtures.genesis, fixtures.workspaceId, wasm).head);
+  expect(calculate).not.toHaveBeenCalled();
+  // Time still counts: the same signed lease ends.
+  vi.useFakeTimers(); vi.setSystemTime(fixtures.genesis.lease.body.expiresAt + 1);
+  expect(await acceptStoredRoster(fixtures.workspaceId, view, counting)).toBeNull();
+});
+
+it("a signature found right says nothing about another key, another message or another signature, and one found wrong is not kept", () => {
+  const seed = (n: number) => new Uint8Array(32).fill(n), pub = (n: number) => wasm.mlDsa87.publicFromSeed(seed(n)), spki = (n: number) => toBase64Url(concatBytes(ML_DSA_87_SPKI_PREFIX, pub(n)));
+  const message = new Uint8Array([1, 2, 3]), other = new Uint8Array([1, 2, 4]), signature = toBase64Url(wasm.mlDsa87.sign(seed(1), message));
+  const calculate = vi.fn(wasm.mlDsa87.verify), hooks = browserLedgerHooks({ ...wasm, sha256: wasm.sha256.bind(wasm), mlDsa87: { ...wasm.mlDsa87, verify: calculate } } as FtownTls);
+  const wrong = "Invalid workspace signature", bent = (signature[0] === "A" ? "B" : "A") + signature.slice(1);
+  expect(() => hooks.verify(spki(1), other, signature)).toThrow(wrong); // before the right one
+  hooks.verify(spki(1), message, signature); hooks.verify(spki(1), message, signature); expect(calculate).toHaveBeenCalledTimes(2);
+  for (let i = 0; i < 2; i++) {
+    expect(() => hooks.verify(spki(2), message, signature)).toThrow(wrong);
+    expect(() => hooks.verify(spki(1), other, signature)).toThrow(wrong);
+    expect(() => hooks.verify(spki(1), message, bent)).toThrow(wrong);
+  }
+  expect(calculate).toHaveBeenCalledTimes(8); // the wrong ones are calculated each time
 });

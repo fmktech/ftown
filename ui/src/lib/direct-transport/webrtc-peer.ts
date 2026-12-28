@@ -86,6 +86,7 @@ export interface WebRtcPeerApi {
   sendInput(sessionId: string, data: string, typed?: boolean): void;
   inputSettled?(): Promise<boolean>;
   outputSettled?(): Promise<boolean>;
+  answers?(): Promise<boolean>;
   sendResize(sessionId: string, cols: number, rows: number): void;
   handleSignal(msg: SignalMessage): void;
   close(): void;
@@ -376,6 +377,7 @@ export class WebRtcPeer implements WebRtcPeerApi {
    * command has left; `answer` settles with the bridge's reply, or rejects with DirectUnsentError when it never left.
    */
   command(route: DirectCommandRoute, data: unknown, beforeSend?: () => void): DirectCommandHandle<ApplicationJson> {
+    this.inputs.lettersFirst();
     let markSent!: () => void;
     const sent = new Promise<void>(resolve => { markSent = resolve; });
     const answer = new Promise<ApplicationJson>((resolve, reject) => {

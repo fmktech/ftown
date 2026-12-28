@@ -57,6 +57,7 @@ import { attachPortForwarding } from './port-forward-links.js';
 import type { PortForwarder } from './port-forward.js';
 import { parsePeerLanAddressOverrides } from './peer-lan-address.js';
 import { WorkspacePeerSync } from './workspace/peer-sync.js';
+import { servedVersion } from './workspace/pq/member-list-mark.js';
 import { launchCapabilities, probeLaunchCapabilities } from './harness-registry.js';
 import { startAddressedListener, type AddressedSetup } from './direct-transport/addressed-setup.js';
 import { executeSecurePacket } from './security/bridge/execute.js';
@@ -766,8 +767,10 @@ program
       writers: inputWriters,
       onResize: (sid, cols, rows) => { handleClientResize(sid, cols, rows); },
       onAttach: attachDirectScreen,
+      onCatchUp: (sid, deliver) => terminalOutput.catchUp(sid, deliver),
       onCommand: { dispatch: message => serveDirectCommand(message), get observer() { return updateEffects; } },
     });
+    terminalManager.onEnding = sessionId => loopbackServer.sessionEnding(sessionId);
     // Fixed-address rung: a browser that remembers this bridge's address, port and certificate connects with no signaling at
     // all, so a bridge on the same network or VPN stays reachable without the relay. Connections land in the same peer manager,
     // where the encrypted hello decides what they may do. FTOWN_DIRECT_ADDRESS=0 turns the listener off.
@@ -1448,6 +1451,7 @@ program
       let result: CommandResponse | undefined;
       await createCommandHandler({ bridgeId, peerControl, hostResources, skills, dashboardEventPosition: () => localApiServer.dashboardEventPosition(), dashboardEvents: (after, epoch) => localApiServer.dashboardEvents(after, epoch), projectBoards, storageMoves, rememberedProjects: projectDirectory.list,
         discussionSession: findDiscussionSession, observeProject, security, sessionController, attentionStore, updates, updateEffects, pullRequestStatuses,
+        memberListMark: () => workspaceRuntime ? servedVersion(workspaceRuntime.snapshot, workspaceRuntime.identity.endpoint.id) : null,
         directAddress: () => addressed?.address() ?? null, localTicket: id => localDoor?.ticket(id) ?? null, loopbackPort: hookPort, pullRequestReview,
         modelRouting: () => modelRouting,
         sessionImages, hostClipboard: readHostClipboard, writeTerminal: (id, data) => runner.write(id, data),

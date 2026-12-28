@@ -10,6 +10,7 @@ import { RelayStreamMux, relayCarrier } from '../../../../bridge/src/workspace/p
 import { connectBrowserSession, connectPairingSession } from '../../../../bridge/src/workspace/pq/session-client';
 import { acceptRosterUpdate, acceptStoredRoster, loadRoster, RosterQuarantinedError, saveWorkspaceUnlock } from './ledger-store';
 import { deviceSigner } from './device-signer';
+import { earlySocket } from './early-socket';
 import { firstSession, type Way } from './first-session';
 import { dialLocal, localWay, noteLocalTry } from './local-dial';
 import type { StoredDevice } from './device-store';
@@ -17,12 +18,15 @@ import { turnedAway } from './open-tabs';
 import { askWeb, suspectOutage, webSilent } from './web-reach';
 import { loadPageWasm, type FtownTls } from './wasm';
 
-async function openRelay(wasm: FtownTls, workspaceId: string, namespace: string, id: string, secret: string, target: string, signal: AbortSignal) {
+async function openRelay(wasm: FtownTls, workspaceId: string, namespace: string, id: string, secret: string, target: string, signal: AbortSignal,
+  dialEarly?: typeof earlySocket) {
   signal.throwIfAborted();
   const peer = relayAddress(wasm, workspaceId, target);
   let mux: RelayStreamMux | undefined;
   let connected = false;
+  const early = dialEarly?.();
   const relay = new RelayClient({ brokerOrigin: location.origin, fetch: (input, init) => fetch(input, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, signal]) : signal }), peers: [peer],
+    ...(early && { websocket: early.websocket }),
     identity: { namespace, peer: relayAddress(wasm, workspaceId, id), secret }, onState(state) {
       if (state === 'connected') connected = true;
       if (connected && state !== 'connected') mux?.disconnect();
@@ -35,6 +39,7 @@ async function openRelay(wasm: FtownTls, workspaceId: string, namespace: string,
   };
   const close = () => {
     if (closing) return closing;
+    early?.drop();
     window.removeEventListener('pagehide', pageHidden);
     signal.removeEventListener('abort', close);
     const timeout = setTimeout(() => relay.close(), 2000);
@@ -123,7 +128,7 @@ export function rosterArrived(roster: WorkspaceSnapshot): void {
 }
 
 /** A stored roster whose lease ends sooner than this is fetched again before anything is opened with it. */
-const LEASE_LEFT_MS = 10 * 60_000;
+export const LEASE_LEFT_MS = 10 * 60_000;
 
 /**
  * The local way waits this long for the relay, or until that has failed. With internet everything stays as it is, the relay as the reserve
@@ -177,7 +182,7 @@ async function verifiedDeviceLink(device: StoredDevice, target: WorkspaceMember,
   let relayFailed = () => {};
   const noRelay = new Promise<void>(resolve => { relayFailed = resolve; });
   const relay: Way = { ended: () => relayFailed(), open: attempt => dialWhileGrantPublishes(
-    () => openRelay(wasm, workspaceId, namespace, device.endpoint.endpoint.id, device.relaySecret, bridge.id, attempt), attempt, roster.leaseUntil) };
+    () => openRelay(wasm, workspaceId, namespace, device.endpoint.endpoint.id, device.relaySecret, bridge.id, attempt, earlySocket), attempt, roster.leaseUntil) };
   const near = reach === 'relay' ? null : localWay(bridge.id);
   if (!near && reach !== 'relay') noteLocalTry(bridge.id, 'no-address');
   let direct = false;

@@ -7,6 +7,7 @@ test('handoff is a control operation on one session', () => {
   assert.equal(classifyCommand('handoff_session', { sessionId: 'session' }).permission, 'control');
   assert.throws(() => classifyHttp('GET', '/api/sessions/session/handoff'), { code: 'permission_denied' });
   assert.throws(() => classifyCommand('not_a_command'), { code: 'permission_denied' });
+  assert.deepEqual(classifyCommand('get_member_list_mark', { bridgeId: 'bridge' }), { permission: 'read', mutating: false, operation: 'get_member_list_mark', sessionId: null });
 });
 
 test('dashboard reads classify exact initial/chunk/summary payloads and deny malformed variants', () => {
@@ -106,6 +107,7 @@ test('actual operations determine permission and unknown methods/routes/frames d
   assert.equal(classifyCommand('bridge_exec', { mutating: false }).permission, 'control');
   assert.equal(classifyCommand('security_devices').permission, 'admin');
   assert.equal(classifyTerminal('attach').permission, 'read');
+  assert.equal(classifyTerminal('settle').permission, 'read');
   assert.equal(classifyTerminal('input').permission, 'control');
   assert.equal(classifyTerminal('resize').permission, 'control');
   for (const [method, path] of [

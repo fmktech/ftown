@@ -250,12 +250,15 @@ export class SecureEndpointRuntime {
    * - one success makes the bridge ready;
    * - a failure marks it offline only when it is the last word: no other handshake is still in flight, and none has succeeded since
    *   this one started (a relay hello that times out after a direct channel connected must not blink a working bridge offline);
+   * - when its channel closes (`ended`) it fails at once: nobody waits for an answer that cannot come;
    * - a failed direct attempt never downgrades a ready bridge: it is one more route, and says nothing about the relay.
    */
-  async handshake(bridgeId: string, channel: string, transmit: SecureTransmit, timeoutMs?: number): Promise<void> {
+  async handshake(bridgeId: string, channel: string, transmit: SecureTransmit, timeoutMs?: number, ended?: AbortSignal): Promise<void> {
     const peer = this.usable(bridgeId);
     const challenge = gzipHandshakeToken(crypto.randomUUID());
     const waiting = this.pending(this.welcomes, challenge, bridgeId, channel, timeoutMs);
+    const end = () => this.rejectPending(this.welcomes, challenge, new Error("The channel of the handshake closed"));
+    if (ended?.aborted) end(); else ended?.addEventListener("abort", end, { once: true });
     const direct = channel.startsWith("direct:");
     const successesAtStart = this.handshakeSuccesses.get(bridgeId) ?? 0;
     this.handshakesInFlight.set(bridgeId, (this.handshakesInFlight.get(bridgeId) ?? 0) + 1);
@@ -268,6 +271,7 @@ export class SecureEndpointRuntime {
       this.epochs.set(bridgeId, epoch);
       this.handshakeSuccesses.set(bridgeId, (this.handshakeSuccesses.get(bridgeId) ?? 0) + 1);
     } catch (error) { failure = { error }; }
+    ended?.removeEventListener("abort", end);
     const others = (this.handshakesInFlight.get(bridgeId) ?? 1) - 1;
     if (others > 0) this.handshakesInFlight.set(bridgeId, others); else this.handshakesInFlight.delete(bridgeId);
     if (!failure) { this.setState(bridgeId, "ready"); return; }

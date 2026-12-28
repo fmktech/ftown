@@ -27,11 +27,13 @@ export class JoinedOutput {
   private full = false;
   private readonly now: () => number;
 
-  /** `write` puts output on its way and reports each message with `sent`. The others are test seams. */
-  constructor(private readonly write: (sessionId: string, data: string) => void, private readonly seams: { now?(): number; later?(ms: number, run: () => void): () => void } = {}) {
+  /** `write` puts output on its way and reports each message with `sent`. `apart`: instead of APART_MS. The others are test seams. */
+  constructor(private readonly write: (sessionId: string, data: string) => void, private readonly seams: { apart?(): number; now?(): number; later?(ms: number, run: () => void): () => void } = {}) {
     this.now = seams.now ?? (() => performance.now());
     this.countedAt = this.now();
   }
+
+  private get apart(): number { return this.seams.apart?.() ?? APART_MS; }
 
   push(sessionId: string, data: string): void {
     let entry = this.waiting.get(sessionId);
@@ -54,6 +56,8 @@ export class JoinedOutput {
    */
   flush(): void { while (this.waiting.size) this.send(this.waiting.keys().next().value!); }
 
+  has(sessionId: string): boolean { return this.waiting.has(sessionId); }
+
   /** A new screen has all that waits, or the page has left this terminal. */
   forget(sessionId: string): void { this.waiting.delete(sessionId); }
   detach(sessionId: string): void { this.forget(sessionId); this.typedUntil.delete(sessionId); }
@@ -65,7 +69,7 @@ export class JoinedOutput {
 
   private count(): void {
     const now = this.now();
-    this.allowed = Math.min(AT_ONCE, this.allowed + (now - this.countedAt) / APART_MS);
+    this.allowed = Math.min(AT_ONCE, this.allowed + (now - this.countedAt) / this.apart);
     this.countedAt = now;
   }
 
@@ -74,7 +78,7 @@ export class JoinedOutput {
     this.count();
     if (!this.waiting.size || this.allowed <= 1 - EARLY) return undefined;
     const now = this.now(), [oldest, { since }] = this.waiting.entries().next().value!;
-    if (this.allowed >= 1 || now - since >= (this.waiting.size + TURNS) * APART_MS) return oldest;
+    if (this.allowed >= 1 || now - since >= (this.waiting.size + TURNS) * this.apart) return oldest;
     return [...this.waiting.keys()].find(sessionId => now <= (this.typedUntil.get(sessionId) ?? -Infinity));
   }
 
@@ -83,7 +87,7 @@ export class JoinedOutput {
       const next = this.next();
       if (next !== undefined) { this.send(next); continue; }
       // Whole milliseconds: a rest too small for the clock would never pass.
-      this.stopWaiting ??= this.later(Math.ceil(Math.max(0.1, Math.min(1, 1 - this.allowed)) * APART_MS), () => { this.stopWaiting = undefined; this.goOn(); });
+      this.stopWaiting ??= this.later(Math.ceil(Math.max(0.1, Math.min(1, 1 - this.allowed)) * this.apart), () => { this.stopWaiting = undefined; this.goOn(); });
       return;
     }
   }

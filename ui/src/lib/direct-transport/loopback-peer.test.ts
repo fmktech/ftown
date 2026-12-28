@@ -185,6 +185,51 @@ describe('encrypted loopback peer', () => {
   });
 });
 
+describe('whether everything printed before has come', () => {
+  async function connected(settles?: true) {
+    const f = await fixture(); f.socket.open(); await f.connecting;
+    const say = (data: { kind: string } & Record<string, unknown>) => f.respond({ type: 'application', route: { kind: 'terminal', sessionId: '', frameType: data.kind, pairId: f.pairId }, data, mcp: null }, 'application');
+    if (settles) { await say({ kind: 'capabilities', commands: true, settles }); await vi.waitFor(() => expect(f.received).toHaveLength(1)); expect(f.received[0]!.data).toEqual({ kind: 'settle', id: 0 }); }
+    f.received.length = 0;
+    const kinds = () => f.received.map(app => app.data);
+    return { ...f, say, kinds };
+  }
+  const state = (promise: Promise<boolean>) => { const seen: { is?: boolean } = {}; void promise.then(is => { seen.is = is; }); return seen; };
+
+  it('asks a computer that knows the question by its number, and a ping proves only that it answers', async () => {
+    const f = await connected(true), one = state(f.peer.outputSettled()), two = state(f.peer.outputSettled()), alive = state(f.peer.answers());
+    await vi.waitFor(() => expect(f.kinds()).toEqual([{ kind: 'settle', id: 1 }, { kind: 'settle', id: 2 }, { kind: 'ping' }]));
+    await f.say({ kind: 'settled', id: 0 }); await f.say({ kind: 'pong' });
+    await vi.waitFor(() => expect(alive.is).toBe(true)); expect([one.is, two.is]).toEqual([undefined, undefined]);
+    await f.say({ kind: 'settled', id: 2 }); await vi.waitFor(() => expect(two.is).toBe(true)); expect(one.is).toBeUndefined();
+    f.peer.close(); await vi.waitFor(() => expect(one.is).toBe(false));
+    await expect(f.peer.outputSettled()).resolves.toBe(false); f.runtime.dispose();
+  });
+
+  it('answers a question inside output once, also for a terminal that was left, and nothing without a question', async () => {
+    const f = await connected(true);
+    const output = (kind: string, more: object) => f.respond({ type: 'application', route: { kind: 'terminal', sessionId: 'left', frameType: kind, pairId: f.pairId }, data: { kind, sessionId: 'left', data: 'x', seq: 1, ...more }, mcp: null }, 'application');
+    await output('output', {}); await output('output', { ask: true }); await output('screen', { ask: true }); await f.say({ kind: 'ping' });
+    await vi.waitFor(() => expect(f.kinds()).toEqual([{ kind: 'pong' }, { kind: 'pong' }, { kind: 'pong' }]));
+    f.peer.close(); f.runtime.dispose();
+  });
+
+  it('gives up when the screen does not come, and the connection stays', async () => {
+    const f = await connected(true); vi.useFakeTimers(); const asked = state(f.peer.outputSettled());
+    await vi.advanceTimersByTimeAsync(14_999); expect(asked.is).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1); expect(asked.is).toBe(false); expect(f.socket.readyState).toBe(1);
+    f.peer.close(); f.runtime.dispose();
+  });
+
+  it('asks an older computer with a ping, and sends it nothing it does not know', async () => {
+    const f = await connected(), asked = state(f.peer.outputSettled());
+    await f.say({ kind: 'capabilities', commands: true });
+    await vi.waitFor(() => expect(f.kinds()).toEqual([{ kind: 'ping' }])); expect(asked.is).toBeUndefined();
+    await f.say({ kind: 'pong' }); await vi.waitFor(() => expect(asked.is).toBe(true));
+    expect(f.kinds()).toHaveLength(1); f.peer.close(); f.runtime.dispose();
+  });
+});
+
 describe('dashboard commands on the encrypted loopback peer', () => {
   const capabilities = (f: Awaited<ReturnType<typeof fixture>>) => f.respond({ type: 'application', mcp: null,
     route: { kind: 'terminal', sessionId: '', frameType: 'capabilities', pairId: f.pairId }, data: { kind: 'capabilities', commands: true } }, 'application');
@@ -236,6 +281,22 @@ describe('dashboard commands on the encrypted loopback peer', () => {
     expect(f.received.map(app => app.route.kind === 'terminal' ? app.route.frameType : app.route.kind === 'command' ? app.route.requestId : '?'))
       .toEqual(['attach', 'order-one', 'input', 'ping', 'order-two']);
     first.answer.catch(() => {}); second.answer.catch(() => {});
+    f.peer.close(); f.runtime.dispose();
+  });
+
+  it('a command goes behind letters that waited for more', async () => {
+    const f = await fixture(); f.socket.open(); await f.connecting;
+    const writer = new InputWriter({ screen: () => null, place: () => 0, notWritten() {}, lost() {}, changed() {} }), text = 'abcdefghijklmnopqrstuv';
+    f.peer.attach('session-one', { onOutput: vi.fn(), onScreen: vi.fn(), writer });
+    await f.respond({ type: 'application', route: { kind: 'terminal', frameType: 'capabilities', sessionId: '', pairId: f.pairId }, data: { kind: 'capabilities', commands: true, numberedInput: true }, mcp: null }, 'application');
+    await vi.waitFor(() => expect(f.received).toHaveLength(1)); const { writer: id, a } = f.received[0].data as { writer: string; a: number };
+    await f.respond({ type: 'application', route: { kind: 'terminal', frameType: 'written', sessionId: 'session-one', pairId: f.pairId }, data: { kind: 'written', sessionId: 'session-one', writer: id, a, n: 0 }, mcp: null }, 'application');
+    await vi.waitFor(() => { expect(writer.numbers).toBe(true); });
+    for (const letter of text) f.peer.sendInput('session-one', letter);
+    const { sent, answer } = f.peer.command(route('behind'), { type: 'list_sessions', requestId: 'behind', payload: {} }); answer.catch(() => {}); await sent;
+    const order = () => f.received.map(app => app.route.kind === 'command' ? 'command' : (app.data as { kind: string; data?: string }).kind === 'input' ? (app.data as { data: string }).data : '').filter(Boolean);
+    await vi.waitFor(() => { expect(order()).toContain('command'); });
+    expect(order()).toEqual([...text.slice(0, 16), text.slice(16), 'command']);
     f.peer.close(); f.runtime.dispose();
   });
 

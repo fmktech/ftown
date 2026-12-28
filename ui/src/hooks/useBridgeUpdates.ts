@@ -5,7 +5,9 @@ import type { Command, CommandResponse } from "@/types";
 import type { BridgeUpdateStatus, BridgeUpdateAccepted, BridgeUpdateOperation, GetBridgeUpdatePayload, UpdateBridgePayload } from "../../../bridge/src/update-protocol";
 
 type Send = (command: Command) => Promise<CommandResponse>;
-export type UpdateView = { status: BridgeUpdateStatus | null; lastKnownVersion?: string; loading: boolean; message: string | null; operation: { id: string; target: string } | null; complete: boolean };
+export type UpdateView = { status: BridgeUpdateStatus | null; lastKnownVersion?: string; loading: boolean; message: string | null; operation: { id: string; target: string } | null; complete: boolean;
+  /** No useful answer for minutes since an update was started here. The words about it stand while the computer is asked again; with `byHand` they name the setup by hand. */
+  silent?: boolean; byHand?: boolean };
 const empty = (): UpdateView => ({ status: null, loading: false, message: null, operation: null, complete: false });
 const obj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const version = (v: unknown): v is string => typeof v === "string" && v.length <= 100 && /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(v);
@@ -60,6 +62,27 @@ function accepted(value: unknown, bridgeId: string, operationId: string, target:
  */
 export const UPDATE_STATUS_FRESH_MS = 10 * 60_000;
 
+/** How often a computer is asked while something is expected of it. */
+export const UPDATE_LOOK_MS = 3_000;
+/**
+ * An update usually ends within seconds. A slow computer can be silent for about nine minutes and still finish, or go back to the old
+ * version by itself, so an upgrade by hand is not named before that.
+ */
+const SILENCE: readonly [ms: number, words: string][] = [
+  [10 * 60_000, "The update may have failed. If the selected computer does not come back, set ftown up by hand as described below."],
+  [3 * 60_000, "No answer from the selected computer for 3 minutes. The update may still be running, or it may have failed. This page keeps checking."],
+];
+/** For so long a computer that is connected, but not ready for commands yet, is asked again. */
+const STARTING_MS = 60_000;
+const UNAVAILABLE = "Update information unavailable. The selected computer may need a manual ftown upgrade.";
+
+/** Time that passed while the page was awake: a look that comes late says nothing about the time before it. */
+class AwakeTime {
+  ms = 0;
+  constructor(private at: number) {}
+  look(now: number): number { this.ms += Math.max(0, Math.min(now - this.at, 2 * UPDATE_LOOK_MS)); this.at = now; return this.ms; }
+}
+
 /** Owns request coalescing, generation fences and one-shot mutation reconciliation. */
 export class BridgeUpdatesController {
   private values = new Map<string, UpdateView>();
@@ -68,6 +91,10 @@ export class BridgeUpdatesController {
   private reads = new Map<string, Promise<void>>();
   /** When each bridge last gave a valid status, for `checkIfStale`. Cleared when the bridge leaves the active set. */
   private answeredAt = new Map<string, number>();
+  /** Since the last useful answer, for computers with an update that was started here. */
+  private silence = new Map<string, AwakeTime>();
+  /** Since the first answer of a computer that was not ready for commands. Kept until it gives another answer or leaves. */
+  private starting = new Map<string, AwakeTime>();
   private disposed = false;
   constructor(private readonly send: Send, private readonly changed: () => void, private readonly uuid: () => string = () => crypto.randomUUID(),
     private readonly now: () => number = () => Date.now()) {}
@@ -77,15 +104,15 @@ export class BridgeUpdatesController {
   setActive(ids: readonly string[]): string[] {
     const next = new Set(ids);
     for (const id of this.active) if (!next.has(id)) {
-      this.epochs.set(id, (this.epochs.get(id) ?? 0) + 1); this.reads.delete(id); this.answeredAt.delete(id);
-      const old = this.get(id); this.put(id, { ...old, status: null, loading: false, message: old.operation ? "Reconnecting to check update status." : "Computer offline or not approved." });
+      this.epochs.set(id, (this.epochs.get(id) ?? 0) + 1); this.reads.delete(id); this.answeredAt.delete(id); this.starting.delete(id);
+      const old = this.get(id); this.put(id, { ...old, status: null, loading: false, message: !old.operation ? "Computer offline or not approved." : old.silent ? old.message : "Reconnecting to check update status." });
     }
     const joined = [...next].filter(id => !this.active.has(id));
     for (const id of joined) this.epochs.set(id, (this.epochs.get(id) ?? 0) + 1);
     this.active = next;
     return joined;
   }
-  dispose() { this.disposed = true; this.active.clear(); this.reads.clear(); this.answeredAt.clear(); }
+  dispose() { this.disposed = true; this.active.clear(); this.reads.clear(); this.answeredAt.clear(); this.silence.clear(); this.starting.clear(); }
   /** A background read: skipped while the last valid answer is younger than `UPDATE_STATUS_FRESH_MS`. */
   checkIfStale(bridgeId: string): Promise<void> {
     const answered = this.answeredAt.get(bridgeId);
@@ -93,6 +120,35 @@ export class BridgeUpdatesController {
     return this.check(bridgeId);
   }
   activate() { this.disposed = false; }
+  /** Every `UPDATE_LOOK_MS`. Counts also for a computer that is away or leaves a question open. */
+  look(): void {
+    const now = this.now();
+    for (const [id, silence] of this.silence) {
+      const ms = silence.look(now), words = SILENCE.find(([from]) => ms >= from)?.[1];
+      if (words && this.get(id).message !== words) this.put(id, { ...this.get(id), status: null, silent: true, byHand: words === SILENCE[0][1], message: words });
+      void this.check(id);
+    }
+    for (const [id, starting] of this.starting) {
+      if (this.silence.has(id) || starting.ms >= STARTING_MS) continue;
+      if (starting.look(now) < STARTING_MS) void this.check(id);
+      else this.put(id, { ...this.get(id), loading: false, message: UNAVAILABLE });
+    }
+  }
+  /** A question that brought no status. */
+  private unanswered(id: string, response?: CommandResponse) {
+    const view = this.get(id);
+    if (response && responseCode(response) === "permission_denied") {
+      this.starting.delete(id); if (view.operation) this.silence.set(id, new AwakeTime(this.now()));
+      return this.put(id, { ...view, status: null, loading: false, silent: false, byHand: false, message: "This device cannot read update information for the selected computer." });
+    }
+    // While an update runs this is no verdict: the computer restarts. `look` tells when it takes too long.
+    if (view.operation) return this.put(id, { ...view, loading: false });
+    // The bare word comes only from a computer that has just started, never from one that is too old to know the question.
+    const starting = response?.error === "bridge_offline" && (this.starting.get(id) ?? new AwakeTime(this.now()));
+    if (starting) this.starting.set(id, starting); else this.starting.delete(id);
+    const again = starting && starting.ms < STARTING_MS;
+    this.put(id, { ...view, status: null, loading: !!again, message: again ? "The selected computer does not answer yet. ftown asks again." : UNAVAILABLE });
+  }
   async check(bridgeId: string, refresh = false): Promise<void> {
     if (this.disposed || !this.active.has(bridgeId)) return;
     const pending = this.reads.get(bridgeId); if (pending) return pending;
@@ -104,17 +160,18 @@ export class BridgeUpdatesController {
         const response = await this.send({ type: "get_bridge_update", requestId: this.uuid(), payload });
         if (this.disposed || !this.active.has(bridgeId) || this.epochs.get(bridgeId) !== epoch) return;
         const status = response.success ? parseBridgeUpdateStatus(response.data, bridgeId) : null;
-        if (!status) { this.put(bridgeId, { ...this.get(bridgeId), status: null, loading: false, message: responseCode(response) === "permission_denied" ? "This device cannot read update information for the selected computer." : "Update information unavailable. The selected computer may need a manual ftown upgrade." }); return; }
-        this.answeredAt.set(bridgeId, this.now());
+        if (!status) return this.unanswered(bridgeId, response);
+        this.answeredAt.set(bridgeId, this.now()); this.starting.delete(bridgeId);
         const prior = this.get(bridgeId);
         const op = prior.operation;
         const match = op && status.operation?.id === op.id && status.operation.targetVersion === op.target;
         const complete = Boolean(match && status.operation?.phase === "succeeded" && status.currentVersion === op?.target);
         const failed = Boolean(match && status.operation?.phase === "failed");
+        if (op && !complete && !failed) this.silence.set(bridgeId, new AwakeTime(this.now())); else this.silence.delete(bridgeId);
         this.put(bridgeId, { status, lastKnownVersion: status.currentVersion, loading: false, operation: complete || failed ? null : op, complete,
           message: complete ? "Update completed and the computer reconnected." : failed ? (status.operation?.error ? null : "Update failed. Follow the manual setup instructions below.") : op ? "Checking the update and reconnection." : null });
       } catch {
-        if (!this.disposed && this.active.has(bridgeId) && this.epochs.get(bridgeId) === epoch) this.put(bridgeId, { ...this.get(bridgeId), status: null, loading: false, message: "Update information unavailable. The selected computer may need a manual ftown upgrade." });
+        if (!this.disposed && this.active.has(bridgeId) && this.epochs.get(bridgeId) === epoch) this.unanswered(bridgeId);
       }
     })();
     this.reads.set(bridgeId, request);
@@ -125,6 +182,7 @@ export class BridgeUpdatesController {
     if (!this.active.has(bridgeId) || view.operation || !status?.canUpdate || status.blockedReason !== null || status.availability !== "available" || !status.latestVersion) return;
     const operation = { id: this.uuid(), target: status.latestVersion };
     const epoch = this.epochs.get(bridgeId);
+    this.silence.set(bridgeId, new AwakeTime(this.now()));
     this.put(bridgeId, { ...view, operation, complete: false, message: "Requesting update…" });
     const payload: UpdateBridgePayload = { bridgeId, targetVersion: operation.target, operationId: operation.id };
     try {
@@ -133,6 +191,7 @@ export class BridgeUpdatesController {
       if (response.success && accepted(response.data, bridgeId, operation.id, operation.target)) {
         this.put(bridgeId, { ...this.get(bridgeId), operation, message: "Update requested. Waiting for the computer to reconnect." });
       } else if (!response.success && rejected.has(responseCode(response))) {
+        this.silence.delete(bridgeId);
         this.put(bridgeId, { ...this.get(bridgeId), operation: null, message: responseCode(response) === "permission_denied" ? "This device does not have control permission for the selected computer." : responseCode(response) === "node_incompatible" ? "Upgrade Node on the selected computer before updating ftown." : "Update could not be started. Check the status and manual instructions." });
       } else this.put(bridgeId, { ...this.get(bridgeId), operation, message: "Update outcome is uncertain. Checking status before any retry." });
     } catch {
@@ -149,15 +208,16 @@ export function useBridgeUpdates(send: Send, activeIds: readonly string[]) {
   const controller = useMemo(() => new BridgeUpdatesController(command => sendRef.current(command), () => render(n => n + 1)), []);
   const key = [...activeIds].sort().join("\0");
   useEffect(() => { controller.activate(); return () => controller.dispose(); }, [controller]);
+  // By itself, so that computers that come and go do not hold it up.
+  useEffect(() => { const timer = setInterval(() => controller.look(), UPDATE_LOOK_MS); return () => clearInterval(timer); }, [controller]);
   useEffect(() => {
     const ids = key ? key.split("\0") : [];
     // Only a bridge that just became reachable is read here: another bridge coming or going must not re-read the rest.
     controller.setActive(ids).forEach(id => void controller.check(id));
     const periodic = setInterval(() => ids.forEach(id => void controller.checkIfStale(id)), 60_000);
-    const active = setInterval(() => ids.forEach(id => { if (controller.get(id).operation) void controller.check(id); }), 3_000);
     const visible = () => { if (document.visibilityState === "visible") ids.forEach(id => void controller.checkIfStale(id)); };
     document.addEventListener("visibilitychange", visible);
-    return () => { clearInterval(periodic); clearInterval(active); document.removeEventListener("visibilitychange", visible); };
+    return () => { clearInterval(periodic); document.removeEventListener("visibilitychange", visible); };
   }, [controller, key]);
   return controller;
 }

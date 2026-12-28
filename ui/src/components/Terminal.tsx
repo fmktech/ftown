@@ -8,7 +8,7 @@ import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { TokenUsage } from "@/hooks/useSessionEvents";
 import { ShellType, SessionUsage } from "@/types";
 import { useTerminal } from "@/hooks/useTerminal";
-import { type HeldInputView, FallbackReason, TerminalSize, TerminalTransportApi, TerminalTransportMode } from "@/lib/direct-transport/contract";
+import { type HeldInputView, FallbackReason, TerminalInputNotice, TerminalSize, TerminalTransportApi, TerminalTransportMode } from "@/lib/direct-transport/contract";
 import { formatTokens, formatUsage, formatUsageDetail } from "@/lib/format-usage";
 import { isTypedInput } from "@/lib/direct-transport/input-confirmation";
 import { terminalBufferText } from "@/lib/terminal-text";
@@ -23,6 +23,7 @@ import { HeldInputNotice } from "./HeldInputNotice";
 import { HarnessIcon } from "./HarnessIcon";
 import { PullRequestLink } from "./PullRequestLink";
 import { SCREEN_REDRAWN, SCREEN_RESET } from "@ftown/protocol/terminal-screen";
+import { noteSkippedOutput } from "@/lib/skipped-output-note";
 import "@xterm/xterm/css/xterm.css";
 
 export interface TerminalHandle {
@@ -127,6 +128,8 @@ const INPUT_NOTICES = {
   lost: "Your last input may not have arrived",
   unsent: "Not connected: your input was not sent",
 };
+const inputNoticeText = (notice: TerminalInputNotice) => typeof notice === "string" ? INPUT_NOTICES[notice]
+  : `Not sent in time: ${notice.dropped.toLocaleString("en-US")} ${notice.dropped === 1 ? "character was" : "characters were"} dropped.`;
 
 const transportModeBadge = (mode: TerminalTransportMode, workspacePath?: string): TransportModeBadgeConfig => mode === 'local' && workspacePath
   ? { ...TRANSPORT_MODE_BADGES.local, label: workspacePath, title: 'Authenticated workspace terminal' }
@@ -263,7 +266,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
       screen: () => xtermRef.current && drawnRef.current ? screenState(xtermRef.current) : null,
       drawn: done => { xtermRef.current?.write("", done); },
       heldInput: setHeld,
-      unsent: () => noteUnsentRef.current(),
+      unsent: notice => noteUnsentRef.current(notice),
     });
     return () => { hide(); setHeld(null); };
   }, [liveTransport, sessionId, bridgeId]);
@@ -484,6 +487,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
 
     const container = containerRef.current;
     const copyDisposable = term.parser.registerOscHandler(52, (data) => { copyRequestRef.current(data); return true; });
+    noteSkippedOutput(term); // ends with the terminal
     replayingRef.current = false;
 
     const onUse = () => { lastUseRef.current = Date.now(); };
@@ -810,7 +814,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
           className="scanlines"
           style={{ position: "absolute", inset: 0, touchAction: "none" }}
         />
-        {sessionId && <TerminalClipboardNotices input={inputNotice && INPUT_NOTICES[inputNotice]} paste={clipboard?.pasteNotice ?? null} copy={clipboard ? copyNotice : null}
+        {sessionId && <TerminalClipboardNotices input={inputNotice && inputNoticeText(inputNotice)} paste={clipboard?.pasteNotice ?? null} copy={clipboard ? copyNotice : null}
           onHideInput={dismissInputNotice} onHidePaste={hidePasteNotice} onHideCopy={hideCopyNotice} onCopy={text => void copyFromTerminal(text)} />}
         {sessionId && held && liveTransport && <HeldInputNotice key={sessionId} view={held} text={() => liveTransport.heldText?.(sessionId) ?? ""}
           onSend={() => liveTransport.sendHeld?.(sessionId)} onDiscard={() => liveTransport.discardHeld?.(sessionId)} onCopy={text => void copyFromTerminal(text)} />}
