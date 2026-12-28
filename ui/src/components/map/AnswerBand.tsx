@@ -29,6 +29,7 @@ export function AnswerBand({ sessionId, entries, look, describeClosed, onDismiss
   const { kept, onDraft } = useKeptDrafts(entries, describeClosed);
   const all = [...entries, ...kept.filter(entry => entry.session.id === sessionId)];
   const [openFor, setOpenFor] = useState<string | null>(null), [chosen, setChosen] = useState<string | null>(null);
+  const [writing, setWriting] = useState<string | null>(null);
   const [result, setResult] = useState<{ sessionId: string; message: string } | null>(null);
   const panelId = useId(), toggle = useRef<HTMLButtonElement>(null), panel = useRef<HTMLDivElement>(null), hadFocus = useRef(false);
   useEffect(() => { if (!result) return; const timer = setTimeout(() => setResult(null), SHOW_RESULT_MS); return () => clearTimeout(timer); }, [result]);
@@ -40,17 +41,25 @@ export function AnswerBand({ sessionId, entries, look, describeClosed, onDismiss
     hadFocus.current = false;
     if (document.activeElement === document.body) { if (toggle.current) toggle.current.focus(); else onTerminal(); }
   });
+  // A phone's keyboard leaves little room: the button that sends stays in view while somebody writes.
+  const showSend = () => { if (document.activeElement?.tagName === "TEXTAREA" && panel.current?.contains(document.activeElement)) panel.current.querySelector("[type=submit]")?.scrollIntoView?.({ block: "nearest" }); };
+  useEffect(() => {
+    if (!open || !panel.current || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(showSend); observer.observe(panel.current);
+    return () => observer.disconnect();
+  }, [open, itemKey]);
   const said = result?.sessionId === sessionId ? result.message : null;
   if (!entry) return said ? <div className="m2 m2-band-host" data-look={look}><p className="m2-band-result" role="status">{said}</p></div> : null;
 
   const { notice } = entry, withParent = isWithParent(notice), question = !!notice.prompt;
   const text = notice.prompt?.questions[0]?.question ?? (notice.message || notice.title);
-  const fold = () => { hadFocus.current = false; setOpenFor(null); onTerminal(); };
+  const fold = () => { hadFocus.current = false; setOpenFor(null); setWriting(null); onTerminal(); };
   return (
-    <section className="m2 m2-band-host" data-look={look} aria-label={question ? "Open question" : "Open message"}
+    <section className="m2 m2-band-host" data-look={look} data-writing={(open && writing === itemKey) || undefined} aria-label={question ? "Open question" : "Open message"}
       onKeyDown={event => { if (open && event.key === "Escape" && !event.nativeEvent.isComposing) { event.stopPropagation(); fold(); } }}>
       {said && <p className="m2-band-result" role="status">{said}</p>}
-      <div ref={panel} id={panelId} className="m2-band-panel" hidden={!open} onFocus={() => { hadFocus.current = true; }}>
+      <div ref={panel} id={panelId} className="m2-band-panel" hidden={!open} onInput={() => requestAnimationFrame(showSend)}
+        onFocus={event => { hadFocus.current = true; if (event.target.tagName === "TEXTAREA") setWriting(itemKey); showSend(); }}>
         <InboxItemBody key={itemKey} layout="card" hideOpenSession entry={entry} onDraft={onDraft} onDismiss={onDismiss} onReply={onReply} onOpenSession={fold}
           onAnswer={async (item, answers) => { const done = await onAnswer(item, answers); if (done.ok) setResult({ sessionId: item.session.id, message: done.message }); return done; }} />
       </div>

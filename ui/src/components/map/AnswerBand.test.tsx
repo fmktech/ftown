@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { Session } from "@/types";
 import { AttentionDraftsProvider } from "../AttentionDrafts";
@@ -41,6 +41,20 @@ it("closes with Escape, gives the keyboard back to the terminal and keeps what w
 
 it("says Close and does not repeat the question while it is open", () => {
   const s = show(); s.press("Answer"); expect(screen.getByRole("button", { name: "Close" }).getAttribute("aria-expanded")).toBe("true"); expect(document.querySelector(".m2-band-text")!.textContent).toBe(""); s.press("Close"); expect(panel().hidden).toBe(true);
+});
+
+it("keeps the button that sends in view while somebody writes", async () => {
+  const seen: Element[] = [], before = Element.prototype.scrollIntoView; Element.prototype.scrollIntoView = function () { seen.push(this); };
+  try {
+    const s = show(); s.press("Answer"); s.press(/^Other/); const field = panel().querySelector("textarea")!; field.focus(); fireEvent.input(field, { target: { value: "1" } });
+    await waitFor(() => expect(seen).toContain(screen.getByRole("button", { name: "Send answer" })));
+  } finally { Element.prototype.scrollIntoView = before; }
+});
+
+it("keeps the room for writing when the finger goes from the text to the button, until the form closes", () => {
+  const s = show(), writing = () => s.container.querySelector("section")!.hasAttribute("data-writing"); s.press("Answer"); expect(writing()).toBe(false);
+  s.press(/^Other/); const field = panel().querySelector("textarea")!; act(() => field.focus()); expect(writing()).toBe(true); act(() => field.blur()); expect(writing()).toBe(true);
+  s.press("Close"); expect(writing()).toBe(false); s.press("Answer"); expect(writing()).toBe(false);
 });
 
 it("goes to the next open item, each with its own text", () => {
