@@ -72,12 +72,19 @@ export type DirectMessage =
   | { kind: 'hello_ack'; bridgeId: string; protocolVersion: number }
   /** Bridge → client, once the channel is authorized: what this channel offers beyond terminal frames. Unknown to older clients, which ignore it. */
   | { kind: 'capabilities'; commands: boolean; /** Input can be numbered, see `attach`. */ numberedInput?: boolean;
-      /** `output` says how much of it was written. */ outputConfirms?: boolean }
+      /** `output` says how much of it was written. */ outputConfirms?: boolean;
+      /** `settle` is answered. */ settles?: boolean }
   /**
    * A terminal that numbers its input names itself by a random `writer`, counts its attaches in `a`, and says the last number it has
    * `sent`. It is answered with `written`, and from then on its input is taken only from this connection.
    */
   | { kind: 'attach'; sessionId: string; writer?: string; a?: number; sent?: number }
+  /**
+   * Client → bridge: answered with `settled` once all output printed before it, or a newer screen, is on its way: that comes first.
+   * A client that knows this says so with its first one, right after `capabilities`; from then on its pings are answered at once.
+   */
+  | { kind: 'settle'; id: number }
+  | { kind: 'settled'; id: number }
   /**
    * Bridge → client: `n` is the last input of this writer that was handed to the terminal. Nothing after it was, or will be before the
    * next attach. Comes at once after attach `a`, before the screen, and when input was refused. `unknown`: nobody can say any more.
@@ -85,9 +92,10 @@ export type DirectMessage =
   | { kind: 'written'; sessionId: string; writer: string; a: number; n: number; unknown?: true }
   | { kind: 'detach'; sessionId: string }
   /** Full serialized screen; resets the output stream for the session. */
-  | { kind: 'screen'; sessionId: string; data: string; seq: number }
+  | { kind: 'screen'; sessionId: string; data: string; seq: number; ask?: true }
+  /** `ask`: also a ping, for a client that has sent `settle`. It answers with one `pong` when it has read this. */
   /** `n`: the last input that was handed to the terminal, of the writer that attached last on this channel. Older clients ignore it. */
-  | { kind: 'output'; sessionId: string; data: string; seq: number; n?: number }
+  | { kind: 'output'; sessionId: string; data: string; seq: number; n?: number; ask?: true }
   | { kind: 'input'; sessionId: string; data: string; writer?: string; n?: number }
   | { kind: 'resize'; sessionId: string; cols: number; rows: number }
   | { kind: 'ping' }

@@ -214,6 +214,16 @@ test('answers to pings from before the stop prove nothing, and go on to the one 
   assert.deepEqual(f.taken, ['pong', 'pong', 'a']);
 });
 
+test('an answer to a question inside output from before the stop proves nothing either', async t => {
+  const f = await stopped(t);
+  f.channel.send({ kind: 'output', sessionId: 's', data: 'x', seq: 1 }); f.channel.send({ kind: 'output', sessionId: 's', data: 'x', seq: 2, ask: true });
+  await f.channel.drain(); f.state.stops++;
+  await f.key('a');
+  await f.until(async () => await f.pings() === 1);
+  await f.frame({ kind: 'pong' }); assert.deepEqual(f.taken, ['pong']);
+  await f.frame({ kind: 'pong' }); assert.deepEqual(f.taken, ['pong', 'a']);
+});
+
 test('after a second stop only the answer to the newest ping counts; neither answer reaches the one who counts them', async t => {
   const f = await stopped(t);
   f.state.stops++;

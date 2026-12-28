@@ -9,3 +9,6 @@ export const SCREEN_RESET = '\x1bc';
  * knows, so viewers of any version skip it.
  */
 export const SCREEN_REDRAWN = '\x1b]7717;redrawn\x07';
+
+/** Begins the visible screen after a part of the output that was skipped; the empty line above it is where that part is missing. */
+export const OUTPUT_SKIPPED = '\x1b]7717;skipped\x07';

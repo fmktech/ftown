@@ -106,6 +106,7 @@ test('actual operations determine permission and unknown methods/routes/frames d
   assert.equal(classifyCommand('bridge_exec', { mutating: false }).permission, 'control');
   assert.equal(classifyCommand('security_devices').permission, 'admin');
   assert.equal(classifyTerminal('attach').permission, 'read');
+  assert.equal(classifyTerminal('settle').permission, 'read');
   assert.equal(classifyTerminal('input').permission, 'control');
   assert.equal(classifyTerminal('resize').permission, 'control');
   for (const [method, path] of [

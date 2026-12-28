@@ -152,6 +152,9 @@ for (const [name, output, next] of [
   ['a full row above other text', `${FULL}\r\nlow\x1b[H${'x'.repeat(120)}`, 'Y'],
   ['a full row, its last letter red, the program bold by now', `${FULL}\r\nlow\x1b[H${'x'.repeat(119)}\x1b[31;7mE\x1b[0;1m`, 'Y'],
   ['a full row that ends with a wide letter', `${FULL}\r\nlow\x1b[H${'x'.repeat(118)}\u4e2d`, 'Y'],
+  ['a full status row as the last text, cursor elsewhere', `${FULL}one\x1b[40;1H\x1b[7m${'s'.repeat(120)}\x1b[0m\x1b[3;7H`, 'Y'],
+  ['a full row as the last text at a shell prompt, cursor elsewhere', `${'s'.repeat(120)}\x1b[1;7H`, 'Y'],
+  ['a full row with origin mode on', `${FULL}\r\nlow\x1b[4;1H${'x'.repeat(118)}\x1b[?6h\x1b[5;119Hyz`, 'Y'],
   ['the last letter of a full row changed later, cursor elsewhere', `${FULL}\r\nlow${LAST}E\x1b[5;5H`, 'Y'],
   ['a full row as the last text, cursor below it', `${FULL}\x1b[H${'x'.repeat(120)}\x1b[5;5H`, 'Y'],
 ] as const) {
@@ -293,4 +296,23 @@ describe('output that came before a change of size', () => {
       assert.deepEqual(manager.getSize('s'), { cols: 120, rows: 40 });
     } finally { manager.destroy('s'); }
   });
+});
+
+it('the stored screen of a shell fits a page with more rows: typing goes on at the prompt', async () => {
+  const manager = new TerminalManager();
+  manager.write('s', Array.from({ length: 100 }, (_, i) => `line ${i}\r\n`).join('') + '$ ');
+  await new Promise<void>(resolve => manager.whenParsed('s', resolve));
+  const page = new xtermHeadless.Terminal({ cols: 120, rows: 55, allowProposedApi: true });
+  await new Promise<void>(resolve => page.write(`\x1bc${manager.serialize('s', 1000)}typed`, resolve));
+  const { active } = page.buffer;
+  assert.equal(active.getLine(active.baseY + active.cursorY)!.translateToString(true), '$ typed');
+  manager.destroy('s'); page.dispose();
+});
+
+it('hands over the last screen, with output not read yet, before it lets go of a program', async () => {
+  const manager = new TerminalManager();
+  manager.write('s', 'fatal: disk full');
+  const screen = await new Promise<string>(resolve => { manager.onEnding = id => id === 's' ? resolve : undefined; manager.destroy('s'); });
+  assert.match(screen, /fatal: disk full/);
+  assert.equal(manager.has('s'), false);
 });

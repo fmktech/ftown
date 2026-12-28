@@ -101,6 +101,8 @@ export interface TerminalTransportApi {
   inputSettled?(bridgeId: string): Promise<boolean>;
   /** True once everything the computer had sent to its terminals before this call has been handed on; false when the connection ends before. */
   outputSettled?(bridgeId: string): Promise<boolean>;
+  /** True once the computer has answered, also when output still waits there; false when the connection ends before. */
+  answers?(bridgeId: string): Promise<boolean>;
   /** A terminal for this session is on the page. Input it types while the computer is away is then held, see HeldInput. */
   showTerminal?(sessionId: string, bridgeId: string, terminal: HeldInputTerminal): () => void;
   /** Input that waits for the person: its text to look at or copy, sending it, forgetting it. */
