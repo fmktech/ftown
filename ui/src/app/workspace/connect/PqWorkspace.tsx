@@ -10,6 +10,7 @@ import { useEffect, useRef, useState, useCallback } from 'react';
 import { CopyStartDetails, Opening, ReloadButton } from '@/components/StartGuard';
 import { startGuard } from '@/lib/start-guard';
 import { StorageSilentError } from '@/lib/storage-wait';
+import { loadQrReaderLater } from './invitation-qr';
 import { PasteInvitation } from './PasteInvitation';
 import { BridgeConnectionDialog, ConnectedWorkspace } from './ConnectedWorkspace';
 import type { WorkspacePairingLink } from '../../../../../bridge/src/workspace/pq/pairing-link';
@@ -69,6 +70,12 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
   known.current = roster ? workspaceBridges(roster).flatMap(({ bridgeId }) => bridgeId ?? []) : [];
   const [selection, setSelection] = useState<WorkspaceMember | null>(null);
   const [dashboard, setDashboard] = useState<WorkspaceDashboard | null>(null);
+  useEffect(() => {
+    if (!dashboard) return;
+    const left = new AbortController();
+    void loadQrReaderLater(signal => dashboard.terminals.quiet(signal), left.signal);
+    return () => left.abort();
+  }, [dashboard]);
   const [busy, setBusy] = useState(false);
   const [waiting, setWaiting] = useState(false);
   /** The server does not know the invitation yet. */
