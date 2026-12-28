@@ -222,7 +222,10 @@ class DirectPeer {
   }
 
   sendOutput(sessionId: string, data: string): void {
-    if (this.attached.has(sessionId)) this.output.push(sessionId, data);
+    if (!this.attached.has(sessionId)) return;
+    const told = this.manager.writers?.startedAnew(this, sessionId);
+    if (told) this.send(told);
+    this.output.push(sessionId, data);
   }
 
   private sendChunks(sessionId: string, data: string): void {

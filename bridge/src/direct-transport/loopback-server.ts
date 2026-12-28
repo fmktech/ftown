@@ -214,7 +214,10 @@ class LoopbackPeer {
   }
 
   sendOutput(sessionId: string, data: string): void {
-    if (this.attached.has(sessionId)) this.joined.push(sessionId, data);
+    if (!this.attached.has(sessionId)) return;
+    const told = this.server.writers?.startedAnew(this, sessionId);
+    if (told) this.send(told);
+    this.joined.push(sessionId, data);
   }
 
   private pass(sessionId: string, data: string): void {

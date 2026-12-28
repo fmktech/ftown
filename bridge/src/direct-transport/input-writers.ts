@@ -21,6 +21,8 @@ interface Writer {
   n: number;
   /** Input was refused: nothing more until the next attach, because everything on its way has a wrong number. */
   closed: boolean;
+  /** The start its page was told about, by a refusal: attached again over the same connection it goes on there. */
+  told?: number;
   /** Its last answer was that it is not known. Kept as a fence: an older connection may bring its first attach only now. */
   unknown?: boolean;
   /** When its connection ended. */
@@ -66,8 +68,8 @@ export class InputWriters {
     const known = writers.get(key);
     // It was sent before the attach that is answered already.
     if (known && a <= known.a) return undefined;
-    if (known && known.start === start && !known.unknown) {
-      known.a = a; known.line = line; known.closed = false;
+    if (known && !known.unknown && (known.start === start || (known.told === start && known.line === line))) {
+      known.start = start; known.a = a; known.line = line; known.closed = false;
       this.follow(line, known);
       return { kind: 'written', sessionId, writer: id, a, n: known.n };
     }
@@ -89,8 +91,22 @@ export class InputWriters {
     const writer = this.devices.get(device)?.get(JSON.stringify([sessionId, id]));
     if (!writer || writer.line !== line || writer.closed) return undefined;
     if (n === writer.n + 1 && writer.start === this.deps.startOf(sessionId) && this.deps.write(sessionId, data)) { writer.n = n; return undefined; }
-    writer.closed = true;
-    return { kind: 'written', sessionId, writer: id, a: writer.a, n: writer.n };
+    return this.refuse(writer);
+  }
+
+  private refuse(writer: Writer): Written {
+    writer.closed = true; writer.told = this.deps.startOf(writer.sessionId);
+    return { kind: 'written', sessionId: writer.sessionId, writer: writer.id, a: writer.a, n: writer.n };
+  }
+
+  /**
+   * Call before output goes to this connection. The page attached to a program that has ended meanwhile, and another one runs under the same
+   * id: it is told once, so that only what was typed before the new screen counts for the old one.
+   */
+  startedAnew(line: object, sessionId: string): Written | undefined {
+    const writer = this.latest.get(line)?.get(sessionId);
+    if (!writer || writer.line !== line || writer.closed || writer.start === this.deps.startOf(sessionId)) return undefined;
+    return this.refuse(writer);
   }
 
   private follow(line: object, writer: Writer): void {
