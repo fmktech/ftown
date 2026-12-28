@@ -149,7 +149,7 @@ JS
     trust_started=1; node "$E2E_DIR/scripts/setup-browser-trust.mjs"
     infra_started=1; (cd "$E2E_DIR" && docker compose up -d --build --wait && docker compose ps)
     (cd "$E2E_DIR" && npm ci && node scripts/setup-db.mjs)
-    (cd ui && npm ci && npm run build)
+    (cd ui && npm ci && npm run build && node scripts/check-page-size.mjs)
     (cd bridge && npm ci && npm run build)
     MIGRATION_DATABASE_URL="$DATABASE_URL" timeout 120s node e2e/scripts/rate-limit-db.ts
     timeout 120s node bridge/scripts/centrifugo-security-smoke.mjs
