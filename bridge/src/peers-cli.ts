@@ -36,7 +36,8 @@ export function peerReachability(peer: { online?: boolean; lastDial?: PeerDialRe
   if (peer.online === undefined) return '';
   if (peer.online) return '  online';
   // A clock that was set back a little leaves the attempt slightly in the future.
-  return peer.lastDial?.outcome === 'no-path' && Math.abs(now - peer.lastDial.at) < 600_000 ? '  reachable, no direct path' : '  offline';
+  const recent = peer.lastDial && Math.abs(now - peer.lastDial.at) < 600_000 ? peer.lastDial.outcome : undefined;
+  return recent === 'no-path' ? '  reachable, no direct path' : recent === 'broken' ? '  reachable, connection broke' : '  offline';
 }
 
 export function bridgesUsage(): string {

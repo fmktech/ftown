@@ -255,8 +255,8 @@ export const MobileControlBar = forwardRef<MobileControlBarHandle, MobileControl
           </div>
         )}
 
-        {/* Control button rows */}
-        {BUTTON_ROWS.map((row, rowIndex) => (
+        {/* Control button rows. While text is pasted by hand the keyboard is open, and the box needs their room. */}
+        {!fallbackOpen && BUTTON_ROWS.map((row, rowIndex) => (
           <div
             key={rowIndex}
             className="mobile-key-row flex items-center justify-around px-2 gap-1"
