@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type ComponentType, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ComponentType, type ReactNode } from "react";
+import { acts, onAct } from "@/lib/person";
 import { loadMap, mapIsOn, storeMapOn } from "@/lib/map-loader";
 import type { SessionInboxPage } from "@/components/SessionInbox";
 import type { TerminalNow } from "@/components/Terminal";
@@ -27,7 +28,7 @@ export function keptMark(): Record<string, Mark> | null {
   return mark && { [KEY]: mark };
 }
 
-export type MapProblem = "slow" | "failed" | "stopped";
+export type MapProblem = "slow" | "failed" | "stopped" | "ready";
 export interface MapView {
   /** The map's code, once the map is the page. `null` on today's page. */
   Face: Face | null;
@@ -41,6 +42,11 @@ export interface MapView {
   /** `problem`: why, when it is not the person who does it. */
   turnOff: (problem?: MapProblem) => void;
   toMap: () => void;
+  /** An agent that was asked for is there now. `asked`: `acts()` of that moment. True: open it. False: the person went on, it is offered instead. */
+  bring: (sessionId: string, asked: number) => boolean;
+  /** The agent that is offered. */
+  offer: string | null;
+  dismissOffer: () => void;
   /** An agent was opened, from wherever. */
   opened: (sessionId: string) => void;
   /** The browser went to an agent, by back, forward or a reload. */
@@ -56,8 +62,8 @@ export interface MapView {
 
 export function useMapView(account: string): MapView {
   const [on, setOn] = useState(false), [Face, setFace] = useState<Face | null>(null), [problem, setProblem] = useState<MapProblem | null>(null);
-  const [waiting, setWaiting] = useState(() => typeof window !== "undefined" && mapIsOn(account)), [at, setAt] = useState<string | null>(null), [wanted, setWanted] = useState<string | null>(null), [count, setCount] = useState<number | null>(null), [frame, setFrame] = useState<TerminalFrame | undefined>();
-  const live = useRef({ on: false, at: null as string | null, asked: 0, loading: false, early: null as string | null });
+  const [waiting, setWaiting] = useState(() => typeof window !== "undefined" && mapIsOn(account)), [at, setAt] = useState<string | null>(null), [wanted, setWanted] = useState<string | null>(null), [offer, setOffer] = useState<string | null>(null), [count, setCount] = useState<number | null>(null), [frame, setFrame] = useState<TerminalFrame | undefined>();
+  const live = useRef({ on: false, at: null as string | null, asked: 0, loading: false, early: null as string | null, /** `history.back()` works only a moment later. */ leaving: false });
   const place = useCallback((next: string | null) => { live.current.at = next; setAt(next); }, []);
 
   const opened = useCallback((sessionId: string) => {
@@ -66,8 +72,10 @@ export function useMapView(account: string): MapView {
       if (live.current.loading) live.current.early = sessionId;
       return;
     }
-    setWanted(null);
+    setWanted(null); setOffer(null);
     if (live.current.at === sessionId) return;
+    // Its entry comes when the step back has arrived, or that step would undo it.
+    if (live.current.leaving) { place(sessionId); return; }
     if (live.current.at === null) {
       // Going back brings the old address back too: with the agent in it, the map would open that agent again.
       const url = new URL(window.location.href);
@@ -79,7 +87,7 @@ export function useMapView(account: string): MapView {
   }, [place]);
 
   const start = useCallback((giveUp: boolean) => {
-    const turn = ++live.current.asked;
+    const turn = ++live.current.asked, asked = acts();
     live.current.loading = true; live.current.early = null;
     setProblem(null); setWaiting(giveUp);
     // Too late is too late: the page does not jump to the map while somebody already works in today's page.
@@ -87,8 +95,10 @@ export function useMapView(account: string): MapView {
       if (turn !== live.current.asked) return;
       live.current.asked++; live.current.loading = false;
       window.clearTimeout(timer);
-      setWaiting(false); setProblem(problem);
-      if (!face) return;
+      setWaiting(false);
+      const late = !!face && !giveUp && acts() !== asked;
+      setProblem(late ? "ready" : problem);
+      if (!face || late) return;
       const mark = readMark();
       if (!mark) window.history.replaceState({ [KEY]: { at: null } }, "");
       live.current.on = true; setOn(true); setFace(() => face);
@@ -103,7 +113,13 @@ export function useMapView(account: string): MapView {
 
   useEffect(() => {
     if (!on) return;
-    const pop = (event: PopStateEvent) => { const next = readMark(event.state)?.at ?? null; place(next); setWanted(next); };
+    const pop = (event: PopStateEvent) => {
+      const opened = live.current.leaving && live.current.at;
+      live.current.leaving = false;
+      if (opened) { window.history.pushState({ [KEY]: { at: opened, above: true } }, ""); return; }
+      const next = readMark(event.state)?.at ?? null;
+      place(next); setWanted(next);
+    };
     window.addEventListener("popstate", pop);
     return () => window.removeEventListener("popstate", pop);
   }, [on, place]);
@@ -112,8 +128,17 @@ export function useMapView(account: string): MapView {
     if (!live.current.on || live.current.at === null) return;
     const above = readMark()?.above;
     setWanted(null); place(null);
-    if (above) window.history.back(); else window.history.replaceState({ [KEY]: { at: null } }, "");
+    if (live.current.leaving) return;
+    if (above) { live.current.leaving = true; window.history.back(); } else window.history.replaceState({ [KEY]: { at: null } }, "");
   }, [place]);
+  const bring = useCallback((sessionId: string, asked: number) => {
+    if (!live.current.on || acts() === asked) return true;
+    setOffer(sessionId);
+    return false;
+  }, []);
+  useLayoutEffect(() => {
+    if (wanted) return onAct(() => { setOffer(wanted); toMap(); });
+  }, [wanted, toMap]);
   // The agent of a reload may still be missing from the list. If it does not come, it is gone.
   useEffect(() => {
     if (!wanted) return;
@@ -122,12 +147,12 @@ export function useMapView(account: string): MapView {
   }, [wanted, toMap]);
   const turnOff = useCallback((problem: MapProblem | null = null) => {
     storeMapOn(account, false);
-    live.current.asked++; live.current.on = live.current.loading = false;
-    setOn(false); setFace(null); setWaiting(false); setProblem(problem); setWanted(null); setCount(null); place(null);
+    live.current.asked++; live.current.on = live.current.loading = live.current.leaving = false;
+    setOn(false); setFace(null); setWaiting(false); setProblem(problem); setWanted(null); setOffer(null); setCount(null); place(null);
     window.history.replaceState(null, "");
   }, [account, place]);
-  const turnOn = useCallback(() => start(false), [start]), dismissProblem = useCallback(() => setProblem(null), []), arrived = useCallback(() => setWanted(null), []);
+  const turnOn = useCallback(() => start(false), [start]), dismissProblem = useCallback(() => setProblem(null), []), arrived = useCallback(() => setWanted(null), []), dismissOffer = useCallback(() => setOffer(null), []);
 
-  return useMemo(() => ({ Face: on ? Face : null, waiting, problem, dismissProblem, atMap: on && (at === null || wanted !== null), turnOn, turnOff, toMap, opened, wanted, arrived, count: on ? count : null, setCount, frame: on ? frame : undefined, setFrame }),
-    [on, Face, waiting, problem, dismissProblem, at, turnOn, turnOff, toMap, opened, wanted, arrived, count, frame]);
+  return useMemo(() => ({ Face: on ? Face : null, waiting, problem, dismissProblem, atMap: on && (at === null || wanted !== null), turnOn, turnOff, toMap, opened, bring, offer, dismissOffer, wanted, arrived, count: on ? count : null, setCount, frame: on ? frame : undefined, setFrame }),
+    [on, Face, waiting, problem, dismissProblem, at, turnOn, turnOff, toMap, opened, bring, offer, dismissOffer, wanted, arrived, count, frame]);
 }

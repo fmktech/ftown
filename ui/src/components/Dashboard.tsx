@@ -52,13 +52,13 @@ export function Dashboard(props: DashboardProps) {
         <button className="btn-ghost" onClick={() => setBoardLinkError("")}>Dismiss</button></div>}
       {map ? null : <TodayHeader c={c} onMap={view.turnOn} />}
 
-      {lockedComputer && onConnectWorkspaceBridge && <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-muted)] bg-[var(--bg-surface)] px-4 py-2">
+      {lockedComputer && onConnectWorkspaceBridge && <div data-beside="" className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-muted)] bg-[var(--bg-surface)] px-4 py-2">
         <p role="status" className="text-sm">{lockedComputer.label} requires a fresh passkey confirmation.</p>
         <button type="button" className="btn-accent min-h-11 shrink-0 px-4" disabled={lockedComputer.connecting}
           onClick={() => onConnectWorkspaceBridge(lockedComputer.bridgeId)}>Unlock with passkey</button>
       </div>}
       {notice}
-      <AppUpdateNotice />
+      <AppUpdateNotice quiet={map} />
       <MapNotice view={view} />
 
       <ConnectComputerBar c={c} onClose={map ? () => c.setShowToken(false) : undefined} />

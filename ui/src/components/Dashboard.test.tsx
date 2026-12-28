@@ -2626,7 +2626,7 @@ describe("the map as the page", () => {
     useLayout("wide");
     const { face } = await start();
     fireEvent.click(screen.getByRole("button", { name: /^Inbox, / }));
-    expect((await screen.findByRole("dialog", { name: "Inbox" })).closest(".m2")).toBe(face);
+    expect((await screen.findByRole("dialog", { name: "Inbox" })).closest(".m2")).not.toBeNull(); expect(face.style.display).toBe("block");
     expect(screen.getAllByRole("heading", { name: /^Inbox/ }).length).toBeGreaterThan(0);
     expect(screen.getByTestId("terminal").closest("main")!.className).toMatch(/(^| )hidden( |$)/);
   });
@@ -2734,14 +2734,14 @@ describe("the map as the page: nobody loses the way", () => {
     fireEvent.click(place === "note" ? document.querySelector<HTMLElement>(".m2-note")! : screen.getByRole("button", { name: /^Inbox, / }));
     const panel = await screen.findByRole("dialog"), reply = within(panel).queryByRole("button", { name: "Reply" }); if (reply) fireEvent.click(reply);
     const field = within(panel).getByRole("textbox"); act(() => field.focus()); fireEvent.change(field, { target: { value: "half a sen" } });
-    expect(screen.getByText("The agent that was open is not in the list yet.")).toBeTruthy();
+    expect(screen.getByText("The agent that was asked for is not in the list yet.")).toBeTruthy();
     await arrive();
     expect(state.terminalFocus).not.toHaveBeenCalled(); expect(field.isConnected).toBe(true); expect(document.activeElement).toBe(field); expect(covered()).toBe(true);
-    fireEvent.click(within(screen.getByText("Late was open before.").parentElement!).getByRole("button", { name: "Open it" }));
-    expect(covered()).toBe(false); expect(screen.getByTestId("terminal").textContent).toBe("late"); expect(screen.queryByText("Late was open before.")).toBeNull();
+    fireEvent.click(within(screen.getByText("Late is there now.").parentElement!).getByRole("button", { name: "Open it" }));
+    expect(covered()).toBe(false); expect(screen.getByTestId("terminal").textContent).toBe("late"); expect(screen.queryByText("Late is there now.")).toBeNull();
   });
   it("unlocking a computer beside the map does not stop the agent of a reload", async () => {
-    const arrive = await late("wide"), beside = document.body.appendChild(document.createElement("button"));
+    const arrive = await late("wide"), beside = document.body.appendChild(document.createElement("button")); beside.dataset.beside = "";
     fireEvent.pointerDown(beside); fireEvent.click(beside); beside.remove();
     await arrive(); expect(covered()).toBe(false); expect(screen.getByTestId("terminal").textContent).toBe("late");
   });
@@ -2754,5 +2754,63 @@ describe("the map as the page: nobody loses the way", () => {
     expect(screen.queryByRole("dialog")).toBeNull(); expect(covered()).toBe(true);
     fireEvent.keyDown(line, { key: "Escape" }); expect(screen.queryByText("Boss is no longer in the list.")).toBeNull();
     fireEvent.keyDown(document.body, { key: "m" }); expect(screen.getByRole("dialog", { name: "Menu" })).toBeTruthy();
+  });
+
+  describe("nothing that arrives by itself takes the keyboard or the front from somebody who types", () => {
+    type Page = Awaited<ReturnType<typeof start>>;
+    const question = (id: string, attentionId: string, message: string): SessionActivity => ({ activity: "idle", attention: { type: "agent_needs_input", title: "Question", message, receivedAt: 1, attentionId } });
+    const draw = async (page: Page, props = {}) => { await act(async () => { page.rerender(cloneElement(page.shown, props)); }); await act(async () => { await new Promise(done => setTimeout(done, 30)); }); };
+    const typeIn = (field: HTMLElement) => { act(() => field.focus()); fireEvent.change(field, { target: { value: "half a sen" } }); fireEvent.keyDown(field, { key: "t" }); return field; };
+    const replyIn = (panel: HTMLElement) => { const reply = within(panel).queryAllByRole("button", { name: "Reply" })[0]; if (reply) fireEvent.click(reply); return within(panel).getAllByRole("textbox")[0]; };
+    const openInbox = async () => { fireEvent.click(screen.getByRole("button", { name: /^Inbox, / })); return replyIn(await screen.findByRole("dialog", { name: "Inbox" })); };
+    const places: Record<string, () => Promise<HTMLElement> | HTMLElement> = {
+      "a note": () => { fireEvent.click(document.querySelector<HTMLElement>(".m2-note")!); return replyIn(screen.getByRole("dialog")); },
+      "the inbox": openInbox,
+      "the search": async () => { fireEvent.click(screen.getByRole("button", { name: "Find an agent" })); return screen.findByRole("combobox"); },
+      "a dialog": async () => { fireEvent.click(screen.getByRole("button", { name: "Menu" })); fireEvent.click(screen.getByRole("button", { name: "New project" })); return within(await screen.findByRole("dialog")).getAllByRole("textbox")[0]; },
+      "the answer line": () => { fireEvent.click(screen.getByRole("button", { name: /^Boss, / })); fireEvent.click(within(screen.getByRole("region", { name: "Open message" })).getByRole("button", { name: "Show" })); return replyIn(screen.getByRole("region", { name: "Open message" })); },
+    };
+    const arrivals: Record<string, (page: Page) => Promise<void>> = {
+      "the agent of a reload": async page => { state.sessions = [...state.sessions, session("late", "Late")]; await draw(page); },
+      "a newer question": async page => { state.activity = new Map([["boss", question("boss", "att-2", "And which name?")], ["child", question("child", "att-3", "May I?")]]); await draw(page); },
+      "the end of the question": async page => { state.activity = new Map(); await draw(page); },
+      "a missing list": async page => { state.missingLists = new Map([["bridge-a", "failed"]]); await draw(page); },
+      "a lost line that comes back": async page => { await draw(page, { connectionStatus: "disconnected", connectionError: "Gone" }); await draw(page); },
+      "the end of another agent": async page => { state.sessions = state.sessions.filter(row => row.id !== "child"); await draw(page); },
+    };
+    it.each((["wide", "mobile"] as const).flatMap(layout => Object.keys(places).flatMap(place => Object.keys(arrivals).map(arrival => [layout, place, arrival] as const))))("%s: %s, %s", async (layout, place, arrival) => {
+      if (arrival === "the agent of a reload" && place !== "the answer line") window.history.replaceState({ ftownMap: { at: "late", above: true } }, "");
+      useLayout(layout); vi.mocked(window.requestAnimationFrame).mockImplementation(run => { queueMicrotask(() => run(0)); return 1; });
+      state.activity = new Map([["boss", question("boss", "att-1", "Which port?")]]);
+      const page = await start(), field = typeIn(await places[place]()), front = covered(), agent = screen.getByTestId("terminal").textContent;
+      await act(async () => { await new Promise(done => setTimeout(done, 30)); }); expect(document.activeElement).toBe(field);
+      state.terminalFocus.mockClear();
+      await arrivals[arrival](page);
+      expect(field.isConnected).toBe(true); expect((field as HTMLInputElement).value).toBe("half a sen"); expect(document.activeElement).toBe(field);
+      expect(covered()).toBe(front); expect(screen.getByTestId("terminal").textContent).toBe(agent); expect(state.terminalFocus).not.toHaveBeenCalled();
+    });
+    it.each(["wide", "mobile"] as const)("%s: the open agent goes while somebody types in the inbox over its terminal", async layout => {
+      useLayout(layout); state.activity = new Map([["child", question("child", "att-1", "Which port?")]]);
+      const page = await start(); fireEvent.click(screen.getByRole("button", { name: /^Boss, / }));
+      fireEvent.click(within(screen.getByTestId("terminal-header")).getByRole("button", { name: "1 other agent waits for you" }));
+      const field = typeIn(replyIn(screen.getByRole("dialog", { name: "Inbox" })));
+      state.sessions = [session("child", "Worker", { projectName: "Lantern" })]; await draw(page);
+      expect(covered()).toBe(true); expect(field.isConnected).toBe(true); expect(document.activeElement).toBe(field); expect(screen.getByText("Boss is no longer in the list.")).toBeTruthy();
+    });
+    it("an agent made meanwhile is offered, also over another terminal", async () => {
+      useLayout("wide"); let made = (_: Session) => {}; state.handoffSession.mockImplementationOnce(() => new Promise<Session>(done => { made = done; }));
+      state.sessions = [session("boss", "Boss", { block: { reason: "usage_limit", transitionKey: "one", detectedAt: "2026-12-28T13:00:00Z", screenTail: "" } } as unknown as Partial<Session>), session("next", "Next")];
+      const page = await start(); fireEvent.click(screen.getByRole("button", { name: "More about Boss" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "Hand off" })); fireEvent.click(within(screen.getByRole("dialog", { name: "Hand off session" })).getByRole("button", { name: "Hand off" }));
+      fireEvent.click(screen.getByRole("button", { name: /^Next, / })); expect(screen.getByTestId("terminal").textContent).toBe("next");
+      const fresh = session("fresh", "Fresh"); state.sessions = [...state.sessions, fresh]; await act(async () => { made(fresh); }); await draw(page);
+      expect(screen.getByTestId("terminal").textContent).toBe("next");
+      fireEvent.click(within(screen.getByText("Fresh is there now.").parentElement!).getByRole("button", { name: "Open it" })); expect(screen.getByTestId("terminal").textContent).toBe("fresh");
+    });
+    it("a link whose agent comes late", async () => {
+      useLayout("wide"); window.history.replaceState(null, "", "/dashboard?session=late"); const page = await start(); fireEvent.click(screen.getByRole("button", { name: "Menu" }));
+      state.sessions = [...state.sessions, session("late", "Late")]; await draw(page);
+      expect(covered()).toBe(true); expect(screen.getByRole("dialog", { name: "Menu" })).toBeTruthy(); expect(screen.getByText("Late is there now.")).toBeTruthy(); expect(window.location.search).toBe("");
+    });
   });
 });

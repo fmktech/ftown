@@ -20,6 +20,7 @@ import { supportsNestedSessionsAndProjectMoves, useBridgeUpdates } from "@/hooks
 import { type HomeProject, useProjectDirectory } from "@/hooks/useProjectDirectory";
 import { type ProjectBoardControls, useProjectGroups } from "@/hooks/dashboard/useProjectGroups";
 import { type SessionActivity, useAllSessionEvents } from "@/hooks/useAllSessionEvents";
+import { acts } from "@/lib/person";
 import { keptMark, type MapView } from "@/hooks/dashboard/useMapView";
 import { useAttentionActions } from "@/hooks/dashboard/useAttentionActions";
 import { useBridgeRpc } from "@/hooks/useBridgeRpc";
@@ -81,13 +82,15 @@ export function trackIdleSince(previous: Record<string, string>, activity: Reado
  */
 export function useDashboardController({ client, connectionStatus, connectionError, userId, token, centrifugoUrl, transport, onDisconnect, workspaceComputers, onConnectWorkspaceBridge, onHurryComputer, workspaceRoster, workspaceEndpointId, workspaceDeviceActions, notice, localMode = false, accountId = null }: DashboardProps, view?: MapView) {
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
+  /** For the agent that the address names. */
+  const [started] = useState(acts), bring = view?.bring;
   const [usageViewSessionId, setUsageViewSessionId] = useState<string | null>(null);
   const [selectedBoard, setOpenBoard] = useState<HomeProject | null>(null);
   const [inboxOpen, setInboxOpen] = useState(false);
   const side = useSideState();
   const { openAttention, setOpenAttention, openAttentionId, openAttentionPane, paneItemId, setOpenAttentionPane, mobileTab, setMobileTab, terminalRef, mobileControlRef, scheduleTerminalRenderAdjustment } = side;
   /** Deep-linked attention id (plus its session hint) waiting to be opened. Read once so a later URL write cannot drop it. */
-  const [pendingAttention, setPendingAttention] = useState<{ attentionId: string; sessionHint: string | null } | null>(() => {
+  const [pendingAttention, setPendingAttention] = useState<{ attentionId: string; sessionHint: string | null; asked?: number } | null>(() => {
     if (typeof window === "undefined") return null;
     const link = parseAttentionDeepLink(window.location.search);
     return link.attentionId ? { attentionId: link.attentionId, sessionHint: link.sessionId } : null;
@@ -330,10 +333,10 @@ export function useDashboardController({ client, connectionStatus, connectionErr
   }, [enter, view?.opened]);
 
   const handleHandoff = useCallback(async (sessionId: string, input: { shellType?: string; model?: string; name?: string }) => {
-    const created = await handoffSession(sessionId, input);
-    handleSelectSession(created.id);
+    const asked = acts(), created = await handoffSession(sessionId, input);
+    if (!bring || bring(created.id, asked)) handleSelectSession(created.id);
     scheduleTerminalRenderAdjustment();
-  }, [handoffSession, handleSelectSession, scheduleTerminalRenderAdjustment]);
+  }, [handoffSession, bring, handleSelectSession, scheduleTerminalRenderAdjustment]);
 
   const handleReviewPullRequest = useCallback((id: string) => {
     const target = sessions.find(session => session.id === id);
@@ -354,7 +357,7 @@ export function useDashboardController({ client, connectionStatus, connectionErr
   const handleCreateSession = useCallback(
     async (prompt: string, options: CreateSessionOptions): Promise<void> => {
       if (ticketProject && options.projectName !== ticketProject.name) throw Error("Choose the ticket’s project to launch this worker.");
-      const created = await createSession(prompt, options);
+      const asked = acts(), created = await createSession(prompt, options);
       if (launchTicket && ticketProject) {
         try {
           const result = await rpc.sendCommand({ type: "mutate_project_board", requestId: crypto.randomUUID(), payload: {
@@ -366,10 +369,10 @@ export function useDashboardController({ client, connectionStatus, connectionErr
           setBoardLinkError("Worker created. Its ticket link could not be confirmed. Open the project board to check the linked sessions.");
         }
       }
-      handleSelectSession(created.id);
+      if (!bring || bring(created.id, asked)) handleSelectSession(created.id);
       scheduleTerminalRenderAdjustment();
     },
-    [createSession, handleSelectSession, scheduleTerminalRenderAdjustment, launchTicket, ticketProject, rpc.sendCommand]
+    [createSession, bring, handleSelectSession, scheduleTerminalRenderAdjustment, launchTicket, ticketProject, rpc.sendCommand]
   );
 
   const handleOpenAttentionChange = useCallback((id: string | null) => {
@@ -380,6 +383,7 @@ export function useDashboardController({ client, connectionStatus, connectionErr
     if (!pendingAttention) return;
     const target = attentionLinkTarget({ attentionId: pendingAttention.attentionId, sessionHint: pendingAttention.sessionHint, entries: inbox, sessions });
     if (!target) return;
+    if (view && !view.bring(target.selectSessionId, pendingAttention.asked ?? started)) { setPendingAttention(null); return; }
     setOpenBoard(null);
     setSelectedSessionId(target.selectSessionId);
     view?.opened(target.selectSessionId);
@@ -399,7 +403,7 @@ export function useDashboardController({ client, connectionStatus, connectionErr
       }
     }
     setPendingAttention(null);
-  }, [pendingAttention, inbox, sessions, view?.opened]);
+  }, [pendingAttention, inbox, sessions, view, started]);
 
   // The awaited item is the selected session's own: its own pane shows it.
   const ownAttentionId = selectedWaitingEntry?.notice.attentionId;
@@ -431,7 +435,7 @@ export function useDashboardController({ client, connectionStatus, connectionErr
     if (!attentionInUrl && !pendingAttention) {
       const sessionId = params.get("session");
       if (sessionId && /^[A-Za-z0-9_-]{1,200}$/.test(sessionId) && rawSessions.some(session => session.id === sessionId)) {
-        handleSelectSession(sessionId);
+        if (!view || view.bring(sessionId, started)) handleSelectSession(sessionId);
         const url = new URL(window.location.href);
         url.searchParams.delete("session");
         window.history.replaceState(keptMark(), "", `${url.pathname}${url.search}${url.hash}`);
@@ -442,12 +446,12 @@ export function useDashboardController({ client, connectionStatus, connectionErr
       if (!data || data.type !== "ftown-open-session" || typeof data.sessionId !== "string") return;
       if (!rawSessions.some(session => session.id === data.sessionId)) return;
       const attentionId = typeof data.attentionId === "string" && /^[A-Za-z0-9_-]{1,200}$/.test(data.attentionId) ? data.attentionId : null;
-      if (attentionId) { setPendingAttention({ attentionId, sessionHint: data.sessionId }); return; }
+      if (attentionId) { setPendingAttention({ attentionId, sessionHint: data.sessionId, asked: acts() }); return; }
       handleSelectSession(data.sessionId);
     };
     navigator.serviceWorker?.addEventListener("message", onNotification);
     return () => navigator.serviceWorker?.removeEventListener("message", onNotification);
-  }, [rawSessions, handleSelectSession, pendingAttention]);
+  }, [rawSessions, handleSelectSession, pendingAttention, view, started]);
 
   const handleMobileTabSwitch = useCallback((tab: "sessions" | "terminal" | "overview" | "preview" | "review") => {
     if (tab === "sessions" && view?.Face) { view.toMap(); setInboxOpen(false); return; }

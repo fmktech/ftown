@@ -21,8 +21,8 @@ export interface MapPageProps {
   /** Folds or unfolds every manager. */
   onAllWorkers: (shown: boolean) => void;
   inboxOpen: boolean;
-  /** The inbox in its panel, while it is open. */
-  inbox: ReactNode;
+  /** The inbox in its panel, where nothing else shows it. */
+  inbox?: ReactNode;
   onSearch: () => void;
   /** What an opened note answers with. */
   notes: NotePanelProps["inbox"];

@@ -61,6 +61,25 @@ describe("the map as the page", () => {
     act(() => view().arrived());
     expect(view()).toMatchObject({ atMap: false, wanted: null });
   });
+  it("keeps an agent that is opened while the step back is still on its way", async () => {
+    const { view } = await fresh();
+    await settle();
+    act(() => view().opened("a"));
+    await go("back", () => { view().toMap(); view().opened("b"); });
+    expect(view()).toMatchObject({ atMap: false, wanted: null });
+    expect(window.history.state).toEqual({ ftownMap: { at: "b", above: true } });
+    await go("back");
+    expect(view()).toMatchObject({ atMap: true, wanted: null });
+  });
+  it("keeps the agent that a first click opens while the one of a reload is missing", async () => {
+    window.history.replaceState({ ftownMap: { at: null } }, ""); window.history.pushState({ ftownMap: { at: "late", above: true } }, "");
+    const { view } = await fresh();
+    await settle();
+    await go("back", () => { document.dispatchEvent(new MouseEvent("click")); view().opened("b"); });
+    expect(view()).toMatchObject({ atMap: false, wanted: null, offer: null });
+    await go("back");
+    expect(view().atMap).toBe(true);
+  });
   it("does not open an agent of a link again when going back", async () => {
     window.history.replaceState(null, "", "/workspace/connect?gateway=g&session=a#key");
     const { view } = await fresh();
@@ -103,6 +122,17 @@ describe("the map as the page", () => {
     expect(view()).toMatchObject({ waiting: false, Face: null, problem: "slow" });
     come({ MapFace: Face }); await settle(); await settle();
     expect(view().Face).toBeNull();
+    act(() => view().turnOn()); await settle();
+    expect(view()).toMatchObject({ Face, problem: null });
+  });
+  it("offers the map, when somebody went on in today's page while its file was on the way", async () => {
+    let come = (_: unknown) => {};
+    files.load = () => new Promise(resolve => { come = resolve; });
+    const { view } = await fresh(false);
+    act(() => view().turnOn()); await settle();
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "a" }));
+    come({ MapFace: Face }); await settle(); await settle();
+    expect(view()).toMatchObject({ Face: null, problem: "ready" });
     act(() => view().turnOn()); await settle();
     expect(view()).toMatchObject({ Face, problem: null });
   });
