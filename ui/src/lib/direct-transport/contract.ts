@@ -68,6 +68,8 @@ export interface HeldInputView {
 export interface HeldInputTerminal {
   /** The whole visible screen as one comparable value, or null while nothing is drawn. */
   screen(): string | null;
+  /** A new connection is about to be asked for the screen, by the transport itself. Returns the size of the terminal, if it has one. */
+  opening?(): TerminalSize | undefined;
   /** Calls back once everything handed to the terminal so far is on the screen. */
   drawn(done: () => void): void;
   heldInput(view: HeldInputView | null): void;
