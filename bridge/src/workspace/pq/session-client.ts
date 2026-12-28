@@ -234,6 +234,7 @@ export function connectBrowserSession(options: {
   const { tls, carrier, hooks, workspaceId, bridge, device, view } = options;
   const opened = deferred<BrowserSession>();
   if (!validBytes(bridge.spki) || bridge.spki.length === 0 || (bridge.certSha256 !== undefined && !validBytes(bridge.certSha256, 32))) {
+    options.begun?.end();
     carrier.close();
     return Promise.reject(new Error('Invalid bridge pins'));
   }

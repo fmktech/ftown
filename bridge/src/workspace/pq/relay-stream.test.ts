@@ -463,6 +463,25 @@ test('what goes right behind the open is there before the page knows of the stre
   }
 });
 
+test('what goes behind an open that is refused or never answered is read by nobody and not sent again', async t => {
+  const first = Buffer.from('first');
+  // Refused: the computer has no place. It must not take what follows for a new stream, nor answer it.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const sent: RelayFrame[] = [], answers: RelayFrame[] = [];
+  const page: RelayStreamMux = new RelayStreamMux({ publish: async frame => { sent.push(frame); setTimeout(() => computer.receive(frame), 1_000); } });
+  const computer: RelayStreamMux = new RelayStreamMux({ publish: async frame => { answers.push(frame); setTimeout(() => page.receive(frame), 1_000); } });
+  const ended = page.openWhenReady(first).then(() => 'open', () => 'refused');
+  for (let i = 0; i < 100; i++) { t.mock.timers.tick(100); await tick(); }
+  assert.equal(await ended, 'refused');
+  assert.equal(sent.filter(frame => frame.t === 'data').length, 1);
+  assert.ok(answers.length && answers.every(frame => frame.t === 'close'));
+  assert.equal(computer.size, 0); assert.equal(page.size, 0);
+  t.mock.timers.reset();
+  const never = await openFarAway(t, 1_000, Infinity, first);
+  assert.ok(never.result() instanceof Error);
+  assert.equal(never.frames.filter(one => one.frame.t === 'data').length, 1);
+});
+
 test('a refusal, a lost relay and a closed channel end the opening at once, also with two on their way', async t => {
   for (const end of ['refused', 'disconnect', 'close'] as const) {
     t.mock.timers.enable({ apis: ['setTimeout'] });
