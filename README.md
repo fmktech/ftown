@@ -631,8 +631,8 @@ program in it.
 
 If you reload the page while typing is still on its way, or the page is closed, the text itself is gone: ftown never saves it.
 It saves only how many characters were open. The terminal then says, for example, "377 characters from 14:02 did not arrive."
-The computer can tell this for 10 minutes. After that, and for computers before 0.30.139, the line says "Up to 377
-characters may not have arrived". It goes with ×, or after a day.
+The computer can tell this for 10 minutes. After that the line says "Up to 377 characters from 14:02 may not have
+arrived." It goes with ×, or after a day. For computers before 0.30.139 only typing that never left the page is counted.
 
 When you come back to the page, ftown first checks that the connection is still alive. If that takes
 longer than half a second, the header says "Checking connection". You can type at once. For computers
