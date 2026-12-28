@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { MapFaceProps, TerminalFrame } from "@/hooks/dashboard/useMapView";
 import { AttentionDraftsProvider } from "../AttentionDrafts";
@@ -34,4 +34,11 @@ it("starts no agent without a computer, and does not call a computer missing tha
   page({ hasBridges: false }); expect(button().title).toBe("No computer is connected. Start ftown on one first."); expect(button().getAttribute("aria-disabled")).toBe("true");
   cleanup(); page({ hasBridges: false, connecting: true }); expect(button().title).toBe("Still connecting to your computers.");
   cleanup(); page(); expect(button().getAttribute("aria-disabled")).toBeNull();
+});
+it.each([false, true])("the letter N does what the button does, a computer: %s", hasBridges => {
+  const setShowNewSession = vi.fn(); page({ hasBridges, setShowNewSession, setSessionDefaults: () => {}, isDesktop: true });
+  const press = (on: Element) => fireEvent.keyDown(on, { key: "n" }), said = () => document.querySelector(".m2-why")?.textContent;
+  press(document.querySelector(".m2")!); press(document.querySelector("[data-tile=l0]")!);
+  expect(setShowNewSession).toHaveBeenCalledTimes(hasBridges ? 2 : 0);
+  expect(said()).toBe(hasBridges ? undefined : "No computer is connected. Start ftown on one first.");
 });
