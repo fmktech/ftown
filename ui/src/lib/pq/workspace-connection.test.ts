@@ -7,6 +7,8 @@ import type { StoredDevice } from './device-store';
 import { ML_DSA_87_PUBLIC_BYTES, ML_DSA_87_SPKI_PREFIX } from '../../../../bridge/src/workspace/pq/ledger-core';
 
 const connectSession = vi.hoisted(() => vi.fn());
+const begin = vi.hoisted(() => vi.fn((_tls: unknown, pins: unknown) => ({ first: new Uint8Array([1, 2, 3]), pins, engine: {}, end: vi.fn() })));
+const openStream = vi.hoisted(() => vi.fn(async (_first?: Uint8Array) => ({})));
 const accept = vi.hoisted(() => vi.fn());
 const acceptStored = vi.hoisted(() => vi.fn());
 const receive = vi.hoisted(() => vi.fn());
@@ -27,7 +29,8 @@ vi.mock('./early-socket', () => ({ earlySocket: () => { early.asked++; const soc
 vi.mock('./wasm', () => ({ loadPageWasm: async () => ({}) }));
 vi.mock('./device-signer', () => ({ deviceSigner: () => ({ memberId: 'browser', sign: async () => new Uint8Array() }) }));
 vi.mock('../../../../bridge/src/workspace/pq/relay-identity', () => ({ relayAddress: (_wasm: unknown, _workspace: string, id: string) => id, inviteRelayId: (id: string) => id, inviteRelaySecret: () => 'secret' }));
-vi.mock('../../../../bridge/src/workspace/pq/session-client', () => ({ connectBrowserSession: connectSession, connectPairingSession: connectSession }));
+vi.mock('../../../../bridge/src/workspace/pq/session-client', () => ({ connectBrowserSession: connectSession, connectPairingSession: connectSession,
+  beginTls: begin }));
 vi.mock('../../../../bridge/src/workspace/pq/relay-client', async importOriginal => ({
   ...await importOriginal<typeof import('../../../../bridge/src/workspace/pq/relay-client')>(),
   RelayClient: class {
@@ -45,7 +48,7 @@ vi.mock('../../../../bridge/src/workspace/pq/relay-client', async importOriginal
   },
 }));
 vi.mock('../../../../bridge/src/workspace/pq/relay-stream', () => ({
-  RelayStreamMux: class { receive = receive; receiveEcho = receiveEcho; openWhenReady() { return {}; } close() { relayClosed(); } },
+  RelayStreamMux: class { receive = receive; receiveEcho = receiveEcho; openWhenReady = openStream; close() { relayClosed(); } },
   relayCarrier: () => ({}),
 }));
 vi.mock('./ledger-store', () => ({
@@ -127,6 +130,24 @@ it('opens a session without downloading a roster the browser already has', async
   expect((await open()).session).toBe(session);
   expect(acceptStored).toHaveBeenCalledWith('workspace', session.view, expect.anything());
   expect(session.fetchRoster).not.toHaveBeenCalled();
+});
+
+it('the encryption begins with the question for a stream, goes on in the session, and is freed when the stream is refused', async () => {
+  const { open } = opening({ snapshot: { ...cached, head: 'head' } });
+  begin.mockClear(); openStream.mockClear(); connectSession.mockClear();
+  await open();
+  expect(begin).toHaveBeenCalledTimes(1);
+  const begun = begin.mock.results[0].value, options = connectSession.mock.calls[0][0];
+  expect(openStream.mock.calls).toEqual([[begun.first]]);
+  expect(openStream.mock.calls[0][0]).toBe(begun.first);
+  expect(options.begun).toBe(begun);
+  expect(begun.pins).toEqual({ spki: options.bridge.spki, certSha256: options.bridge.certSha256 });
+  expect(begun.end).not.toHaveBeenCalled();
+  connectSession.mockClear();
+  openStream.mockRejectedValueOnce(new Error('refused'));
+  await expect(open()).rejects.toThrow('refused');
+  expect(begin.mock.results[1].value.end).toHaveBeenCalledTimes(1);
+  expect(connectSession).not.toHaveBeenCalled();
 });
 
 it('downloads the roster when the stored one does not do', async () => {

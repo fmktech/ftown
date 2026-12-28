@@ -1,6 +1,8 @@
 import type { ByteCarrier } from '../../../../bridge/src/workspace/pq/carrier';
+import type { BegunTls } from '../../../../bridge/src/workspace/pq/session-client';
 
-export interface Line { carrier: ByteCarrier; close(): void | Promise<void> }
+/** `begun`: TLS whose first message went out together with the question for the carrier. */
+export interface Line { carrier: ByteCarrier; begun?: BegunTls; close(): void | Promise<void> }
 export interface Way {
   open(signal: AbortSignal): Promise<Line>;
   /** How it ended: nothing opened, no encrypted session with the right computer, another way was used, refused or broken, or it stands. */
@@ -16,7 +18,7 @@ export const PATIENCE_MS = 1_000;
  *
  * Whatever another way does, the usual one gets its turn: it is ended only when another session stands. Its error is the one that is told.
  */
-export async function firstSession<S extends { close(): void }>(ways: readonly [Way, ...Way[]], connect: (carrier: ByteCarrier, claim: () => Promise<void>) => Promise<S>,
+export async function firstSession<S extends { close(): void }>(ways: readonly [Way, ...Way[]], connect: (carrier: ByteCarrier, claim: () => Promise<void>, begun?: BegunTls) => Promise<S>,
   signal: AbortSignal): Promise<{ session: S; line: Line }> {
   signal.throwIfAborted();
   const attempts = ways.map(() => new AbortController()), claimed = ways.map(() => false);
@@ -48,12 +50,13 @@ export async function firstSession<S extends { close(): void }>(ways: readonly [
     let line: Line | undefined;
     try {
       line = await way.open(mine);
+      if (mine.aborted) line.begun?.end();
       mine.throwIfAborted();
       const opened = line;
       const lose = () => { void opened.close(); };
       mine.addEventListener('abort', lose, { once: true });
       try {
-        const session = await connect(line.carrier, () => claim(n));
+        const session = await connect(line.carrier, () => claim(n), line.begun);
         try { await claim(n); } catch (error) { session.close(); throw error; }
         won = true;
         endOthers(n);

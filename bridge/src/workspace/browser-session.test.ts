@@ -11,8 +11,9 @@ import {
 import { carrierPair, type ByteCarrier } from './pq/carrier.js';
 import type { WorkspaceSnapshot } from './pq/ledger-core.js';
 import {
-  connectBrowserSession, connectPairingSession, type BrowserSession, type TlsClientEngine, type TlsEngine,
+  beginTls, connectBrowserSession, connectPairingSession, type BegunTls, type BrowserSession, type TlsClientEngine, type TlsEngine,
 } from './pq/session-client.js';
+import { RelayStreamMux, relayCarrier } from './pq/relay-stream.js';
 import { encodeMessage, type PasskeyAssertion, type RpcPath } from './pq/session-protocol.js';
 import { waitUntil } from '../wait-until.test.js';
 import { PeerConnection, cleanup, type DataChannel } from 'node-datachannel';
@@ -179,7 +180,7 @@ function rewriteHello(change: (hello: Record<string, unknown>) => Record<string,
 function connect(f: Fixture, options: {
   who?: ReturnType<typeof device>; account?: string; tls?: TlsEngine; carrier?: ByteCarrier; peer?: ByteCarrier; spki?: Uint8Array;
   certSha256?: Uint8Array | null; bridgeId?: string; workspaceId?: string; signer?: (m: Uint8Array) => Promise<Uint8Array>;
-  expect?: { memberId?: string }; timeoutMs?: number; kind?: 'relay' | 'direct';
+  expect?: { memberId?: string }; timeoutMs?: number; kind?: 'relay' | 'direct'; begun?: BegunTls;
   /** Comes over the fixed port: the device that knocked, and its address. */
   local?: { memberId: string; address: string };
 } = {}) {
@@ -197,7 +198,7 @@ function connect(f: Fixture, options: {
       memberId: who.id, accountId: options.account ?? f.account,
       sign: async message => { signs.count++; return options.signer ? options.signer(message) : new Uint8Array(sign(null, message, who.privateKey)); },
     },
-    view: { generation: 1, revision: 3, head: f.snap.head }, timeoutMs: options.timeoutMs ?? 5000,
+    view: { generation: 1, revision: 3, head: f.snap.head }, timeoutMs: options.timeoutMs ?? 5000, begun: options.begun,
   });
   return { session, control, signs, client, server };
 }
@@ -1236,4 +1237,30 @@ test('the reason of a refusal arrives also on a direct connection, where closing
   // The page closes when it has read it; the computer does not wait out its whole second.
   await waitUntil(() => gone);
   assert.ok(Date.now() - started < 900);
+});
+
+test('TLS that begins together with the question for a stream: one trip less, and the same checks', async () => {
+  const f = fixture();
+  for (const wrong of [false, true]) {
+    const sent: string[] = [];
+    let answered = false;
+    const page: RelayStreamMux = new RelayStreamMux({ publish: async frame => { if (!answered) sent.push(frame.t); setImmediate(() => computer.receive(frame)); } });
+    const computer: RelayStreamMux = new RelayStreamMux({ accept: stream => f.server.accept(relayCarrier(stream), { mode: 'session', memberId: f.a.id }),
+      publish: async frame => { setImmediate(() => { answered = true; page.receive(frame); }); } });
+    const pins = { spki: bridgeIdentity.spki, certSha256: wrong ? new Uint8Array(32) : bridgeIdentity.certSha256 };
+    const begun = beginTls(lib, pins), carrier = relayCarrier(await page.openWhenReady(begun.first));
+    live.carriers.push(carrier);
+    assert.deepEqual(sent, ['open', 'data']);
+    const { session } = connect(f, { carrier, begun, certSha256: pins.certSha256 });
+    if (wrong) { await assert.rejects(session); continue; }
+    assert.equal((await (await session).unlock(unlockWith(f.pk))).unlocked, true);
+    assert.equal((await (await session).rpc('envelope', {})).status, 200);
+    (await session).close();
+  }
+  // Begun for another computer: refused before anything is sent, and freed.
+  const begun = beginTls(lib, { spki: bridgeIdentity.spki, certSha256: new Uint8Array(32) }), sent: unknown[] = [];
+  let ended = 0, closed = 0;
+  const carrier: ByteCarrier = { kind: 'relay', write: async bytes => { sent.push(bytes); }, close() { closed++; }, onData() {}, onClose() {} };
+  await assert.rejects(connect(f, { carrier, begun: { ...begun, end() { ended++; begun.end(); } } }).session, /Invalid bridge pins/);
+  assert.deepEqual([sent.length, closed, ended], [0, 1, 1]);
 });
