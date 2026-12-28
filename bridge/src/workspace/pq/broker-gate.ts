@@ -12,8 +12,8 @@ function rateLimitWait(response: Response): number {
   const seconds = Number(response.headers.get('retry-after') || NaN);
   return seconds > 0 ? Math.min(seconds * 1000, RATE_LIMIT_COOLDOWN_MS) : RATE_LIMIT_COOLDOWN_MS;
 }
-/** While one request tests a failing broker, the others wait at least this long for its result. */
-const PROBE_MS = 15_000;
+/** While one request tests a failing broker, the others wait at least this long for its result: longer than it may take itself. */
+const PROBE_MS = 25_000;
 
 /** Refused locally: the broker failed recently and no request was sent. */
 export class BrokerCooldownError extends Error {

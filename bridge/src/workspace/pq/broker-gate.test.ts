@@ -203,3 +203,21 @@ test('a server that answers nothing gets one more request than before, then the 
   };
   const before = await count(false); assert.equal(await count(true), before + 1);
 });
+
+test('three that ask a server without an answer: never two requests at once after the first ones', async t => {
+  t.mock.method(Math, 'random', () => 0.5);
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_000_000_000_000 });
+  t.mock.method(performance, 'now', () => Date.now());
+  let calls = 0, now = 0, most = 0; const first = 6; // each its usual try and the longer one
+  const dead = (ms: number) => () => new Promise<Response>((_resolve, reject) => {
+    calls++; now++; if (calls > first) most = Math.max(most, now);
+    setTimeout(() => { now--; reject(new DOMException('late', 'TimeoutError')); }, ms);
+  });
+  const busy = [false, false, false];
+  for (let second = 0; second < 3600; second++) {
+    for (const [i, waiting] of busy.entries()) if (!waiting) { busy[i] = true; void brokerFetch(url, {}, dead(brokerAnswerWithinMs(url)), true).catch(() => {}).finally(() => { busy[i] = false; }); }
+    t.mock.timers.tick(1000); for (let i = 0; i < 5; i++) await Promise.resolve();
+  }
+  assert.ok(calls <= 26, `${calls} calls in an hour`);
+  assert.equal(most, 1);
+});
