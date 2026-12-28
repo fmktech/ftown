@@ -1,0 +1,15 @@
+.m2-stage { position: absolute; inset: 0; overflow: hidden; overflow: clip; touch-action: none; user-select: none; -webkit-user-select: none; cursor: grab; outline: 0; }
+.m2-ground { position: absolute; inset: -28px; will-change: transform; background: radial-gradient(circle, var(--m2-dot) 1.6px, transparent 1.8px) 0 0 / 28px 28px; }
+.m2-stage:active { cursor: grabbing; }
+.m2-world { position: absolute; left: 0; top: 0; transform-origin: 0 0; will-change: transform; }
+.m2-world.m2-fly { transition: transform .4s cubic-bezier(.3, .8, .25, 1); }
+.m2-area { position: absolute; background: color-mix(in srgb, var(--m2-color) var(--m2-mix), var(--m2-tint)); border: 4px solid var(--m2-card); border-radius: 44px; box-shadow: 0 2px 0 var(--m2-shadow); transition: left .4s, top .4s, width .4s, height .4s; }
+/* The same time and curve as the camera: a tile that keeps its place on the screen does not swing. */
+.m2-place { position: absolute; z-index: 1; width: 340px; transition: left .4s cubic-bezier(.3, .8, .25, 1), top .4s cubic-bezier(.3, .8, .25, 1); }
+.m2-lines { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: visible; pointer-events: none; }
+.m2-line { --m2-stroke: var(--m2-ink); }
+.m2-line path { fill: none; stroke: var(--m2-stroke); stroke-width: 5; stroke-linecap: round; }
+.m2-line circle { fill: var(--m2-stroke); }
+.m2-line-asks { --m2-stroke: #a07c00; }
+.m2-line-stuck, .m2-line-failed { --m2-stroke: var(--m2-red); }
+.m2-line-review, .m2-line-done { --m2-stroke: var(--m2-green); }
