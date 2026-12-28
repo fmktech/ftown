@@ -72,6 +72,8 @@ export interface HeldInputTerminal {
   drawn(done: () => void): void;
   heldInput(view: HeldInputView | null): void;
   missedInput?(view: MissedInputView | null): void;
+  /** True: it is connected again and still shows the screen from before. */
+  loading?(loading: boolean): void;
   /** Typed input was dropped while the terminal was not attached, so no other handler hears of it. */
   unsent(notice?: TerminalInputNotice): void;
 }

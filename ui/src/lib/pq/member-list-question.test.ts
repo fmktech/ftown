@@ -5,7 +5,7 @@ import type { WorkspaceMember, WorkspaceSnapshot } from '../../../../bridge/src/
 import type { StoredDevice } from './device-store';
 import { acceptRosterUpdate, acceptStoredRoster, RosterQuarantinedError } from './ledger-store';
 import { rosterArrived, rosterAwaited } from './workspace-connection';
-import { LocalBrowserClient, type BrowserBootstrap } from '../local-browser-client';
+import { CommandRefused, LocalBrowserClient, type BrowserBootstrap } from '../local-browser-client';
 import type { SecureEndpointRuntime } from '../secure-endpoint-runtime';
 import { LIST_MARK_WAIT_MS, WorkspaceDashboard } from './workspace-dashboard';
 
@@ -116,24 +116,69 @@ it('fetches the list when the stored one is damaged, and passes on that a histor
 });
 
 it.each<[string, () => Answer]>([
-  ['refuses an unknown question', () => new SecurityError('permission_denied', 'Encrypted local command was rejected')],
-  ['failed at it', () => new SecurityError('outcome_unknown', 'The computer failed after it had begun')],
+  ['refuses an unknown question', () => new CommandRefused('permission_denied')],
   ['says no', () => ({ success: false, error: 'Unknown command type' })],
-])('asks a computer that %s only once while it stays connected or reconnects, and fetches as before', async (_name, answer) => {
+])('asks a computer that %s once for each connection, and fetches as before', async (_name, answer) => {
   const d = await open(['Old'], { Old: answer });
   for (let i = 0; i < 3; i++) expect(await d.dashboard.rosterFromOpenSession(signal())).toBe(d.later);
   expect(d.asked).toEqual(['Old']); expect(d.fetched).toEqual(['Old', 'Old', 'Old']);
+  // Connected again, perhaps after an update.
+  d.owners[0].terminalGeneration++;
+  await d.dashboard.rosterFromOpenSession(signal()); await d.dashboard.rosterFromOpenSession(signal());
+  expect(d.asked).toEqual(['Old', 'Old']);
   d.dashboard.dispose();
 });
 
-it('a connection that was lost or is locked is no refusal: asked again next time', async () => {
+it.each<[string, () => Answer]>([
+  ['the connection was lost', () => new Error('Workspace session unavailable')],
+  ['the answer never came back', () => new SecurityError('outcome_unknown', 'The computer failed after it had begun')],
+  ['the reply timed out', () => new SecurityError('bridge_offline', 'The encrypted reply from the computer timed out', true)],
+  ['the computer refused it for the moment', () => new CommandRefused('expired')],
+  ['the computer refused it without a reason', () => new CommandRefused(undefined)],
+  ['the computer is starting', () => ({ success: false, error: 'Bridge is starting', data: { code: 'bridge_starting', retryable: true } })],
+])('when %s, nothing is fetched and the next round asks again; after three such rounds the list is fetched', async (_name, answer) => {
+  let now = answer;
+  const d = await open(['Air'], { Air: () => now() });
+  for (let i = 0; i < 2; i++) expect(await d.dashboard.rosterFromOpenSession(signal())).toBe('later');
+  expect(d.asked).toEqual(['Air', 'Air']); expect(d.fetched).toEqual([]);
+  now = () => named(d.roster);
+  expect(await d.dashboard.rosterFromOpenSession(signal())).toBe(d.roster); expect(d.fetched).toEqual([]);
+  // An answer ends the count.
+  now = answer;
+  for (let i = 0; i < 3; i++) expect(await d.dashboard.rosterFromOpenSession(signal())).toBe('later');
+  expect(await d.dashboard.rosterFromOpenSession(signal())).toBe(d.later); expect(d.fetched).toEqual(['Air']);
+  d.dashboard.dispose();
+});
+
+it('a lost question does not hold up the renewal of a lease that ends soon', async () => {
   const d = await open(['Air'], { Air: () => new Error('Workspace session unavailable') });
-  for (let i = 0; i < 2; i++) await d.dashboard.rosterFromOpenSession(signal());
-  expect(d.asked).toEqual(['Air', 'Air']); expect(d.fetched).toEqual(['Air', 'Air']);
+  expect(await d.dashboard.rosterFromOpenSession(signal())).toBe('later');
+  d.roster.leaseUntil = Date.now() + 9 * 60_000;
+  expect(await d.dashboard.rosterFromOpenSession(signal())).toBe(d.later); expect(d.fetched).toEqual(['Air']);
   d.dashboard.dispose();
 });
 
-it('asks the next computer after 20 s of silence, never more than two, and fetches whole at the next round, from the silent ones last', async () => {
+it('the whole list waits for a terminal that is still opening, but not for long, and not when the lease presses', async () => {
+  vi.useFakeTimers();
+  const d = await open(['Air'], { Air: () => named(d.roster, { revision: 5, head: OTHER }) });
+  let opening = true;
+  vi.spyOn(d.dashboard.terminals, 'opening').mockImplementation(() => opening);
+  const round = async (ms: number) => { const done = d.dashboard.rosterFromOpenSession(new AbortController().signal); await vi.advanceTimersByTimeAsync(ms); return done; };
+  expect(await round(3_100)).toBe('later'); expect(d.fetched).toEqual([]);
+  // It opens during the wait.
+  const next = d.dashboard.rosterFromOpenSession(new AbortController().signal);
+  await vi.advanceTimersByTimeAsync(1_000); expect(d.fetched).toEqual([]);
+  opening = false; await vi.advanceTimersByTimeAsync(300); expect(d.fetched).toEqual(['Air']); expect(await next).toBe(d.later);
+  // One that never opens does not hold it for ever.
+  opening = true;
+  for (let i = 0; i < 3; i++) expect(await round(3_100)).toBe('later');
+  expect(await round(3_100)).toBe(d.later); expect(d.fetched).toEqual(['Air', 'Air']);
+  vi.mocked(rosterAwaited).mockReturnValue(true);
+  expect(await round(0)).toBe(d.later);
+  d.dashboard.dispose();
+});
+
+it('asks the next computer after 20 s of silence, never more than two, and fetches whole after three such rounds, from the silent ones last', async () => {
   expect(2 * LIST_MARK_WAIT_MS).toBeLessThan(45_000); // the limit of a round
   vi.useFakeTimers();
   const d = await open(['Air', 'Mini', 'Old'], { Air: () => 'silent', Mini: () => 'silent', Old: () => named(d.roster) });
@@ -143,10 +188,15 @@ it('asks the next computer after 20 s of silence, never more than two, and fetch
   await vi.advanceTimersByTimeAsync(1); expect(d.asked).toEqual(['Air', 'Mini']); expect(done).toBeUndefined();
   await vi.advanceTimersByTimeAsync(LIST_MARK_WAIT_MS); expect(done).toBe('later');
   expect(d.asked).toEqual(['Air', 'Mini']); expect(d.fetched).toEqual([]);
+  for (let i = 0; i < 2; i++) {
+    const again = d.dashboard.rosterFromOpenSession(abort.signal);
+    await vi.advanceTimersByTimeAsync(2 * LIST_MARK_WAIT_MS); expect(await again).toBe('later');
+  }
+  expect(d.fetched).toEqual([]); d.asked.length = 0;
   expect(await d.dashboard.rosterFromOpenSession(abort.signal)).toBe(d.later);
-  expect(d.asked).toEqual(['Air', 'Mini']); expect(d.fetched).toEqual(['Old']);
+  expect(d.asked).toEqual([]); expect(d.fetched).toEqual(['Old']);
   // Only for that one round.
-  void d.dashboard.rosterFromOpenSession(abort.signal); await vi.advanceTimersByTimeAsync(0); expect(d.asked).toEqual(['Air', 'Mini', 'Air']);
+  void d.dashboard.rosterFromOpenSession(abort.signal); await vi.advanceTimersByTimeAsync(0); expect(d.asked).toEqual(['Air']);
   d.dashboard.dispose();
 });
 
@@ -196,5 +246,16 @@ it('the refusal of an older computer, as it comes through the real client, ends 
   Object.assign(d.owners[0], { client });
   for (let i = 0; i < 3; i++) expect(await d.dashboard.rosterFromOpenSession(signal())).toBe(d.later);
   expect(request).toHaveBeenCalledOnce(); expect(d.fetched).toEqual(['Old', 'Old', 'Old']); expect(lost).not.toHaveBeenCalled();
+  d.dashboard.dispose(); client.close();
+});
+
+it.each(['expired', 'replayed', 'capacity_exceeded'])('a passing refusal, %s, as it comes through the real client, ends nothing', async code => {
+  const request = vi.fn(async () => ({ status: 403, body: { error: code, code, outcomeUnknown: false } }));
+  const runtime = { state: () => ({ status: 'ready' }), request, disconnected: vi.fn(), epoch: () => 'e' } as unknown as SecureEndpointRuntime;
+  const client = new LocalBrowserClient({ port: 1, bridgeId: 'Air' }, { bridgeId: 'Air', ownerId: 'o' } as unknown as BrowserBootstrap, vi.fn(), vi.fn(), undefined, runtime, async () => ({}));
+  const d = await open(['Air'], { Air: () => 'silent' });
+  Object.assign(d.owners[0], { client });
+  for (let i = 0; i < 2; i++) expect(await d.dashboard.rosterFromOpenSession(signal())).toBe('later');
+  expect(request).toHaveBeenCalledTimes(2); expect(d.fetched).toEqual([]);
   d.dashboard.dispose(); client.close();
 });

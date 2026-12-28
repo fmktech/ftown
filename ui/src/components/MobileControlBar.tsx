@@ -46,10 +46,11 @@ const KEY_LABELS: Record<string, string> = {
   "^C": "Control C",
 };
 
+/** Seven keys share the width of the bar, however narrow it is. The gaps between them belong to the keys for a finger: 44 px each on a phone of 320 px. */
 const keyButtonStyle: React.CSSProperties = {
-  minWidth: 44,
+  minWidth: 0,
   minHeight: 40,
-  flex: 1,
+  flex: "1 1 0px",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
@@ -57,7 +58,6 @@ const keyButtonStyle: React.CSSProperties = {
   border: "1px solid var(--border-muted)",
   borderRadius: 6,
   color: "var(--text-secondary)",
-  fontSize: 13,
   fontFamily: "var(--font-mono)",
   fontWeight: 600,
   cursor: "pointer",
@@ -65,6 +65,8 @@ const keyButtonStyle: React.CSSProperties = {
   userSelect: "none",
   WebkitUserSelect: "none",
 };
+/** With a word on it: its letters get smaller when they do not fit (globals.css). */
+const wordKeyStyle = (word: string) => ({ ...keyButtonStyle, "--letters": word.length }) as React.CSSProperties;
 
 export const MobileControlBar = forwardRef<MobileControlBarHandle, MobileControlBarProps>(
   function MobileControlBar({ onSendInput, onPaste, onSelectText, onHostPaste }, ref) {
@@ -257,8 +259,8 @@ export const MobileControlBar = forwardRef<MobileControlBarHandle, MobileControl
         {BUTTON_ROWS.map((row, rowIndex) => (
           <div
             key={rowIndex}
-            className="flex items-center justify-around px-2 gap-1"
-            style={{ paddingTop: rowIndex === 0 ? 4 : 2, paddingBottom: 2 }}
+            className="mobile-key-row flex items-center justify-around px-2 gap-1"
+            style={{ paddingTop: rowIndex === 0 ? 4 : 2, paddingBottom: 2, "--keys": row.length + (rowIndex === 0 ? 1 : onHostPaste ? 3 : 2) } as React.CSSProperties}
           >
             {rowIndex === 0 && (
               // Keyboard toggle button
@@ -277,7 +279,7 @@ export const MobileControlBar = forwardRef<MobileControlBarHandle, MobileControl
                 className="mobile-ctrl-btn"
                 aria-label="Paste clipboard into terminal"
                 title={pasteError || "Paste this phone's clipboard into the terminal"}
-                style={keyButtonStyle}
+                style={wordKeyStyle("Paste")}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={(e) => {
                   e.preventDefault();
@@ -293,7 +295,7 @@ export const MobileControlBar = forwardRef<MobileControlBarHandle, MobileControl
                 className="mobile-ctrl-btn"
                 aria-label="Paste from host clipboard"
                 title="Paste the host computer's clipboard (Claude Code reads it on Ctrl+V)"
-                style={keyButtonStyle}
+                style={wordKeyStyle("Host")}
                 onMouseDown={(e) => e.preventDefault()}
                 onTouchEnd={(e) => {
                   e.preventDefault();
@@ -311,7 +313,7 @@ export const MobileControlBar = forwardRef<MobileControlBarHandle, MobileControl
               <button
                 className="mobile-ctrl-btn"
                 aria-label="Select terminal text to copy"
-                style={keyButtonStyle}
+                style={wordKeyStyle("Select")}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={(e) => {
                   e.preventDefault();
@@ -326,7 +328,7 @@ export const MobileControlBar = forwardRef<MobileControlBarHandle, MobileControl
                 key={btn.label}
                 className="mobile-ctrl-btn"
                 aria-label={KEY_LABELS[btn.label] ?? btn.label}
-                style={keyButtonStyle}
+                style={wordKeyStyle(btn.label)}
                 // Don't steal focus from the hidden input: the soft keyboard
                 // stays open if it was open, and stays closed if it wasn't.
                 onMouseDown={(e) => e.preventDefault()}
