@@ -1,0 +1,155 @@
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ComponentType, type ReactNode } from "react";
+import { acts, onAct } from "@/lib/person";
+import { loadMap, mapIsOn, storeMapOn } from "@/lib/map-loader";
+import type { SessionInboxPage } from "@/components/SessionInbox";
+import type { TerminalNow } from "@/components/Terminal";
+import type { DashboardController } from "./useDashboardController";
+
+/* The map as the page, switched on for each device. Nothing of the map itself is imported here: today's page must not load it. */
+
+export interface MapFaceProps { c: DashboardController; view: MapView; /** A terminal covers the map. */ hidden: boolean; /** Today's Inbox page, for the panel of the map. */ inbox: Omit<ComponentProps<typeof SessionInboxPage>, "open"> }
+type Face = ComponentType<MapFaceProps>;
+export interface TerminalFrame { bar: (now: TerminalNow) => ReactNode; /** The open question, below the terminal. */ band: ReactNode }
+/** Place on the page, kept in the browser's own entry: `null` is the map, else the open agent. The address does not change. */
+interface Mark { at: string | null; /** This entry was added on top of the map: back leads there. */ above?: true }
+const KEY = "ftownMap";
+const GIVE_UP_MS = 3_000, AGENT_WAIT_MS = 10_000;
+
+let loading: Promise<Face> | undefined;
+function readMark(state: unknown = typeof window === "undefined" ? null : window.history.state): Mark | null {
+  const mark = state && typeof state === "object" ? (state as Record<string, unknown>)[KEY] : undefined;
+  if (!mark || typeof mark !== "object" || !("at" in mark)) return null;
+  const { at, above } = mark as { at: unknown; above?: unknown };
+  return at === null || (typeof at === "string" && /^[A-Za-z0-9_-]{1,200}$/.test(at)) ? { at, ...(above === true && { above }) } : null;
+}
+/** For every place that cleans the address: it must not lose where the page is. Without the map it is `null`, as always. Next's own marks are left out, or Next misses the change. */
+export function keptMark(): Record<string, Mark> | null {
+  const mark = readMark();
+  return mark && { [KEY]: mark };
+}
+
+export type MapProblem = "slow" | "failed" | "stopped" | "ready";
+export interface MapView {
+  /** The map's code, once the map is the page. `null` on today's page. */
+  Face: Face | null;
+  /** The page starts with the map and its code is on the way: neither page is shown yet, for three seconds at most. */
+  waiting: boolean;
+  problem: MapProblem | null;
+  dismissProblem: () => void;
+  /** The map is seen, no agent. Also while an agent of a reload is not in the list yet: without it there is no bar and no way on. */
+  atMap: boolean;
+  turnOn: () => void;
+  /** `problem`: why, when it is not the person who does it. */
+  turnOff: (problem?: MapProblem) => void;
+  toMap: () => void;
+  /** An agent that was asked for is there now. `asked`: `acts()` of that moment. True: open it. False: the person went on, it is offered instead. */
+  bring: (sessionId: string, asked: number) => boolean;
+  /** The agent that is offered. */
+  offer: string | null;
+  dismissOffer: () => void;
+  /** An agent was opened, from wherever. */
+  opened: (sessionId: string) => void;
+  /** The browser went to an agent, by back, forward or a reload. */
+  wanted: string | null;
+  arrived: () => void;
+  /** What waits for the person as the map counts it, for page title and app badge. `null` on today's page, which has its own number. */
+  count: number | null;
+  setCount: (count: number) => void;
+  /** What the map puts around the open terminal. Missing on today's page, which has its own. */
+  frame: TerminalFrame | undefined;
+  setFrame: (frame: TerminalFrame | undefined) => void;
+}
+
+export function useMapView(account: string): MapView {
+  const [on, setOn] = useState(false), [Face, setFace] = useState<Face | null>(null), [problem, setProblem] = useState<MapProblem | null>(null);
+  const [waiting, setWaiting] = useState(() => typeof window !== "undefined" && mapIsOn(account)), [at, setAt] = useState<string | null>(null), [wanted, setWanted] = useState<string | null>(null), [offer, setOffer] = useState<string | null>(null), [count, setCount] = useState<number | null>(null), [frame, setFrame] = useState<TerminalFrame | undefined>();
+  const live = useRef({ on: false, at: null as string | null, asked: 0, loading: false, early: null as string | null, /** `history.back()` works only a moment later. */ leaving: false });
+  const place = useCallback((next: string | null) => { live.current.at = next; setAt(next); }, []);
+
+  const opened = useCallback((sessionId: string) => {
+    if (!live.current.on) {
+      // A link can be quicker than the map's code: the map then starts with that agent.
+      if (live.current.loading) live.current.early = sessionId;
+      return;
+    }
+    setWanted(null); setOffer(null);
+    if (live.current.at === sessionId) return;
+    // Its entry comes when the step back has arrived, or that step would undo it.
+    if (live.current.leaving) { place(sessionId); return; }
+    if (live.current.at === null) {
+      // Going back brings the old address back too: with the agent in it, the map would open that agent again.
+      const url = new URL(window.location.href);
+      url.searchParams.delete("session"); url.searchParams.delete("attention");
+      window.history.replaceState({ [KEY]: { at: null } }, "", `${url.pathname}${url.search}${url.hash}`);
+      window.history.pushState({ [KEY]: { at: sessionId, above: true } }, "");
+    } else window.history.replaceState({ [KEY]: { at: sessionId, ...(readMark()?.above && { above: true }) } }, "");
+    place(sessionId);
+  }, [place]);
+
+  const start = useCallback((giveUp: boolean) => {
+    const turn = ++live.current.asked, asked = acts();
+    live.current.loading = true; live.current.early = null;
+    setProblem(null); setWaiting(giveUp);
+    // Too late is too late: the page does not jump to the map while somebody already works in today's page.
+    const end = (problem: MapProblem | null, face?: Face) => {
+      if (turn !== live.current.asked) return;
+      live.current.asked++; live.current.loading = false;
+      window.clearTimeout(timer);
+      setWaiting(false);
+      const late = !!face && !giveUp && acts() !== asked;
+      setProblem(late ? "ready" : problem);
+      if (!face || late) return;
+      const mark = readMark();
+      if (!mark) window.history.replaceState({ [KEY]: { at: null } }, "");
+      live.current.on = true; setOn(true); setFace(() => face);
+      place(mark?.at ?? null); setWanted(mark?.at ?? null);
+      storeMapOn(account, true);
+      if (live.current.early) opened(live.current.early);
+    };
+    const timer = giveUp ? window.setTimeout(() => end("slow"), GIVE_UP_MS) : 0;
+    loadMap().then(face => end(null, face), () => end("failed"));
+  }, [account, place, opened]);
+  useEffect(() => { if (mapIsOn(account)) start(true); return () => { live.current.asked++; live.current.loading = false; }; }, [account, start]);
+
+  useEffect(() => {
+    if (!on) return;
+    const pop = (event: PopStateEvent) => {
+      const opened = live.current.leaving && live.current.at;
+      live.current.leaving = false;
+      if (opened) { window.history.pushState({ [KEY]: { at: opened, above: true } }, ""); return; }
+      const next = readMark(event.state)?.at ?? null;
+      place(next); setWanted(next);
+    };
+    window.addEventListener("popstate", pop);
+    return () => window.removeEventListener("popstate", pop);
+  }, [on, place]);
+
+  const toMap = useCallback(() => {
+    if (!live.current.on || live.current.at === null) return;
+    const above = readMark()?.above;
+    setWanted(null); place(null);
+    if (live.current.leaving) return;
+    if (above) { live.current.leaving = true; window.history.back(); } else window.history.replaceState({ [KEY]: { at: null } }, "");
+  }, [place]);
+  const bring = useCallback((sessionId: string, asked: number) => {
+    if (!live.current.on || acts() === asked) return true;
+    setOffer(sessionId);
+    return false;
+  }, []);
+  useLayoutEffect(() => {
+    if (!wanted) return;
+    // The agent of a reload may still be missing from the list. On a slow line it may come after the wait: then it is offered too.
+    const end = () => { setOffer(wanted); toMap(); }, timer = window.setTimeout(end, AGENT_WAIT_MS), quiet = onAct(end);
+    return () => { window.clearTimeout(timer); quiet(); };
+  }, [wanted, toMap]);
+  const turnOff = useCallback((problem: MapProblem | null = null) => {
+    storeMapOn(account, false);
+    live.current.asked++; live.current.on = live.current.loading = live.current.leaving = false;
+    setOn(false); setFace(null); setWaiting(false); setProblem(problem); setWanted(null); setOffer(null); setCount(null); place(null);
+    window.history.replaceState(null, "");
+  }, [account, place]);
+  const turnOn = useCallback(() => start(false), [start]), dismissProblem = useCallback(() => setProblem(null), []), arrived = useCallback(() => setWanted(null), []), dismissOffer = useCallback(() => setOffer(null), []);
+
+  return useMemo(() => ({ Face: on ? Face : null, waiting, problem, dismissProblem, atMap: on && (at === null || wanted !== null), turnOn, turnOff, toMap, opened, bring, offer, dismissOffer, wanted, arrived, count: on ? count : null, setCount, frame: on ? frame : undefined, setFrame }),
+    [on, Face, waiting, problem, dismissProblem, at, turnOn, turnOff, toMap, opened, bring, offer, dismissOffer, wanted, arrived, count, frame]);
+}

@@ -232,3 +232,10 @@ it("a terminal that is higher than its box does not lie over what is below it", 
   const css = readFileSync("src/app/globals.css", "utf8"), from = css.indexOf("\n.scanlines {");
   expect(css.slice(from, css.indexOf("}", from))).toContain("overflow: hidden;");
 });
+
+it("has a first button when it is given one, and the letters of the keys make room for it", () => {
+  const onPress = vi.fn(), onSendInput = vi.fn(); render(<MobileControlBar onSendInput={onSendInput} onPaste={() => {}} onSelectText={() => {}} onHostPaste={() => {}} first={{ label: "Back to the map", icon: <svg />, onPress }} />);
+  const row = document.querySelectorAll<HTMLElement>(".mobile-key-row")[1]; expect(row.children[0]).toBe(screen.getByRole("button", { name: "Back to the map" }));
+  expect(row.style.getPropertyValue("--keys")).toBe(String(row.children.length));
+  fireEvent.click(row.children[0]); expect(onPress).toHaveBeenCalledTimes(1); expect(onSendInput).not.toHaveBeenCalled();
+});

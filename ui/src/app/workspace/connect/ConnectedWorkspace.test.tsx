@@ -46,6 +46,8 @@ it('goes on with an open session only for the computer it belongs to', async () 
     const opened = { current: { bridgeId: 'air', connection, controller } as unknown as OpenedSession };
     render(<BridgeConnectionDialog device={{ workspaceId: 'w' } as never} member={{ id, label: id } as never} opened={opened} onConnected={vi.fn()} onCancel={vi.fn()} />);
     await act(async () => {});
+    // What is done in it does not count against the agent that the map waits for (lib/person.ts).
+    expect(document.querySelector('dialog')!.dataset.beside).toBe('');
     expect(openDeviceSession).toHaveBeenCalledTimes(id === 'air' ? 0 : 1);
     expect(onClose).toHaveBeenCalledTimes(id === 'air' ? 1 : 0);
     expect(controller.signal.aborted).toBe(id !== 'air');

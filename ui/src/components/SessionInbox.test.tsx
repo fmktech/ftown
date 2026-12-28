@@ -149,8 +149,19 @@ it("keeps one pending reply and its draft across close and reopen", async () => 
   fireEvent.click(screen.getByRole("button", { name: "Back to workspace" })); expect(screen.queryByRole("region", { name: "Inbox" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: /Inbox/ }));
   expect((screen.getByLabelText("Reply to first") as HTMLTextAreaElement).value).toBe("Pending draft");
-  expect((screen.getByRole("button", { name: "Sending…" }) as HTMLButtonElement).disabled).toBe(true); fireEvent.click(screen.getByRole("button", { name: "Sending…" })); expect(onReply).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole("button", { name: "Sending…" }).getAttribute("aria-disabled")).toBe("true"); expect(screen.getByRole<HTMLButtonElement>("button", { name: "Sending…" }).disabled, "a switched-off button loses the focus").toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "Sending…" })); expect(onReply).toHaveBeenCalledTimes(1);
   await act(async () => finish()); expect(screen.getByRole("status").textContent).toBe("Reply queued.");
+});
+it("dismisses once however often it is pressed, and keeps the focus on the button when that fails", async () => {
+  let fail!: (error: Error) => void; const onDismiss = vi.fn(() => new Promise<void>((_resolve, reject) => { fail = reject; }));
+  render(<Fixture actions={{ ...base, onDismiss }}/>); fireEvent.click(screen.getByRole("button", { name: /Inbox/ }));
+  const button = screen.getByRole<HTMLButtonElement>("button", { name: "Dismiss" }); button.focus(); fireEvent.click(button);
+  expect(button.textContent).toBe("Dismissing…"); expect(button.getAttribute("aria-disabled")).toBe("true"); expect(button.disabled).toBe(false);
+  fireEvent.click(button); expect(onDismiss).toHaveBeenCalledTimes(1);
+  await act(async () => fail(new Error("Not reached")));
+  expect(screen.getByRole("alert").textContent).toContain("Not reached"); expect(document.activeElement).toBe(button); expect(button.getAttribute("aria-disabled")).toBeNull();
+  fireEvent.click(button); expect(onDismiss).toHaveBeenCalledTimes(2);
 });
 it("keeps a failed reply and draft after it settles while the inbox is closed", async () => {
   let fail!: (error: Error) => void; const onReply = vi.fn(() => new Promise<void>((_resolve, reject) => { fail = reject; }));

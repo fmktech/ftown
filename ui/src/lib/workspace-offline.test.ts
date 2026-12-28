@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
-import { expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const source = readFileSync(new URL('../../public/workspace/sw.js', import.meta.url), 'utf8');
 const origin = 'https://workspace.example';
@@ -45,7 +45,12 @@ function worker() {
     listeners.get('install')!({ waitUntil(p: Promise<void>) { work = p; } });
     await work;
   }
-  return { files, stored, fetch, navigate, install };
+  async function save(names: unknown, from = origin + shell) {
+    let work: Promise<void> | undefined;
+    listeners.get('message')!({ data: { type: 'ftown-save-files', files: names }, source: { url: from }, waitUntil(p: Promise<void>) { work = p; } });
+    await work;
+  }
+  return { files, stored, fetch, navigate, install, save };
 }
 
 it('saves anonymous shell assets from one build and restores them with the host offline', async () => {
@@ -127,4 +132,114 @@ it('takes a newer version of the worker for a saved page whose build is gone fro
   await w.install();
   w.files.clear();
   expect(await (await w.navigate(shell))?.text()).toBe(html);
+});
+
+it('saves files the page loaded later, and only those of the page itself', async () => {
+  const w = worker(), map = '/_next/static/chunks/map.js', style = '/_next/static/css/map.css';
+  w.files.set(map, 'map'); w.files.set(style, 'map style'); w.files.set('/api/private', 'secret');
+  await w.save([map]);
+  expect(w.stored.size).toBe(0); // Without a saved page there is nothing to add to.
+  await w.install();
+  const before = w.stored.size;
+  await w.save([origin + map, style, '/api/private', 'https://other.example/_next/static/chunks/map.js', shell, 7, null]);
+  await w.save([map], 'https://other.example/');
+  await w.save('no list');
+  expect(w.stored.size).toBe(before + 2);
+  w.files.clear();
+  expect(await (await w.navigate(map, 'GET', 'cors'))?.text()).toBe('map');
+});
+
+it('keeps the saved page when a later file cannot be fetched', async () => {
+  const w = worker();
+  await w.install();
+  const before = [...w.stored.keys()];
+  w.files.set('/_next/static/chunks/there.js', 'there');
+  await w.save(['/_next/static/chunks/gone.js', '/_next/static/chunks/there.js']);
+  expect([...w.stored.keys()]).toEqual([...before, origin + '/_next/static/chunks/there.js']);
+  w.files.clear();
+  expect(await (await w.navigate(shell))?.text()).toBe(html);
+});
+
+it('takes later files from the browser\'s own store, the page itself always fresh', async () => {
+  const w = worker(), map = '/_next/static/chunks/map.js';
+  await w.install();
+  expect(w.fetch.mock.calls.every(([req]) => req.cache === 'reload')).toBe(true);
+  w.files.set(map, 'map'); w.fetch.mockClear();
+  await w.save([map, js]);
+  // `js` is saved with the page already.
+  expect(w.fetch.mock.calls.map(([req]) => [new URL(req.url).pathname, req.cache])).toEqual([[map, 'default']]);
+});
+
+it('stores no answer that is an error, and takes at most 60 files', async () => {
+  const w = worker(), many = Array.from({ length: 70 }, (_, i) => `/_next/static/chunks/more-${i}.js`);
+  await w.install();
+  const before = w.stored.size;
+  w.fetch.mockImplementation(async () => new Response('gone', { status: 404 }));
+  await w.save(['/_next/static/chunks/map.js']);
+  expect(w.stored.size).toBe(before);
+  w.fetch.mockImplementation(async () => new Response('there'));
+  await w.save(many);
+  expect(w.stored.size).toBe(before + 60);
+});
+
+describe('the page asks its worker to save what it loaded later', () => {
+  type Listener = () => void;
+  /** `active`: the version of the worker that is there. `arrive` lets the one that was registered take over. */
+  async function page({ active, enabled = true }: { active: string; enabled?: boolean }) {
+    vi.resetModules();
+    const told: Array<{ build: string; files: string[] }> = [];
+    const made = (build: string, state: string) => {
+      const listeners = new Set<Listener>();
+      return { state, listeners, scriptURL: `https://x.example/workspace/sw.js?build=${build}`, postMessage: ({ files }: { files: string[] }) => { told.push({ build, files }); },
+        addEventListener: (_: string, run: Listener) => { listeners.add(run); }, removeEventListener: (_: string, run: Listener) => { listeners.delete(run); } };
+    };
+    const registration: { active: ReturnType<typeof made>; waiting: null; installing: ReturnType<typeof made> | null } = { active: made(active, 'activated'), waiting: null, installing: null };
+    const store = new Map(enabled ? [['ftown.workspace.shell.enabled', '1']] : []);
+    vi.stubEnv('FTOWN_UI_BUILD_ID', 'B');
+    vi.stubGlobal('window', { isSecureContext: true });
+    vi.stubGlobal('localStorage', { getItem: (key: string) => store.get(key) ?? null, setItem: (key: string, value: string) => { store.set(key, value); } });
+    vi.stubGlobal('performance', { getEntriesByType: () => ['/_next/static/chunks/map.js', '/_next/static/css/map.css?dpl=x', '/_next/static/chunks/map.js', '/api/private', '/workspace/icon-192.png'].map(path => ({ name: 'https://x.example' + path })) });
+    vi.stubGlobal('navigator', { serviceWorker: { get ready() { return Promise.resolve(registration); }, register: async (url: string) => {
+      if (url.endsWith('=' + active)) return registration;
+      registration.installing = made(url.split('=')[1], 'installing');
+      return registration;
+    } } });
+    const arrive = () => { const next = registration.installing!; next.state = 'activated'; registration.active = next; registration.installing = null; next.listeners.forEach(run => run()); };
+    return { told, arrive, registration, ...await import('./workspace-offline') };
+  }
+  afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
+  const files = ['https://x.example/_next/static/chunks/map.js', 'https://x.example/_next/static/css/map.css?dpl=x'];
+
+  it('names each script and style once, and nothing else', async () => {
+    const p = await page({ active: 'B' });
+    await p.saveLoadedFiles();
+    expect(p.told).toEqual([{ build: 'B', files }]);
+  });
+  it('at the first start after an update waits for the worker of this version', async () => {
+    const p = await page({ active: 'A' });
+    const saved = p.saveLoadedFiles(), enabled = p.enableWorkspaceShell();
+    await saved;
+    expect(p.told).toEqual([]);
+    await vi.waitFor(() => expect(p.registration.installing?.listeners.size).toBe(1));
+    p.arrive();
+    await enabled;
+    expect(p.told).toEqual([{ build: 'B', files }]);
+  });
+  it('asks for nothing where offline use is not wanted, or nothing was loaded later', async () => {
+    const off = await page({ active: 'B', enabled: false });
+    await off.saveLoadedFiles();
+    expect(off.told).toEqual([]);
+    const plain = await page({ active: 'B' });
+    await plain.enableWorkspaceShell();
+    expect(plain.told).toEqual([]);
+  });
+  it('does not put its files to a newer version that is only prepared', async () => {
+    const p = await page({ active: 'B' });
+    await p.saveLoadedFiles(); p.told.length = 0;
+    const enabled = p.enableWorkspaceShell('C');
+    await vi.waitFor(() => expect(p.registration.installing?.listeners.size).toBe(1));
+    p.arrive();
+    await enabled;
+    expect(p.told).toEqual([]);
+  });
 });

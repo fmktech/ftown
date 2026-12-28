@@ -1,4 +1,4 @@
-import { noQuestionLeft } from './turn-over.js';
+import { turnEnd } from './turn-over.js';
 
 /** One entry of the news, as a long poll gives it. */
 export type NewsItem = { channel: string; data: unknown; cursor: number };
@@ -14,6 +14,11 @@ const CAN_END_A_NOTICE = new Set(['UserPromptSubmit', 'beforeSubmitPrompt', 'Pos
 const ANSWERED = new Set(['elicitation_complete', 'elicitation_response']);
 const MAX_SESSIONS = 1000, MAX_NOTICE_BYTES = 8_000;
 
+/** The end of a turn that can have ended a question, as `background_tasks` without what the tasks are. */
+function endOf(name: string, data: Record<string, unknown>): { type: string }[] | undefined {
+  const end = turnEnd(name, data);
+  return end && !end.agents.length ? end.commandsGoOn ? [{ type: 'shell' }] : [] : undefined;
+}
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const text = (value: unknown, length: number) => typeof value === 'string' ? value.slice(0, length) : undefined;
 
@@ -29,17 +34,16 @@ function showsActivity(name: string, data: Record<string, unknown>): boolean {
   return typeof progress?.running === 'number' && (progress.running > 0 || progress.kind === 'jobs');
 }
 /** What a dashboard reads of an event to show activity, or that a notice has ended: names and marks, not what a tool was given or gave. */
-function brief(data: Record<string, unknown>): Record<string, unknown> {
-  const { injected, questionsSettled, synthetic, notification_type, background_tasks } = data;
+function brief(name: string, data: Record<string, unknown>): Record<string, unknown> {
+  const { injected, questionsSettled, synthetic, notification_type } = data;
   const progress = record(data.progress) ? { kind: data.progress.kind, running: data.progress.running } : undefined;
   return Object.fromEntries(Object.entries({ injected, questionsSettled, synthetic, progress,
     notification_type: text(notification_type, 60), tool_name: text(data.tool_name, 200), toolName: text(data.toolName, 200),
-    status_text: text(data.status_text, 120), command: text(data.command, 60),
-    ...(Array.isArray(background_tasks) && !background_tasks.length ? { background_tasks: [] } : {}) }).filter(([, value]) => value !== undefined));
+    status_text: text(data.status_text, 120), command: text(data.command, 60), background_tasks: endOf(name, data) }).filter(([, value]) => value !== undefined));
 }
-function shortNotice(data: Record<string, unknown>): Record<string, unknown> {
+function shortNotice(name: string, data: Record<string, unknown>): Record<string, unknown> {
   if (Buffer.byteLength(JSON.stringify(data)) <= MAX_NOTICE_BYTES) return data;
-  return { ...brief(data), attentionId: data.attentionId, attentionSequence: data.attentionSequence, title: text(data.title, 200), message: text(data.message, 2000) };
+  return { ...brief(name, data), attentionId: data.attentionId, attentionSequence: data.attentionSequence, title: text(data.title, 200), message: text(data.message, 2000) };
 }
 
 /**
@@ -67,12 +71,12 @@ export class RecentSessionEvents {
     };
     if (isNotice(name, event.data)) {
       for (const key of [...kept.keys()]) if (key !== 'activity') kept.delete(key);
-      put('notice', shortNotice(event.data));
-    } else if (kept.has('notice') && (CAN_END_A_NOTICE.has(name) || event.data.questionsSettled === true || noQuestionLeft(name, event.data))) {
-      const { injected, questionsSettled, notification_type } = brief(event.data), kind = ANSWERED.has(String(notification_type)) && notification_type;
-      put(JSON.stringify(['after', CAN_END_A_NOTICE.has(name) && name, injected === true, typeof questionsSettled === 'boolean' && [questionsSettled], kind, noQuestionLeft(name, event.data)]), brief(event.data));
+      put('notice', shortNotice(name, event.data));
+    } else if (kept.has('notice') && (CAN_END_A_NOTICE.has(name) || event.data.questionsSettled === true || endOf(name, event.data))) {
+      const { injected, questionsSettled, notification_type } = brief(name, event.data), kind = ANSWERED.has(String(notification_type)) && notification_type;
+      put(JSON.stringify(['after', CAN_END_A_NOTICE.has(name) && name, injected === true, typeof questionsSettled === 'boolean' && [questionsSettled], kind, endOf(name, event.data)]), brief(name, event.data));
     }
-    if (showsActivity(name, event.data)) put('activity', brief(event.data));
+    if (showsActivity(name, event.data)) put('activity', brief(name, event.data));
     if (!kept.size) return;
     this.sessions.delete(channel);
     this.sessions.set(channel, kept);

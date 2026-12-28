@@ -18,7 +18,7 @@ function NavigationIcon({ kind }: { kind: "bridge" | "local" | "p2p" | "cloud" |
 }
 
 /** The header of today's page with its menus. */
-export function TodayHeader({ c }: { c: DashboardController }) {
+export function TodayHeader({ c, onMap }: { c: DashboardController; onMap: () => void }) {
   const {
     centrifugoUrl, closeNavigation, computerCount, connectionError, connectionStatus, directlyReachableBridgeIds, hasBridges, isDesktop, localMode, navigationButtonRef,
     navigationRef, onDisconnect, onlineComputers, openSecurity, readyBridges, selectedTransportMode, sessionClipboard, setShowBridges, setShowNavigation,
@@ -156,6 +156,7 @@ export function TodayHeader({ c }: { c: DashboardController }) {
           <p className="text-xs text-[var(--text-muted)] md:hidden">{workspaceStatus ?? (localMode ? `This computer: ${connectionStatus}` : `Cloud: ${connectionStatus}`)} · Selected terminal: {workspacePath && selectedTransportMode === "local" ? "Workspace session" : selectedTransportMode === "local" ? "Local" : selectedTransportMode === "direct" ? "P2P" : selectedTransportMode === "centrifugo" ? "Solo hub" : selectedTransportMode === "unavailable" ? "no data connection" : "none / connecting"}{connectionError ? ` · ${connectionError}` : ""}</p>
           <CopyModeSetting clipboard={sessionClipboard} className="min-h-11 md:hidden" />
           <CopyStartDetails className="md:hidden" />
+          <button type="button" className="btn-ghost min-h-11 px-2 text-left md:hidden" onClick={() => { closeNavigation(); onMap(); }}>Map view (new)</button>
           <HeaderTooltip label="FTown on GitHub" className="hidden md:flex">          <a
           href="https://github.com/fmktech/ftown"
           target="_blank"
@@ -239,6 +240,7 @@ export function TodayHeader({ c }: { c: DashboardController }) {
               </div>
               <div style={{ height: 1, background: "var(--border-muted)", margin: "2px 0" }} />
               <CopyModeSetting clipboard={sessionClipboard} className="px-3 py-1.5" />
+              <button type="button" className="block w-full px-3 py-1.5 text-left text-[11px] text-[var(--text-secondary)] hover:text-[var(--accent)]" onClick={() => { setShowUserMenu(false); onMap(); }}>Map view (new)</button>
               <button
                 onClick={() => {
                   setShowUserMenu(false);

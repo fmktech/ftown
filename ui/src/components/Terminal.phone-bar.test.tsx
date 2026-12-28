@@ -100,3 +100,15 @@ it("names no connection that is gone on a larger screen either", () => {
   away(); expect(bar.queryByText("Encrypted relay")).toBeNull(); expect(bar.queryByText("Offline")).toBeNull();
   back("local"); expect(bar.getByText("Encrypted relay")).toBeTruthy();
 });
+
+it.each([true, false])("gives its place to another bar, which hears what only the terminal knows (phone: %s)", phone => {
+  const bar = vi.fn((now: { connection: string | null; problem: string | null; tokens: string | null }) => <div data-testid="terminal-header"><b>{now.connection}</b><i>{now.problem}</i><u>{now.tokens}</u></div>);
+  const shown = show(phone, "local", { bar });
+  expect(screen.getAllByTestId("terminal-header")).toHaveLength(1);
+  for (const text of ["Encrypted relay", "184.0K in · 21.4K out"]) expect(shown.getByText(text)).toBeTruthy();
+  expect(bar).toHaveBeenLastCalledWith({ connection: "Encrypted relay", problem: null, tokens: "184.0K in · 21.4K out" });
+  expect(screen.queryByText("Desktop actions")).toBeNull(); expect(screen.queryByText("state")).toBeNull(); cleanup();
+  show(phone, "unavailable", { bar }); expect(bar.mock.lastCall![0].problem).toBe("Not connected"); cleanup();
+  show(phone, "unavailable", { bar, offlineNotice: "linux-builder is offline" }); expect(bar.mock.lastCall![0]).toMatchObject({ connection: "Offline", problem: null }); cleanup();
+  bar.mockClear(); render(<Terminal transport={null} sessionId={null} bridgeId={null} isRunning={false} bar={bar} />); expect(bar).not.toHaveBeenCalled();
+});

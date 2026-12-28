@@ -20,6 +20,8 @@ import { supportsNestedSessionsAndProjectMoves, useBridgeUpdates } from "@/hooks
 import { type HomeProject, useProjectDirectory } from "@/hooks/useProjectDirectory";
 import { type ProjectBoardControls, useProjectGroups } from "@/hooks/dashboard/useProjectGroups";
 import { type SessionActivity, useAllSessionEvents } from "@/hooks/useAllSessionEvents";
+import { acts } from "@/lib/person";
+import { keptMark, type MapView } from "@/hooks/dashboard/useMapView";
 import { useAttentionActions } from "@/hooks/dashboard/useAttentionActions";
 import { useBridgeRpc } from "@/hooks/useBridgeRpc";
 import { useComputerList, useComputers, useOfflineComputers, useReachability } from "@/hooks/dashboard/useComputers";
@@ -78,15 +80,17 @@ export function trackIdleSince(previous: Record<string, string>, activity: Reado
  * Everything the page knows and can do, for every view of it: computers, sessions, what waits, the open agent and the dialogs.
  * The effects for the address and for links stay here, once and in their order.
  */
-export function useDashboardController({ client, connectionStatus, connectionError, userId, token, centrifugoUrl, transport, onDisconnect, workspaceComputers, onConnectWorkspaceBridge, onHurryComputer, workspaceRoster, workspaceEndpointId, workspaceDeviceActions, notice, localMode = false, accountId = null }: DashboardProps) {
+export function useDashboardController({ client, connectionStatus, connectionError, userId, token, centrifugoUrl, transport, onDisconnect, workspaceComputers, onConnectWorkspaceBridge, onHurryComputer, workspaceRoster, workspaceEndpointId, workspaceDeviceActions, notice, localMode = false, accountId = null }: DashboardProps, view?: MapView) {
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
+  /** For the agent that the address names. */
+  const [started] = useState(acts), bring = view?.bring;
   const [usageViewSessionId, setUsageViewSessionId] = useState<string | null>(null);
   const [selectedBoard, setOpenBoard] = useState<HomeProject | null>(null);
   const [inboxOpen, setInboxOpen] = useState(false);
   const side = useSideState();
   const { openAttention, setOpenAttention, openAttentionId, openAttentionPane, paneItemId, setOpenAttentionPane, mobileTab, setMobileTab, terminalRef, mobileControlRef, scheduleTerminalRenderAdjustment } = side;
   /** Deep-linked attention id (plus its session hint) waiting to be opened. Read once so a later URL write cannot drop it. */
-  const [pendingAttention, setPendingAttention] = useState<{ attentionId: string; sessionHint: string | null } | null>(() => {
+  const [pendingAttention, setPendingAttention] = useState<{ attentionId: string; sessionHint: string | null; asked?: number } | null>(() => {
     if (typeof window === "undefined") return null;
     const link = parseAttentionDeepLink(window.location.search);
     return link.attentionId ? { attentionId: link.attentionId, sessionHint: link.sessionId } : null;
@@ -264,7 +268,7 @@ export function useDashboardController({ client, connectionStatus, connectionErr
   const previewDismissal = usePreviewDismissal();
   const { selectedWaitingEntry, paneEntry, onWaitingDraft, selectedPreviewDescriptor, previewOpen, setPreviewOpen, reviewIdentity, reviewOpen, reviewActivation, setOpenAttentionFront, openReview, closeReview, startReview,
     sessionActivation, attentionMarker, attentionShown, showAttention, hideAttention, clearHiddenAttention, enter, sidePaneOpen, selectedHasChildren, focusAfterMove, userChoseTab, refitTerminal, sessionRelaunchLabel,
-    copySheetText, handleMobilePaste, hostPasteAvailable, handleHostPaste, handleMobileSelectText, handleCopySheetClose } = useSide({ side, sessionId: selectedSessionId, session: selectedSession, sessions, inbox, inboxRef, inboxOpen, isDesktop, describeClosed, previewDismissal });
+    copySheetText, handleMobilePaste, hostPasteAvailable, handleHostPaste, handleMobileSelectText, handleCopySheetClose } = useSide({ side, sessionId: selectedSessionId, session: selectedSession, sessions, inbox, inboxRef, inboxOpen, isDesktop, describeClosed, previewDismissal, askedBelow: !!view?.Face });
 
   const handleReorderSessions = useCallback((orderedIds: string[]) => {
     setSessionOrder(orderedIds);
@@ -325,13 +329,14 @@ export function useDashboardController({ client, connectionStatus, connectionErr
     setSelectedSessionId(id);
     setInboxOpen(false);
     enter(id);
-  }, [enter]);
+    if (id) view?.opened(id);
+  }, [enter, view?.opened]);
 
   const handleHandoff = useCallback(async (sessionId: string, input: { shellType?: string; model?: string; name?: string }) => {
-    const created = await handoffSession(sessionId, input);
-    handleSelectSession(created.id);
+    const asked = acts(), created = await handoffSession(sessionId, input);
+    if (!bring || bring(created.id, asked)) handleSelectSession(created.id);
     scheduleTerminalRenderAdjustment();
-  }, [handoffSession, handleSelectSession, scheduleTerminalRenderAdjustment]);
+  }, [handoffSession, bring, handleSelectSession, scheduleTerminalRenderAdjustment]);
 
   const handleReviewPullRequest = useCallback((id: string) => {
     const target = sessions.find(session => session.id === id);
@@ -342,16 +347,17 @@ export function useDashboardController({ client, connectionStatus, connectionErr
     requestAnimationFrame(() => workspaceFocusRef.current?.focus());
   }, [sessions, handleSelectSession, startReview]);
 
+  const shownCount = view?.count ?? waitingCount;
   useEffect(() => {
     const base = document.title.replace(/^\((\d+)\)\s+/, "");
-    document.title = waitingCount > 0 ? `(${waitingCount}) ${base}` : base;
+    document.title = shownCount > 0 ? `(${shownCount}) ${base}` : base;
     return () => { document.title = document.title.replace(/^\((\d+)\)\s+/, ""); };
-  }, [waitingCount]);
+  }, [shownCount]);
 
   const handleCreateSession = useCallback(
     async (prompt: string, options: CreateSessionOptions): Promise<void> => {
       if (ticketProject && options.projectName !== ticketProject.name) throw Error("Choose the ticket’s project to launch this worker.");
-      const created = await createSession(prompt, options);
+      const asked = acts(), created = await createSession(prompt, options);
       if (launchTicket && ticketProject) {
         try {
           const result = await rpc.sendCommand({ type: "mutate_project_board", requestId: crypto.randomUUID(), payload: {
@@ -363,10 +369,10 @@ export function useDashboardController({ client, connectionStatus, connectionErr
           setBoardLinkError("Worker created. Its ticket link could not be confirmed. Open the project board to check the linked sessions.");
         }
       }
-      handleSelectSession(created.id);
+      if (!bring || bring(created.id, asked)) handleSelectSession(created.id);
       scheduleTerminalRenderAdjustment();
     },
-    [createSession, handleSelectSession, scheduleTerminalRenderAdjustment, launchTicket, ticketProject, rpc.sendCommand]
+    [createSession, bring, handleSelectSession, scheduleTerminalRenderAdjustment, launchTicket, ticketProject, rpc.sendCommand]
   );
 
   const handleOpenAttentionChange = useCallback((id: string | null) => {
@@ -377,8 +383,10 @@ export function useDashboardController({ client, connectionStatus, connectionErr
     if (!pendingAttention) return;
     const target = attentionLinkTarget({ attentionId: pendingAttention.attentionId, sessionHint: pendingAttention.sessionHint, entries: inbox, sessions });
     if (!target) return;
+    if (view && !view.bring(target.selectSessionId, pendingAttention.asked ?? started)) { setPendingAttention(null); return; }
     setOpenBoard(null);
     setSelectedSessionId(target.selectSessionId);
+    view?.opened(target.selectSessionId);
     clearHiddenAttention();
     setInboxOpen(false);
     // An item that is not loaded yet may belong to a child that is not listed yet either: keep waiting for it.
@@ -395,7 +403,7 @@ export function useDashboardController({ client, connectionStatus, connectionErr
       }
     }
     setPendingAttention(null);
-  }, [pendingAttention, inbox, sessions]);
+  }, [pendingAttention, inbox, sessions, view, started]);
 
   // The awaited item is the selected session's own: its own pane shows it.
   const ownAttentionId = selectedWaitingEntry?.notice.attentionId;
@@ -411,13 +419,13 @@ export function useDashboardController({ client, connectionStatus, connectionErr
       if (url.searchParams.get("session") === selectedSessionId && url.searchParams.get("attention") === openAttentionId) return;
       url.searchParams.set("session", selectedSessionId);
       url.searchParams.set("attention", openAttentionId);
-      window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+      window.history.replaceState(keptMark(), "", `${url.pathname}${url.search}${url.hash}`);
       return;
     }
     if (!url.searchParams.has("attention")) return;
     url.searchParams.delete("attention");
     url.searchParams.delete("session");
-    window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+    window.history.replaceState(keptMark(), "", `${url.pathname}${url.search}${url.hash}`);
   }, [openAttentionId, selectedSessionId, selectedHasChildren, pendingAttention]);
 
   useEffect(() => {
@@ -427,10 +435,10 @@ export function useDashboardController({ client, connectionStatus, connectionErr
     if (!attentionInUrl && !pendingAttention) {
       const sessionId = params.get("session");
       if (sessionId && /^[A-Za-z0-9_-]{1,200}$/.test(sessionId) && rawSessions.some(session => session.id === sessionId)) {
-        handleSelectSession(sessionId);
+        if (!view || view.bring(sessionId, started)) handleSelectSession(sessionId);
         const url = new URL(window.location.href);
         url.searchParams.delete("session");
-        window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+        window.history.replaceState(keptMark(), "", `${url.pathname}${url.search}${url.hash}`);
       }
     }
     const onNotification = (event: MessageEvent) => {
@@ -438,14 +446,15 @@ export function useDashboardController({ client, connectionStatus, connectionErr
       if (!data || data.type !== "ftown-open-session" || typeof data.sessionId !== "string") return;
       if (!rawSessions.some(session => session.id === data.sessionId)) return;
       const attentionId = typeof data.attentionId === "string" && /^[A-Za-z0-9_-]{1,200}$/.test(data.attentionId) ? data.attentionId : null;
-      if (attentionId) { setPendingAttention({ attentionId, sessionHint: data.sessionId }); return; }
+      if (attentionId) { setPendingAttention({ attentionId, sessionHint: data.sessionId, asked: acts() }); return; }
       handleSelectSession(data.sessionId);
     };
     navigator.serviceWorker?.addEventListener("message", onNotification);
     return () => navigator.serviceWorker?.removeEventListener("message", onNotification);
-  }, [rawSessions, handleSelectSession, pendingAttention]);
+  }, [rawSessions, handleSelectSession, pendingAttention, view, started]);
 
   const handleMobileTabSwitch = useCallback((tab: "sessions" | "terminal" | "overview" | "preview" | "review") => {
+    if (tab === "sessions" && view?.Face) { view.toMap(); setInboxOpen(false); return; }
     userChoseTab();
     setInboxOpen(false);
     // Tapped while the item of a link still loads: another view means it is only offered there. SessionWorkspace has the same rule for its tabs.
@@ -454,7 +463,7 @@ export function useDashboardController({ client, connectionStatus, connectionErr
     if (tab === "terminal") {
       scheduleTerminalRenderAdjustment();
     }
-  }, [scheduleTerminalRenderAdjustment, openAttentionPane, setOpenAttentionFront]);
+  }, [scheduleTerminalRenderAdjustment, openAttentionPane, setOpenAttentionFront, view]);
 
   // A tab SessionWorkspace moves to because its view went away, or because a child item opened or closed. The owner tapped nothing, so the Inbox page stays open.
   const handleMobileTabFallback = useCallback((tab: "terminal" | "overview" | "preview" | "review") => {

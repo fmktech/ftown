@@ -17,8 +17,8 @@ function asset(value, base) {
   const deployment = !url.search || /^\?dpl=[a-zA-Z0-9_-]{1,100}$/.test(url.search);
   return url.origin === origin && deployment && (assetPath.test(url.pathname) || url.pathname === wasm || workspaceAssets.includes(url.pathname)) ? url.href : null;
 }
-function request(url) {
-  return new Request(url, { credentials: 'omit', redirect: 'error', cache: 'reload', referrerPolicy: 'no-referrer' });
+function request(url, cache = 'reload') {
+  return new Request(url, { credentials: 'omit', redirect: 'error', cache, referrerPolicy: 'no-referrer' });
 }
 async function cacheShell() {
   if (!build || !/^[a-zA-Z0-9._-]{1,100}$/.test(build)) throw new Error('Invalid workspace build');
@@ -37,7 +37,7 @@ async function cacheShell() {
   if (!Array.from(resources).some(url => new URL(url).pathname.endsWith('.js')) || resources.size > 200) throw new Error('Missing workspace assets');
   try {
     // A marker (the shell document) becomes visible only after every required asset has arrived.
-    await cache.addAll(Array.from(resources, request));
+    await cache.addAll(Array.from(resources, url => request(url)));
     const fonts = new Set();
     // The styles are in the page itself, or in files of their own.
     const styles = [[html, origin]];
@@ -49,7 +49,7 @@ async function cacheShell() {
       }
     }
     if (fonts.size > 100) throw new Error('Unexpected workspace font count');
-    await cache.addAll(Array.from(fonts, request));
+    await cache.addAll(Array.from(fonts, url => request(url)));
     await cache.put(shell, response);
   } catch (error) {
     await caches.delete(cacheName);
@@ -104,6 +104,25 @@ self.addEventListener('fetch', event => {
   } else if (asset(req.url, origin)) {
     event.respondWith((async () => (await (await caches.open(cacheName)).match(req.url)) ?? fetch(req))());
   }
+});
+
+/** Files the page loaded later, the map for example, which its HTML does not name. An extra: whatever fails here, the saved page stays. */
+async function saveMore(files) {
+  const cache = await caches.open(cacheName);
+  if (!await cache.match(shell)) return;
+  const resources = new Set(files.slice(0, 60).map(file => typeof file === 'string' ? asset(file, origin) : null).filter(url => url && assetPath.test(new URL(url).pathname)));
+  for (const url of resources) {
+    try {
+      if (await cache.match(url)) continue;
+      // The page has just loaded it, and its name changes with its content: the browser's own copy will do.
+      const response = await fetch(request(url, 'default'));
+      if (response.ok) await cache.put(url, response);
+    } catch { /* Offline, or gone with a newer version. The page asks again at its next start. */ }
+  }
+}
+self.addEventListener('message', event => {
+  if (event.data?.type !== 'ftown-save-files' || !Array.isArray(event.data.files) || !event.source?.url || new URL(event.source.url).origin !== origin) return;
+  event.waitUntil(saveMore(event.data.files).catch(() => {}));
 });
 
 self.addEventListener('notificationclick', event => {

@@ -1,0 +1,209 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { demoInput, smallDemo } from "./demo";
+import { Mark } from "./icons";
+import { buildMapModel, STATES } from "./model";
+import { Bars } from "./Bars";
+import { NoStart } from "./NewAgent";
+import { Note } from "./Note";
+import { PhoneList } from "./PhoneList";
+import { same } from "./pieces";
+import { ProjectHead } from "./ProjectHead";
+import { Tile } from "./Tile";
+import type { MapActions, MapNote, MapTile, NoteKind } from "./types";
+
+/** Asked once each time a tile is drawn. */
+const drawn = vi.hoisted(() => vi.fn(() => "Agent"));
+vi.mock("../HarnessIcon", () => ({ harnessLabel: drawn }));
+
+const actions = Object.fromEntries(["openAgent", "openPreview", "openReview", "openAgentMenu", "toggleWorkers", "newAgent", "openBoard", "openProjectSettings", "openComputers", "openInbox"].map(name => [name, vi.fn()])) as unknown as MapActions;
+const openNote = vi.fn();
+const model = (unfolded: string[] = [], change?: (demo: ReturnType<typeof smallDemo>) => void) => { const demo = smallDemo(); change?.(demo); return buildMapModel(demoInput(demo, unfolded)); };
+const tileOf = (id: string, unfolded: string[] = [], change?: Parameters<typeof model>[1]) => model(unfolded, change).tiles.get(id)!;
+const show = (tile: MapTile, marked = false) => render(<Tile tile={tile} detail="all" marked={marked} actions={actions} onOpenNote={openNote} />);
+const note = (kind: NoteKind, number = 1): MapNote => ({ key: `${kind}${number}`, kind, sessionId: "other", name: "Helper", text: `Text ${number}`, session: tileOf("t2").session, computer: tileOf("t2").computer });
+const button = (name: string | RegExp) => screen.getByRole("button", { name });
+
+afterEach(() => { cleanup(); vi.clearAllMocks(); });
+
+describe("a tile", () => {
+  it("has a button for each thing it can do, none inside another", () => {
+    show(tileOf("l1", ["l0"], demo => { Object.assign(demo.sessions.find(session => session.id === "l1")!, { preview: { id: "p", files: [] } }); }));
+    fireEvent.click(button("Photo import, working, 3 of 5. Open")); expect(actions.openAgent).toHaveBeenLastCalledWith("l1");
+    fireEvent.click(button("Pull request 212")); expect(actions.openReview).toHaveBeenLastCalledWith("l1");
+    fireEvent.click(button("Look at the pages of Photo import")); expect(actions.openPreview).toHaveBeenLastCalledWith("l1");
+    fireEvent.click(button("Computer Wren: connected directly")); expect(actions.openComputers).toHaveBeenCalledOnce();
+    fireEvent.click(button("More about Photo import")); expect(vi.mocked(actions.openAgentMenu).mock.lastCall![0].id).toBe("l1");
+    expect(actions.openAgent).toHaveBeenCalledOnce();
+    expect(document.querySelector("button button")).toBeNull();
+    expect(document.querySelectorAll("[data-open]")).toHaveLength(1);
+  });
+  it("tells a manager's folded workers, and its own sentence once they are shown", () => {
+    show(tileOf("l0"));
+    expect(screen.queryByText(/two parts merged/)).toBeNull(); expect(screen.getByTitle("1 with its manager").textContent).toBe("1 with manager");
+    const fold = button("Show the 3 workers of Lantern lead"); expect(fold.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(fold); expect(actions.toggleWorkers).toHaveBeenLastCalledWith("l0"); expect(actions.openAgent).not.toHaveBeenCalled();
+    cleanup(); show(tileOf("l0", ["l0"]));
+    expect(document.querySelector(".m2-sum")).toBeNull(); expect(screen.getByText(/two parts merged/)).toBeTruthy();
+    expect(button("Fold the 3 workers of Lantern lead").getAttribute("aria-expanded")).toBe("true");
+  });
+  it("says when a computer that is away was seen last", () => {
+    show(tileOf("t1"));
+    expect(button(/^Computer Moss: offline, last seen .*\d\d/)).toBeTruthy();
+  });
+  it("tells the whole state, in parts that can be left out from far away", () => {
+    show(tileOf("l3", ["l0"]));
+    const state = () => document.querySelector(".m2-state")!;
+    expect(state().textContent).toBe("with its manager"); expect(state().querySelector(".m2-mark-handed")).toBeTruthy();
+    cleanup(); show(tileOf("k2", ["k0"]));
+    expect(state().className).toContain("m2-timed"); expect(state().textContent).toBe((state() as HTMLElement).title);
+    expect([...state().querySelectorAll("i, em")].map(part => part.textContent)).toEqual(["stuck", expect.stringMatching(/^ until \d/)]);
+  });
+  it("shows text of agents as text", () => {
+    const nasty = "<img src=x onerror=alert(1)>";
+    show(tileOf("t2", [], demo => { const session = demo.sessions.find(item => item.id === "t2")!; session.name = nasty; session.card!.headline = `${nasty} card`; session.model = nasty; session.pullRequestUrl = "javascript:alert(1)"; }));
+    expect(document.querySelector("img")).toBeNull(); expect(screen.getByText(nasty)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Pull request/ })).toBeNull();
+  });
+  it("is drawn again only when something on it changed", () => {
+    const at = (tile: MapTile, detail: "all" | "name" = "all") => <Tile tile={tile} detail={detail} marked={false} actions={actions} onOpenNote={openNote} />;
+    const view = render(at(tileOf("k0")));
+    expect(drawn).toHaveBeenCalledOnce();
+    view.rerender(at(tileOf("k0", [], demo => { for (const session of demo.sessions) session.updatedAt = "2026-12-28T13:21:00Z"; })));
+    view.rerender(at(tileOf("k0"), "name"));
+    expect(drawn).toHaveBeenCalledOnce();
+    view.rerender(at(tileOf("k0", [], demo => { demo.sessions.find(session => session.id === "k0")!.card!.progress = { done: 2, total: 3 }; })));
+    expect(drawn).toHaveBeenCalledTimes(2); expect(screen.getByTitle("working, 2 of 3").textContent).toBe("working, 2 of 3");
+  });
+  it("is drawn again for a new sentence, a new state word, and when the arrow keys come to it", () => {
+    const tile = tileOf("t2"), at = (change: Partial<MapTile>, marked = false) => <Tile tile={{ ...tile, ...change }} detail="all" marked={marked} actions={actions} onOpenNote={openNote} />;
+    const view = render(at({}));
+    view.rerender(at({ sentence: "Reads the fourth page" })); expect(screen.getByText("Reads the fourth page")).toBeTruthy();
+    const sentence = "Reads the fourth page";
+    view.rerender(at({ sentence, stateText: "stuck until 14:20" })); expect(button("Website texts, stuck until 14:20. Open")).toBeTruthy();
+    expect(document.querySelector(".m2-marked")).toBeNull();
+    view.rerender(at({ sentence, stateText: "stuck until 14:20" }, true)); expect(document.querySelector(".m2-marked")).toBeTruthy();
+  });
+});
+
+describe("notes", () => {
+  it("say whose they are and what they want, in words", () => {
+    const words: Record<NoteKind, [string, string]> = { question: ["Asks you", "Helper asks you"], stuck: ["Stuck", "Helper is stuck"], review: ["For your review", "Helper for review"], parent: ["Manager first", "Manager first: Helper"], finished: ["Finished", "Helper finished"] };
+    for (const [kind, [own, foreign]] of Object.entries(words) as Array<[NoteKind, [string, string]]>) {
+      const view = render(<><Note note={note(kind)} foreign={false} onOpen={openNote} /><Note note={note(kind)} foreign onOpen={openNote} /></>);
+      expect(button(`${own}: Text 1`)).toBeTruthy(); expect(button(`${foreign}: Text 1`)).toBeTruthy();
+      expect(view.container.querySelectorAll(".m2-mark")).toHaveLength(2);
+      cleanup();
+    }
+  });
+  it("hang below a tile, those of folded workers with their name, and open where they were pressed", () => {
+    show(tileOf("k0"));
+    const asks = button("Receipt printer asks you: Which paper width should receipts use?");
+    fireEvent.click(asks);
+    expect(openNote).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: "k1", kind: "question" }), asks);
+  });
+  it("are three at most: more unfolds a folded manager, otherwise it opens the first hidden one", () => {
+    const notes = [1, 2, 3, 4, 5].map(number => note("question", number));
+    show({ ...tileOf("k0"), notes });
+    expect(screen.queryByText("Text 4")).toBeNull();
+    fireEvent.click(button("2 more notes. Show the 3 workers")); expect(actions.toggleWorkers).toHaveBeenLastCalledWith("k0"); expect(openNote).not.toHaveBeenCalled();
+    for (const tile of [tileOf("k0", ["k0"]), tileOf("t2")]) {
+      cleanup(); vi.clearAllMocks(); show({ ...tile, notes: notes.slice(0, 4) });
+      const more = button("1 more note. Open the next one");
+      fireEvent.click(more); expect(openNote).toHaveBeenLastCalledWith(notes[3], more); expect(actions.toggleWorkers).not.toHaveBeenCalled();
+    }
+  });
+});
+
+describe("the head of a project", () => {
+  const head = (name: string) => render(<ProjectHead project={model().projects.find(project => project.name === name)!} detail="all" actions={actions} />);
+  it("tells what its agents do, without those that are done, and leads to board, settings and a new agent", () => {
+    head("Kiosk");
+    expect(within(screen.getByRole("list", { name: "Its agents" })).getAllByRole("listitem").map(item => item.title)).toEqual(["1 asks you", "1 stuck", "1 working"]);
+    fireEvent.click(button("Board of Kiosk")); fireEvent.click(button("Settings of Kiosk")); fireEvent.click(button("New agent in Kiosk"));
+    expect(actions.openBoard).toHaveBeenCalledWith("Kiosk"); expect(actions.openProjectSettings).toHaveBeenCalledWith("Kiosk"); expect(actions.newAgent).toHaveBeenCalledWith("Kiosk");
+  });
+  it("offers no settings for agents without a project, and says when nobody is there", () => {
+    render(<ProjectHead project={{ name: "", color: 0, roots: [], counts: [], boards: 0 }} detail="all" actions={actions} />);
+    expect(screen.getByRole("heading", { name: "No project" })).toBeTruthy(); expect(screen.getAllByRole("button")).toHaveLength(1); expect(screen.getByText("No agents yet")).toBeTruthy();
+  });
+});
+
+describe("the phone's list", () => {
+  const list = (unfolded: string[] = [], change?: Parameters<typeof model>[1]) => render(<PhoneList model={model(unfolded, change)} actions={actions} onOpenNote={openNote} />);
+  const names = () => [...document.querySelectorAll(".m2-row-open > b")].map(item => item.textContent);
+  it("begins with what waits, each once, also from folded workers", () => {
+    list();
+    const waiting = screen.getByRole("region", { name: "Waits for you" });
+    expect(document.querySelector(".m2-phone")!.firstElementChild).toBe(waiting);
+    expect(within(waiting).getAllByRole("button").map(item => item.getAttribute("aria-label")!.split(":")[0])).toEqual(["Receipt printer asks you", "Card reader is stuck", "Website texts for review"]);
+    expect(screen.getAllByRole("button", { name: /Which paper width/ })).toHaveLength(1);
+    // What waits for nobody stays quiet, at its agent.
+    expect(within(screen.getByRole("region", { name: "Lantern" })).getByRole("button", { name: /^Manager first: Offline maps: / })).toBeTruthy();
+  });
+  it("folds the workers like the map", () => {
+    list(); expect(names()).toEqual(["Lantern lead", "Kiosk lead", "Tide tables", "Website texts", "Shell"]);
+    fireEvent.click(button("Show the 3 workers of Kiosk lead")); expect(actions.toggleWorkers).toHaveBeenLastCalledWith("k0");
+    cleanup(); list(["k0"]); expect(names()).toEqual(["Lantern lead", "Kiosk lead", "Receipt printer", "Card reader", "Bigger buttons", "Tide tables", "Website texts", "Shell"]);
+  });
+  it("puts several that are done together, and opens them", () => {
+    list([], demo => { for (const session of demo.sessions) if (session.id === "t2" || session.id === "t3") session.status = "completed"; });
+    expect(names()).not.toContain("Shell");
+    fireEvent.click(button("2 done")); expect(names()).toContain("Shell"); expect(button("2 done").getAttribute("aria-expanded")).toBe("true");
+  });
+  it("leaves a manager that is done in sight while a worker of it is not", () => {
+    const end = (...ids: string[]) => (demo: ReturnType<typeof smallDemo>) => { for (const session of demo.sessions) if (ids.includes(session.id)) { session.status = "completed"; delete session.block; } };
+    const together = (demo: ReturnType<typeof smallDemo>) => { for (const session of demo.sessions) if (["t2", "t3"].includes(session.id)) session.projectName = "Kiosk"; };
+    list([], demo => { together(demo); end("k0", "t2", "t3")(demo); });
+    expect(names()).toContain("Kiosk lead"); expect(button("2 done")).toBeTruthy();
+    cleanup(); list([], demo => { together(demo); end("k0", "k1", "k2", "k3", "t2", "t3")(demo); demo.inbox.length = 0; });
+    expect(names()).not.toContain("Kiosk lead"); expect(button("3 done")).toBeTruthy();
+  });
+  it("shows the computer of a manager too when it is away", () => {
+    list(); expect(screen.queryAllByRole("button", { name: /^Computer Wren/ })).toHaveLength(0);
+    cleanup();
+    const away = model(), tile = away.tiles.get("k0")!;
+    (away.tiles as Map<string, MapTile>).set("k0", { ...tile, computer: { ...tile.computer, path: "offline" } });
+    render(<PhoneList model={away} actions={actions} onOpenNote={openNote} />);
+    expect(button("Computer Wren: offline")).toBeTruthy(); expect(button("Show the 3 workers of Kiosk lead")).toBeTruthy();
+  });
+  it("says when there is nobody", () => {
+    render(<PhoneList model={{ projects: [], tiles: new Map(), seenAt: () => undefined, tileOf: () => undefined, waiting: { question: [], review: [], stuck: [] } }} actions={actions} onOpenNote={openNote} />);
+    expect(screen.getByText("No agents yet")).toBeTruthy();
+  });
+});
+
+it("compares deeply, and leaves out what no tile shows", () => {
+  expect(same({ a: [1, { b: 2 }], usage: 1 }, { a: [1, { b: 2 }], usage: 2, updatedAt: "x" })).toBe(true);
+  for (const [a, b] of [[{ a: 1 }, { a: 2 }], [{ a: 1 }, { b: 1 }], [{ a: undefined }, { b: undefined }], [[1], [1, 2]], [[], {}], [null, {}], [1, "1"]]) expect(same(a, b)).toBe(false);
+});
+
+it("shows a blocked agent with a word and a sign of its own, also in a folded manager", () => {
+  const demo = smallDemo(), change = (id: string) => { demo.sessions.find(item => item.id === id)!.card = { state: "blocked", headline: "Waits for the build", blockedOn: { kind: "external", text: "build" }, updatedAt: "2026-12-28T13:00:00Z" }; demo.activity.set(id, { activity: "idle" }); };
+  change("t3"); change("l1");
+  const model = buildMapModel(demoInput(demo)), draw = (id: string) => render(<Tile tile={model.tiles.get(id)!} detail="all" marked={false} actions={actions} onOpenNote={openNote} />).container;
+  const own = draw("t3"); expect(button("Shell, blocked. Open")).toBeTruthy(); expect(own.querySelector(".m2-state .m2-mark-blocked")).toBeTruthy();
+  cleanup(); const lead = draw("l0"); expect(lead.querySelector(".m2-sum")!.textContent).toContain("1 blocked"); expect(lead.querySelector(".m2-sum .m2-mark-blocked")).toBeTruthy();
+});
+it("draws a sign for every state, each another one", () => {
+  const signs = STATES.map(state => { const { container } = render(<Mark state={state} />); return container.querySelector("svg")!.innerHTML; });
+  expect(new Set(signs).size).toBe(STATES.length); for (const sign of signs) expect(sign).toMatch(/<circle|d="M/);
+});
+describe("without a computer to start on", () => {
+  const WHY = "No computer is connected. Start ftown on one first.";
+  const without = (part: React.ReactNode) => render(<div className="m2"><NoStart.Provider value={WHY}>{part}</NoStart.Provider></div>);
+  const model = buildMapModel(demoInput(smallDemo())), project = model.projects[0];
+  const bars = <Bars waiting={model.waiting} news={false} online={0} computers={2} actions={actions} onNext={vi.fn()} onFit={vi.fn()} onZoom={vi.fn()} onSearch={vi.fn()} onMenu={vi.fn()} />;
+  it.each([["the bar", bars, "New agent"], ["the head of a project", <ProjectHead key="h" project={project} detail="all" actions={actions} />, "New agent in Lantern"],
+    ["the phone's list", <PhoneList key="p" model={model} actions={actions} onOpenNote={openNote} />, "New agent in Lantern"]])("a new agent is off in %s, and a press says why", (_, part, name) => {
+    without(part); const press = button(`${name}. ${WHY}`);
+    expect(press.getAttribute("aria-disabled")).toBe("true"); expect(press.title).toBe(WHY); expect(screen.queryByRole("status")).toBeNull();
+    fireEvent.click(press); expect(actions.newAgent).not.toHaveBeenCalled(); expect(screen.getByRole("status").textContent).toBe(WHY);
+  });
+  it("is on again, and the words are gone, as soon as a computer is there", () => {
+    const at = (why: string | null) => <div className="m2"><NoStart.Provider value={why}><ProjectHead project={project} detail="all" actions={actions} /></NoStart.Provider></div>, view = render(at(WHY));
+    fireEvent.click(button(`New agent in Lantern. ${WHY}`)); view.rerender(at(null)); expect(screen.queryByRole("status")).toBeNull();
+    fireEvent.click(button("New agent in Lantern")); expect(actions.newAgent).toHaveBeenCalledWith("Lantern");
+  });
+});

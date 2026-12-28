@@ -6,7 +6,8 @@ import type { Command, CommandResponse, Session } from '@/types';
 import type { MessageClient, MessageEvents, MessageSubscription } from '@/lib/message-client';
 import { SessionWorkspace } from './SessionWorkspace';
 import type { AttentionAnswerSubmitResult } from './AttentionAnswerForm';
-import type { InboxEntry } from './SessionInbox';
+import { AttentionDraftsProvider } from './AttentionDrafts';
+import { SessionInboxPage, type InboxEntry } from './SessionInbox';
 import { PREVIEW_CSP } from '@/lib/session-preview';
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers(); vi.restoreAllMocks(); });
@@ -1802,6 +1803,22 @@ describe('a child item in the side pane', () => {
     rerender(props('a'));
     expect(childPane('Worker')).toBeTruthy();
     expect(document.activeElement).toBe(screen.getByTestId('terminal-node'));
+  });
+
+  it('text typed in the inbox for a question that closes gives the side pane no tab', () => {
+    resizeTo(900);
+    const entry = childEntry(worker, 'a');
+    const at = (entries: InboxEntry[], inboxOpen: boolean) => <AttentionDraftsProvider>
+      <SessionInboxPage entries={entries} open={inboxOpen} onClose={vi.fn()} onOpenSession={vi.fn()} onDismiss={vi.fn()} onReply={vi.fn()} onAnswer={vi.fn()} />
+      <SessionWorkspace session={boss} sessions={[boss, worker]} client={null} userId="user" readable={false} sendCommand={vi.fn()} securityGeneration={0} open={false} onClose={vi.fn()} isDesktop mobileTab="terminal" onMobileTab={vi.fn()} onRefit={vi.fn()}
+        attentionEntries={entries} openAttentionId={null} openAttentionFront onOpenAttentionChange={vi.fn()} onDismissAttention={vi.fn()} onReplyAttention={vi.fn()} onAnswerAttention={vi.fn()} onOpenSessionById={vi.fn()}><div>Terminal</div></SessionWorkspace>
+    </AttentionDraftsProvider>;
+    const { rerender } = render(at([entry], true)), inbox = within(screen.getByRole('region', { name: 'Inbox' }));
+    fireEvent.click(inbox.getByRole('button', { name: 'Reply' }));
+    fireEvent.change(inbox.getByRole('textbox'), { target: { value: 'typed in the inbox' } });
+    rerender(at([], true));
+    expect(inbox.getByDisplayValue('typed in the inbox')).toBeTruthy();
+    expect(screen.queryByRole('tab', { name: 'Waiting' })).toBeNull(); expect(childPane('Worker')).toBeNull();
   });
 
   it('an item answered elsewhere while on screen does not take the focus from the terminal beside it', () => {

@@ -18,10 +18,10 @@ function shown(events: Event[]) {
 const names = ["UserPromptSubmit", "beforeSubmitPrompt", "sessionStart", "PreToolUse", "preToolUse", "beforeShellExecution", "beforeMCPExecution", "PostToolUse",
   "postToolUse", "afterShellExecution", "afterFileEdit", "afterMCPExecution", "Stop", "stop", "SessionEnd", "sessionEnd", "postToolUseFailure", "FtownProgress",
   "Notification", "SubagentStop", "PreCompact", "AttentionSnapshot"];
-const variants: Record<string, unknown>[] = [{}, { injected: true }, { questionsSettled: true }, { questionsSettled: false }, { background_tasks: [] }, { background_tasks: [1] },
+const variants: Record<string, unknown>[] = [{}, { injected: true }, { questionsSettled: true }, { questionsSettled: false }, { background_tasks: [] }, { background_tasks: [1] }, { background_tasks: [{ id: "b", type: "shell" }] },
   { tool_name: "Bash" }, { toolName: "Shell" }, { command: "npm test ".repeat(12) }, { tool_name: "AskUserQuestion", tool_input: { questions: [{ question: "Which?", options: [{ label: "A" }, { label: "B" }] }] } },
   { progress: { kind: "subagents", running: 2 }, status_text: "two run" }, { progress: { kind: "subagents", running: 0 } }, { progress: { kind: "jobs", running: 0 } },
-  ...["permission_prompt", "elicitation_dialog", "agent_needs_input", "elicitation_complete", "elicitation_response", "idle_prompt"].map(notification_type => ({ notification_type, message: "May I?" })),
+  ...["permission_prompt", "elicitation_dialog", "agent_needs_input", "elicitation_complete", "elicitation_response", "idle_prompt"].map(notification_type => ({ notification_type, message: "May I?" })), { notification_type: "permission_prompt", message: "A sandboxed command needs network access" },
   { notification_type: "agent_needs_input", attentionId: "x", attentionSequence: 2 }];
 
 it("shows a session after the kept events as after all of them", () => {
@@ -39,4 +39,22 @@ it("shows a session after the kept events as after all of them", () => {
     expect(shown(kept), JSON.stringify(all)).toEqual(expected);
   }
   expect(withNotice).toBeGreaterThan(2000);
+});
+
+it.each([
+  { message: "May I?", type: "shell", ends: true },
+  { message: "A sandboxed command needs network access", type: "shell", ends: false },
+  { message: "A sandboxed command needs network access", type: "monitor", ends: false },
+])("shows after the kept events whether a turn that left a $type ended: $message", ({ message, type, ends }) => {
+  for (const last of [[], [{ eventName: "Stop", data: { background_tasks: [] } }]]) {
+    const recent = new RecentSessionEvents(), all: Event[] = [
+      { eventName: "Notification", data: { notification_type: "permission_prompt", message } },
+      { eventName: "Stop", data: { background_tasks: [{ id: "b", type, status: "running", command: "gh run watch" }] } }, ...last,
+    ];
+    all.forEach((event, i) => recent.add({ channel: "events:s#o", cursor: i + 1, data: { type: "hook_event", ...event } }));
+    const kept = recent.list(100_000).map(item => item.data as unknown as Event);
+    expect(shown(all).notice === undefined).toBe(ends || last.length > 0);
+    expect(shown(kept)).toEqual(shown(all));
+    expect(JSON.stringify(kept)).not.toContain("gh run watch");
+  }
 });

@@ -64,7 +64,7 @@ it("leaves it to the person when the screen is another one, and shows the text o
 
 it("goes on collecting while text waits, says that it has several lines, and offers what came after a gap on its own", async () => {
   const s = await away(); s.type("make\r"); const next = await s.back("Password: ");
-  const now = Date.now(), clock = vi.spyOn(Date, "now").mockReturnValue(now + RUN_MS + 1); s.type("x"); clock.mockRestore(); // after a pause
+  const now = Date.now(), clock = vi.spyOn(Date, "now").mockReturnValue(now + 60 * RUN_MS); s.type("x"); clock.mockRestore(); // after a long pause: a computer may set its clock back meanwhile
   act(() => s.router.remove("b1")); s.show(OFFLINE); s.type("ls\r"); s.type("pwd\r");
   await waitFor(() => expect(screen.getByText("5 characters not sent, and 7 typed later")).toBeTruthy());
   const last = await s.back("Password: "); await waitFor(() => expect(button("Send")!.disabled).toBe(false));

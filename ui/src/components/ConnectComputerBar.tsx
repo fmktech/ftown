@@ -18,7 +18,7 @@ async function writeToClipboard(text: string): Promise<void> {
 }
 
 /** How to add a computer: the two commands to copy. */
-export function ConnectComputerBar({ c }: { c: DashboardController }) {
+export function ConnectComputerBar({ c, onClose }: { c: DashboardController; /** Where the button that opened it does not close it too. */ onClose?: () => void }) {
   const { localMode, showToken } = c;
   const connectCommand = buildBridgeCommand({ apiUrl: typeof window !== "undefined" ? window.location.origin : "" });
   const startCommand = buildBridgeStartCommand({ apiUrl: typeof window !== "undefined" ? window.location.origin : "" });
@@ -45,7 +45,7 @@ export function ConnectComputerBar({ c }: { c: DashboardController }) {
         }}
       >
         <div className="mb-2" style={{ fontSize: 11, color: "var(--text-muted)" }}>
-          Connect a computer:
+          Connect a computer:{onClose && <button type="button" className="btn-ghost float-right min-h-11" onClick={onClose}>Close</button>}
         </div>
         <div className="flex items-center justify-between mb-2">
           <span style={{ fontSize: 11, color: "var(--text-muted)" }}>

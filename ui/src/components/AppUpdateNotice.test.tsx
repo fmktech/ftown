@@ -57,6 +57,15 @@ describe("application build notice", () => {
     await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2));
     expect(screen.queryByRole("dialog")).toBeNull();
   });
+  it("beside the map is a line that takes no keyboard, and can wait or load the new version", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, json: async () => ({ buildId: "new-build" }) })));
+    const reload = vi.fn(), page = () => <><textarea aria-label="Answer" /><AppUpdateNotice quiet reload={reload} buildId="old-build" /></>;
+    const { rerender } = render(page()), field = screen.getByRole("textbox"); field.focus();
+    expect((await screen.findByRole("status")).textContent).toBe("App update available"); rerender(page());
+    expect(screen.queryByRole("dialog")).toBeNull(); expect(document.activeElement).toBe(field);
+    fireEvent.click(screen.getByRole("button", { name: "Reload" })); expect(reload).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole("button", { name: "Later" })); expect(screen.queryByRole("status")).toBeNull();
+  });
   it("opens accessibly, focuses Later, suppresses the build, restores focus, and announces a later build", async () => {
     let latest = "new-build"; const fetcher = vi.fn(async () => ({ ok: true, json: async () => ({ buildId: latest }) }));
     vi.stubGlobal("fetch", fetcher); const reload = vi.fn();

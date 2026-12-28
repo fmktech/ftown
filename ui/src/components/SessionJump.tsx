@@ -34,6 +34,10 @@ export interface SessionJumpProps {
 
 interface Action { key: string; label: string; hint?: string; run: () => void }
 
+const OPEN = "ftown-open-jump";
+/** Opens the search without its key, for a button. */
+export function openSessionJump() { window.dispatchEvent(new Event(OPEN)); }
+
 /** The jump keys, and the search over all sessions and common actions that one of them opens. */
 export function SessionJump(props: SessionJumpProps) {
   const { waitingIds, selectedSessionId, onSelect } = props;
@@ -58,9 +62,10 @@ export function SessionJump(props: SessionJumpProps) {
     if (key === "next") next(); else setOpen(value => !value);
   };
   useEffect(() => {
-    const listener = (event: KeyboardEvent) => press.current(event);
+    const listener = (event: KeyboardEvent) => press.current(event), show = () => setOpen(true);
     window.addEventListener("keydown", listener, true);
-    return () => window.removeEventListener("keydown", listener, true);
+    window.addEventListener(OPEN, show);
+    return () => { window.removeEventListener("keydown", listener, true); window.removeEventListener(OPEN, show); };
   }, []);
   useEffect(() => {
     if (!notice) return;

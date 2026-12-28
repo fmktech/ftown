@@ -186,7 +186,7 @@ function createHarness(options?: {
   const sessions = new Map<string, Session>();
   const archived: Session[] = [];
   const published: Session[] = [];
-  const attentionMap = new Map<string, { activity: Activity; openCount: number }>();
+  const attentionMap = new Map<string, { activity: Activity; openCount: number; waitingCount?: number }>();
   const routedMap = new Map<string, AttentionItem[]>();
   const setRouteCalls: Array<{ sessionId: string; eventId: string; fields: AttentionRoutingFields; expectRoute?: AttentionRoute }> = [];
   const escalatedCallbacks: Array<{ sessionId: string; item: AttentionItem }> = [];
@@ -487,7 +487,7 @@ describe('coordination wiring', () => {
       pullRequestUrl: 'https://github.com/org/repo/pull/42',
     });
     h.sessions.set(child.id, child);
-    h.attentionMap.set('child-1', { activity: { state: 'thinking' }, openCount: 3 });
+    h.attentionMap.set('child-1', { activity: { state: 'thinking' }, openCount: 4, waitingCount: 3 });
     h.unreadMap.set('child-1', 7);
     h.prMap.set('https://github.com/org/repo/pull/42', {
       state: 'passed',

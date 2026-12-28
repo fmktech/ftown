@@ -1,0 +1,29 @@
+/* Colours and basic pieces of the map. Every rule of the map starts with .m2, so that nothing of it reaches today's page. */
+.m2 {
+  --m2-ink: #1c1b2b; --m2-muted: #454a5c; --m2-paper: #dfe4ea; --m2-dot: #b7c0cb; --m2-card: #fff; --m2-border: #1c1b2b; --m2-line: #d4dae2; --m2-hover: #eceef3;
+  --m2-tint: #fff; --m2-mix: 30%; --m2-red: #b92718; --m2-green: #0f6b3d; --m2-blue: #1f4fe0; --m2-shadow: #1c1b2b2e;
+  /* Text on a project's colour, and the three papers with their text: the same in light and dark. */
+  --m2-on-color: #1c1b2b; --m2-ask: #ffe14d; --m2-on-ask: #2a2200; --m2-stuck: #ffb3a8; --m2-on-stuck: #3d0700; --m2-review: #c6f0d6; --m2-on-review: #05301a;
+  --m2-mono: ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+  background: var(--m2-paper); color: var(--m2-ink); color-scheme: light;
+  font: 16px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+.m2[data-look="dark"] {
+  --m2-ink: #f0f1f8; --m2-muted: #b4b8ca; --m2-paper: #14151f; --m2-dot: #30334a; --m2-card: #242638; --m2-border: #07080e; --m2-line: #3a3d54; --m2-hover: #33364c;
+  --m2-tint: #171925; --m2-mix: 20%; --m2-red: #ff9284; --m2-green: #7fe3a6; --m2-blue: #93adff; --m2-shadow: #0006; color-scheme: dark;
+}
+/* A project's colour: data-color on its area and on each of its tiles. */
+.m2 [data-color="0"] { --m2-color: #ffa338; } .m2 [data-color="1"] { --m2-color: #52c1f0; } .m2 [data-color="2"] { --m2-color: #54d08f; } .m2 [data-color="3"] { --m2-color: #b9a2ff; }
+.m2 [data-color="4"] { --m2-color: #8fb4ff; } .m2 [data-color="5"] { --m2-color: #ff9fc0; } .m2 [data-color="6"] { --m2-color: #bcd94e; } .m2 [data-color="7"] { --m2-color: #d6bd94; }
+
+.m2 button { cursor: pointer; text-align: left; }
+.m2 button:disabled { cursor: not-allowed; }
+.m2 :focus-visible { outline: 3px solid var(--m2-blue); outline-offset: 2px; }
+.m2-icon { width: 24px; height: 24px; flex: none; display: block; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.m2-icon.m2-small { width: 18px; height: 18px; }
+.m2-mark { width: 20px; height: 20px; flex: none; display: block; }
+/* A button that is only an icon. On a phone every one is 44 px. */
+.m2-button { min-width: 40px; height: 40px; display: inline-flex; align-items: center; justify-content: center; gap: 4px; flex: none; border-radius: 11px; }
+.m2-button:hover { background: var(--m2-hover); }
+@media (pointer: coarse) { .m2-button { min-width: 44px; height: 44px; } }
+@media (prefers-reduced-motion: reduce) { .m2 *, .m2 *::before, .m2 *::after { animation: none !important; transition: none !important; } }
