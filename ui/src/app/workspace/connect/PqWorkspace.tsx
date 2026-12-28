@@ -18,6 +18,7 @@ import { appContext } from '@/lib/pq/capabilities';
 import { deleteDevice, listDevices, loadDevice, updateDevice, type StoredDevice } from '@/lib/pq/device-store';
 import { beginPair, prepareDevice, provePair, selectAccount, waitForApproval, type PendingPair } from '@/lib/pq/pair-device';
 import { loadPageWasm } from '@/lib/pq/wasm';
+import { untilPartArrives } from '@/lib/pq/part-again';
 import { AUTHORITATIVE_ROSTER_ERRORS, refreshDeviceRoster, rosterAwaited, type OpenedSession } from '@/lib/pq/workspace-connection';
 import { loadRoster } from '@/lib/pq/ledger-store';
 import { FRONT_AGAIN_MS, LOCAL_LOOK_LATER_MS, LOCAL_LOOK_MS, LOCAL_LOOKS, WorkspaceDashboard, workspaceBridges } from '@/lib/pq/workspace-dashboard';
@@ -113,6 +114,7 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
   useEffect(() => () => { current.current?.abort(); active.current?.dispose(); handedOver.current?.controller.abort(); }, []);
   useEffect(() => {
     let live = true;
+    const left = new AbortController();
     setOpened(false);
     // Something may be typed: the name of the device, or an invitation pasted next to the list.
     let typing = !!invite;
@@ -135,14 +137,14 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
         }
       }
     };
-    void load().then(() => { if (live) setOpened(true); }, err => {
+    void untilPartArrives(load, left.signal).then(() => { if (live) setOpened(true); }, err => {
       if (!live) return;
       setError(err instanceof StorageSilentError ? err.message : connectionProblem(err, 'Could not open the workspace on this browser. Try again.')); setOpened(true);
       if (!(err instanceof StorageSilentError)) return;
       startGuard()?.note('storage', err);
       if (typing) startGuard()?.show('storage'); else startGuard()?.recover('storage');
     });
-    return () => { live = false; };
+    return () => { live = false; left.abort(); };
   }, [invite]);
   const acceptRoster = useCallback((next: WorkspaceSnapshot) => {
     setRoster(previous => previous && previous.workspaceId === next.workspaceId &&
