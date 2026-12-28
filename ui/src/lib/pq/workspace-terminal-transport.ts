@@ -193,7 +193,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
   /** The terminal goes from the page, and its writer with it. */
   private leave(id: string): void {
     const open = this.openAt(id);
-    if (open) this.left.set(open.open.writer, { ...open, lost: false });
+    if (open) this.left.set(open.open.writer, { ...open, lost: !this.isFree(id) });
     this.missed.delete(id);
     this.earlier.get(id)?.end(); this.earlier.delete(id);
   }
