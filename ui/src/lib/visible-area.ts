@@ -9,8 +9,11 @@ export function followVisibleArea(seen: VisualViewport, root: HTMLElement, resiz
   let height = seen.height * seen.scale;
   const follow = () => {
     const zoomed = seen.scale > ZOOMED, now = seen.height * seen.scale;
+    Object.assign(root.style, { position: "relative", height: `${now}px` });
+    // Not beyond the end of the page: that would make it longer with every pull, and Safari may tell a shift that is over.
+    const end = Math.max(0, document.body.offsetHeight - now);
     // An enlarged page is moved by the fingers and must not follow them.
-    Object.assign(root.style, { position: "relative", top: `${zoomed ? 0 : Math.max(0, seen.pageTop)}px`, height: `${now}px` });
+    root.style.top = `${zoomed ? 0 : Math.min(Math.max(0, seen.pageTop), end)}px`;
     if (now === height) return;
     height = now;
     resized();
