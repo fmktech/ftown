@@ -19,7 +19,7 @@ export interface DigestAnswer {
     | { projectId: string; mark: string; digest: ProjectDigest }
     /** This project cannot be read: deleted, moved to another computer, or not here. The others are answered. */
     | { projectId: string; error: string })[];
-  /** Projects that did not fit. Ask for them again. */
+  /** Projects that did not fit, or for which there was no time. Ask for them again. */
   left: string[];
 }
 

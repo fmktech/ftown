@@ -38,7 +38,9 @@ export async function runProjectBoardCommand(deps: BoardCommandDeps, command: Pr
   }
   if (command === 'get_project_digests') {
     const { bridgeId: _home, ...question } = payload;
-    return { ...answerDigests(question, projectId => projectBoards.digest(projectId)) };
+    const answer = await answerDigests(question, projectId => projectBoards.digest(projectId));
+    await security.policy.revalidate(principal, 'read');
+    return { ...answer };
   }
   if (typeof payload.projectId !== 'string') throw new Error('Missing project ID');
   if (command === 'mutate_project_board' && payload.action === 'move_project') {

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import { z } from 'zod';
 import { DIGEST_ANSWER_BYTES, DIGEST_BYTES, DIGEST_PROJECTS, type DigestAnswer, type ProjectDigest } from './project-digest-protocol.js';
 import { readTicketChanges } from './ticket-changes.js';
@@ -91,11 +92,21 @@ export function readProjectDigest(db: DatabaseSync): ProjectDigest {
   return fit({ ...(board && { board }), ...(thread && { thread }), ...(answered && { answered }) });
 }
 
-export function answerDigests(payload: unknown, read: (projectId: string) => ProjectDigest): DigestAnswer {
+/** Reading time for one question, without the pauses. */
+const READING_MS = 100;
+
+/** Large boards are read in steps: after each project everything else that waits gets its turn. */
+export async function answerDigests(payload: unknown, read: (projectId: string) => ProjectDigest, now = () => performance.now()): Promise<DigestAnswer> {
   const parsed = question.safeParse(payload);
   if (!parsed.success) throw new Error('Invalid project digest request');
   const answer: DigestAnswer = { projects: [], left: parsed.data.projects.map(project => project.projectId) };
+  let reading = 0;
   for (const { projectId, mark: known } of parsed.data.projects) {
+    if (answer.projects.length) {
+      if (reading >= READING_MS) break;
+      await nextTurn();
+    }
+    const start = now();
     let entry: DigestAnswer['projects'][number];
     try {
       const digest = read(projectId);
@@ -105,6 +116,7 @@ export function answerDigests(payload: unknown, read: (projectId: string) => Pro
     } catch (error) {
       entry = { projectId, error: cut(error instanceof Error ? error.message : String(error), 120) };
     }
+    reading += now() - start;
     const place = answer.left.indexOf(projectId);
     answer.left.splice(place, 1);
     answer.projects.push(entry);

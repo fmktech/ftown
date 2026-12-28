@@ -41,7 +41,8 @@ function fixture(t: TestContext) {
     edit('create_project', { name: 'Project ' + projectId });
     return { projectId, edit, ticket, say, file: join(dir, 'projects', projectId, 'board.sqlite'), digest: () => store.digest(projectId) };
   };
-  const ask = (projects: object[]) => answerDigests({ projects }, id => store.digest(id));
+  // The clock stands still, so a slow machine changes no answer.
+  const ask = (projects: object[]) => answerDigests({ projects }, id => store.digest(id), () => 0);
   return { dir, store, project, ask };
 }
 
@@ -181,27 +182,27 @@ test('columns are cut only when no ticket is left, and short texts are not cut a
   assert.equal(wide.columns[0].count, 1);
 });
 
-test('a known mark costs one line; every change gives another mark, and reading writes nothing', t => {
+test('a known mark costs one line; every change gives another mark, and reading writes nothing', async t => {
   const { store, project, ask } = fixture(t);
   const p = project(), ticketId = p.ticket({ sessionIds: ['s'] });
   const before = [readFileSync(p.file), statSync(p.file).mtimeMs] as const;
-  const mark = () => { const [entry] = ask([{ projectId: p.projectId }]).projects; assert.ok('digest' in entry); return entry.mark; };
-  let known = mark();
-  assert.equal(mark(), known);
-  assert.deepEqual(ask([{ projectId: p.projectId, mark: known }]), { projects: [{ projectId: p.projectId, mark: known, unchanged: true }], left: [] });
+  const mark = async () => { const [entry] = (await ask([{ projectId: p.projectId }])).projects; assert.ok('digest' in entry); return entry.mark; };
+  let known = await mark();
+  assert.equal(await mark(), known);
+  assert.deepEqual(await ask([{ projectId: p.projectId, mark: known }]), { projects: [{ projectId: p.projectId, mark: known, unchanged: true }], left: [] });
   assert.deepEqual([readFileSync(p.file), statSync(p.file).mtimeMs], before);
   // The last one is what an older version writes: it notes no time.
   const old = () => { const db = new DatabaseSync(p.file); db.prepare("UPDATE tickets SET stage='Done' WHERE id=?").run(ticketId); db.close(); };
   for (const change of [() => p.edit('update_ticket', { ticketId, title: 'New' }), () => p.say(agent, 'Hello'),
     () => store.recordWorkerStates(p.projectId, new Map([['s', { blocked: true }]])), () => store.recordWorkerStates(p.projectId, new Map([['s', { blocked: false }]])), old]) {
     change();
-    const [entry] = ask([{ projectId: p.projectId, mark: known }]).projects;
+    const [entry] = (await ask([{ projectId: p.projectId, mark: known }])).projects;
     assert.ok('digest' in entry, String(change));
     known = entry.mark;
   }
 });
 
-test('the whole answer stays within its bytes, names what it left out, and the rest comes with the next question', t => {
+test('the whole answer stays within its bytes, names what it left out, and the rest comes with the next question', async t => {
   const { project, ask } = fixture(t);
   const ids = Array.from({ length: DIGEST_PROJECTS }, () => {
     const p = project();
@@ -212,7 +213,7 @@ test('the whole answer stays within its bytes, names what it left out, and the r
   const marks = new Map<string, string>();
   let rounds = 0;
   for (let open = ids; open.length; rounds++) {
-    const answer: DigestAnswer = ask(open.map(projectId => ({ projectId })));
+    const answer: DigestAnswer = await ask(open.map(projectId => ({ projectId })));
     assert.ok(size(answer) <= DIGEST_ANSWER_BYTES, String(size(answer)));
     assert.deepEqual([...answer.projects.map(entry => entry.projectId), ...answer.left], open, 'nothing is lost, the order stays');
     assert.ok(answer.projects.length >= 2);
@@ -220,13 +221,13 @@ test('the whole answer stays within its bytes, names what it left out, and the r
     open = answer.left;
   }
   assert.ok(rounds > 5);
-  const quiet = ask(ids.map(projectId => ({ projectId, mark: marks.get(projectId) })));
+  const quiet = await ask(ids.map(projectId => ({ projectId, mark: marks.get(projectId) })));
   assert.deepEqual(quiet.left, []);
   assert.ok(quiet.projects.every(entry => 'unchanged' in entry));
   assert.ok(size(quiet) <= DIGEST_ANSWER_BYTES);
 });
 
-test('a small answer behind a big one that did not fit still comes', t => {
+test('a small answer behind a big one that did not fit still comes', async t => {
   const { ask, project } = fixture(t);
   const ids = Array.from({ length: 8 }, () => {
     const p = project();
@@ -235,30 +236,55 @@ test('a small answer behind a big one that did not fit still comes', t => {
     p.say(agent, 'x'.repeat(120));
     return p.projectId;
   });
-  const [last] = ask([{ projectId: ids[7] }]).projects;
+  const [last] = (await ask([{ projectId: ids[7] }])).projects;
   assert.ok('digest' in last);
-  const answer = ask(ids.map((projectId, i) => ({ projectId, ...(i === 7 && { mark: last.mark }) })));
+  const answer = await ask(ids.map((projectId, i) => ({ projectId, ...(i === 7 && { mark: last.mark }) })));
   assert.ok(answer.left.length > 0);
   assert.equal(answer.left.includes(ids[7]), false);
 });
 
-test('a project that cannot be read does not spoil the others', t => {
+test('a question that takes long stops reading and leaves the rest for the next one, but always answers one', async t => {
+  const { store, project } = fixture(t);
+  const ids = [project(), project(), project(), project()].map(p => p.projectId);
+  let clock = 0, reads = 0;
+  const slow = async (each: number, projects: object[]) => { reads = 0; return answerDigests({ projects }, id => { reads++; clock += each; return store.digest(id); }, () => clock); };
+  const ask = ids.map(projectId => ({ projectId }));
+  const some = await slow(60, ask);
+  assert.deepEqual([some.projects.map(entry => entry.projectId), some.left, reads], [ids.slice(0, 2), ids.slice(2), 2]);
+  assert.deepEqual([(await slow(5000, ask)).left, reads], [ids.slice(1), 1]);
+  assert.deepEqual([(await slow(10, ask)).left, reads], [[], 4]);
+});
+
+test('after each project everything else that waits gets its turn', async t => {
+  const { store, project } = fixture(t);
+  const ids = [project(), project(), project()].map(p => p.projectId);
+  const order: string[] = [];
+  const answer = answerDigests({ projects: ids.map(projectId => ({ projectId })) }, id => {
+    order.push('read');
+    setImmediate(() => order.push('other work'));
+    return store.digest(id);
+  }, () => 0);
+  assert.equal((await answer).projects.length, 3);
+  assert.deepEqual(order.slice(0, 5), ['read', 'other work', 'read', 'other work', 'read']);
+});
+
+test('a project that cannot be read does not spoil the others', async t => {
   const { ask, project } = fixture(t);
   const [deleted, there] = [project(), project()], unknown = randomUUID();
   deleted.edit('delete_project');
-  const { projects, left } = ask([deleted, { projectId: unknown }, there].map(({ projectId }) => ({ projectId })));
+  const { projects, left } = await ask([deleted, { projectId: unknown }, there].map(({ projectId }) => ({ projectId })));
   assert.deepEqual(projects.slice(0, 2), [{ projectId: deleted.projectId, error: 'Project has been deleted' },
     { projectId: unknown, error: 'Project not found on this bridge' }]);
   assert.ok('digest' in projects[2]);
   assert.deepEqual(left, []);
 });
 
-test('a question that is empty, too long, doubled or has anything else in it is refused', t => {
+test('a question that is empty, too long, doubled or has anything else in it is refused', async t => {
   const { ask } = fixture(t);
   const projectId = randomUUID();
   for (const projects of [[], [{}], [{ projectId: '../x' }], [{ projectId }, { projectId }], [{ projectId, mark: 'm'.repeat(65) }], [{ projectId, more: 1 }],
     Array.from({ length: DIGEST_PROJECTS + 1 }, () => ({ projectId: randomUUID() }))]) {
-    assert.throws(() => ask(projects), /Invalid project digest request/);
+    await assert.rejects(ask(projects), /Invalid project digest request/);
   }
 });
 
@@ -278,8 +304,8 @@ test('the command needs the reading right, looks at no agent and takes only the 
       application: { route: { kind: 'command', requestId: 'r', command: 'get_project_digests', sessionId: null }, data: { payload } } } as never : undefined);
     return responses.splice(0);
   };
-  assert.deepEqual(await send({ bridgeId, projects }), [{ requestId: 'r', success: true, data: answerDigests({ projects }, id => store.digest(id)) }]);
-  assert.deepEqual(asked, ['read']);
+  assert.deepEqual(await send({ bridgeId, projects }), [{ requestId: 'r', success: true, data: await answerDigests({ projects }, id => store.digest(id)) }]);
+  assert.deepEqual(asked, ['read', 'read'], 'before reading, and again before the answer goes out');
   assert.equal((await send({ bridgeId, projects }, false))[0].success, false, 'without a verified sender');
   assert.equal((await send({ bridgeId, projects, more: 1 }))[0].success, false);
   assert.deepEqual(await send({ bridgeId: 'another', projects }), []);
