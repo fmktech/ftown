@@ -1238,7 +1238,7 @@ describe.each(cases)("waiting item in the side pane ($label)", ({ layout, withPr
     expect((within(pane()!).getByLabelText("Reply to Regular shell") as HTMLTextAreaElement).value).toBe("");
   });
 
-  it("a closed item stays with its own session, and does not come back empty once another session was selected", async () => {
+  it("a closed item stays with its own session, and keeps its text on the Inbox page once another session was selected", async () => {
     waiting({ ordinary: question("a") });
     const { refresh } = mountDashboard();
     enter(/Regular shell/);
@@ -1249,13 +1249,16 @@ describe.each(cases)("waiting item in the side pane ($label)", ({ layout, withPr
     if (layout === "mobile") fireEvent.click(phoneTab(/^Workspace/));
     enter(/project-t42-implement/);
     expect(paneInDom()).toBeNull();
-    expect(screen.queryByText("Question a")).toBeNull();
+    const kept = () => document.querySelector<HTMLElement>('section[aria-label="Inbox"] [data-inbox-entry="ordinary"]')!;
+    expect(within(kept()).getByText("Question a")).toBeTruthy();
+    expect(kept().querySelector("textarea")!.value).toBe("for a");
     waiting({ ordinary: { ...question("b"), attentionSequence: 2 } });
     await refresh();
     if (layout === "mobile") fireEvent.click(phoneTab(/^Workspace/));
     enter(/Regular shell/);
     expectShown(layout, "b");
-    expect(screen.queryByText("Question a")).toBeNull();
+    expect(within(pane()!).queryByText("Question a")).toBeNull();
+    expect(within(pane()!).getByLabelText<HTMLTextAreaElement>("Reply to Regular shell").value).toBe("");
   });
 
   it("says why the text of a closed item cannot be sent, with the name of the computer", async () => {

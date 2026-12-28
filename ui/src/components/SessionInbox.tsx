@@ -13,6 +13,7 @@ import type { AttentionAnswerEntry } from "../../../bridge/src/attention-prompt-
 import { isFinishedNotice } from "../../../bridge/src/finished-notice";
 import type { AnswerSessionAttentionResult } from "@/hooks/useAllSessionEvents";
 import { AttentionAnswerForm, type AttentionAnswerSubmitResult } from "./AttentionAnswerForm";
+import { useAttentionDraft, type AnswerDraft } from "./AttentionDrafts";
 
 export interface InboxEntry { session: Session; notice: ManualInputNotice; bridgeName: string; replyDisabledReason?: string; /** Name of the parent session a parent-routed item is waiting with, resolved from the session list. */ parentName?: string;
   /** Set on an item that is not open any more and only stays for the text typed into it: it was closed, or a newer item of its session came after it. */ closed?: "closed" | "replaced" }
@@ -21,7 +22,7 @@ export interface InboxEntry { session: Session; notice: ManualInputNotice; bridg
 export type DescribeClosed = (entry: InboxEntry) => InboxEntry | null;
 const justClosed: DescribeClosed = entry => ({ ...entry, closed: "closed" });
 /**
- * Keeps an item that closes while a person has typed text for it. The text itself stays in the item's own mounted body, so it cannot
+ * Keeps an item that closes while a person has typed text for it. The text itself is kept under the item's key, so it cannot
  * reach another item. `kept` are the closed ones; each view that shows items holds its own.
  */
 export function useKeptDrafts(live: readonly InboxEntry[], describe: DescribeClosed = justClosed) {
@@ -125,7 +126,11 @@ function ItemTime({ at, finished }: { at: number; finished?: boolean }) {
 
 /** `layout`: the side pane shows everything at once; on the Inbox page the reply box opens on tap, and a finished item is one row that opens. */
 export function InboxItemBody({ entry, onOpenSession, onDismiss, onReply, onAnswer, hideOpenSession, initiallyExpanded = false, layout = "pane", onDraft }: { /** Says whether the item holds typed text, for `useKeptDrafts`. */ onDraft?: (entry: InboxEntry, typed: boolean) => void; layout?: "pane" | "card" | "row";  entry: InboxEntry; onOpenSession: (id: string) => void; onDismiss: (entry: InboxEntry) => Promise<void>; onReply: (entry: InboxEntry, message: string) => Promise<void>; onAnswer: (entry: InboxEntry, answers: AttentionAnswerEntry[]) => Promise<AttentionAnswerSubmitResult>; hideOpenSession?: boolean; initiallyExpanded?: boolean }) {
-  const [draft, setDraft] = useState(""); const [message, setMessage] = useState(""); const [error, setError] = useState("");
+  const [typedDraft, changeDraft] = useAttentionDraft(inboxItemKey(entry)); const draft = typedDraft.reply;
+  const setDraft = (reply: string) => changeDraft(previous => ({ ...previous, reply }));
+  const changeAnswer = useCallback((change: (answer: AnswerDraft | null) => AnswerDraft | null) => changeDraft(previous => ({ ...previous, answer: change(previous.answer) })), [changeDraft]);
+  const forget = () => changeDraft(() => ({ reply: "", answer: null }));
+  const [message, setMessage] = useState(""); const [error, setError] = useState("");
   const [sending, setSending] = useState(false); const [dismissing, setDismissing] = useState(false);
   const withParent = isWithParent(entry.notice);
   const [expanded, setExpanded] = useState(!withParent || initiallyExpanded);
@@ -148,7 +153,7 @@ export function InboxItemBody({ entry, onOpenSession, onDismiss, onReply, onAnsw
   async function dismiss(): Promise<boolean> {
     if (dismissingRef.current) return false;
     dismissingRef.current = true; setDismissing(true); setError("");
-    try { await onDismiss(entry); setDraft(""); onDraft?.(entry, false); return true; }
+    try { await onDismiss(entry); forget(); onDraft?.(entry, false); return true; }
     catch (failure) { setError(failure instanceof Error ? failure.message : "Could not dismiss this message. Try again."); return false; }
     finally { dismissingRef.current = false; setDismissing(false); }
   }
@@ -168,12 +173,12 @@ export function InboxItemBody({ entry, onOpenSession, onDismiss, onReply, onAnsw
   const messageDuplicatesQuestion = !!prompt && prompt.questions.length === 1 && normalizeText(entry.notice.message) === normalizeText(prompt.questions[0].question);
   const answeredBy = entry.notice.answeredBy?.kind === "session" ? entry.notice.answeredBy : undefined;
   const answeredByLabel = answeredBy ? answeredBy.name || answeredBy.sessionId || "the parent session" : undefined;
-  const answerForm = prompt && <AttentionAnswerForm key={JSON.stringify([inboxItemKey(entry), prompt])} compact={layout !== "pane"} prompt={prompt} sessionName={name} disabledReason={entry.replyDisabledReason} closed={!!entry.closed} onText={setAnswerText} onSubmit={submitAnswer} onAnswerInTerminal={hookPrompt ? () => void answerInTerminal() : undefined} />;
+  const answerForm = prompt && <AttentionAnswerForm key={JSON.stringify([inboxItemKey(entry), prompt])} compact={layout !== "pane"} prompt={prompt} sessionName={name} disabledReason={entry.replyDisabledReason} closed={!!entry.closed} onText={setAnswerText} draft={typedDraft.answer} onDraft={changeAnswer} onSubmit={submitAnswer} onAnswerInTerminal={hookPrompt ? () => void answerInTerminal() : undefined} />;
   // On a card the title is worth a line only when it says something the text below does not.
   const showTitle = layout === "pane" || !(GENERIC_TITLES.has(entry.notice.title) || [entry.notice.message, prompt?.questions[0]?.question].some(text => normalizeText(text) === normalizeText(entry.notice.title)));
   const row = layout === "row";
   const rowSaysAll = row && rowText(entry.notice.message) === entry.notice.message.trim() && !entry.notice.message.trim().includes("\n");
-  const showReplyBox = layout === "pane" || replying;
+  const showReplyBox = layout === "pane" || replying || !!draft; // Text typed for it in another place is shown here too.
   const canReply = !prompt && !trackedWithoutQuestion;
   // Its own reply or dismissal also closes an item: that is no news while it is under way.
   const showClosed = !!entry.closed && !sending && !dismissing && !answering;
@@ -183,7 +188,7 @@ export function InboxItemBody({ entry, onOpenSession, onDismiss, onReply, onAnsw
     {showClosed && <p role="status" className="break-words text-xs text-[var(--status-pending)] [overflow-wrap:anywhere]">{closedText}</p>}
     <div className="flex flex-wrap gap-2">
       <button type="button" className="btn-ghost min-h-11" onClick={() => void copyTyped()}>Copy text</button>
-      {showClosed && <button type="button" className="btn-ghost min-h-11" onClick={() => onDraft?.(entry, false)}>Close</button>}
+      {showClosed && <button type="button" className="btn-ghost min-h-11" onClick={() => { forget(); onDraft?.(entry, false); }}>Close</button>}
     </div>
   </div>;
   const dismissButton = entry.closed ? null : <button type="button" className="btn-ghost min-h-11 shrink-0" disabled={dismissing} onClick={() => void dismiss()}>{dismissing ? "Dismissing…" : "Dismiss"}</button>;

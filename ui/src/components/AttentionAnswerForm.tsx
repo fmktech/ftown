@@ -3,6 +3,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { AttentionAnswerEntry, AttentionPrompt } from "../../../bridge/src/attention-prompt-protocol";
 import { validateAttentionAnswer } from "../../../bridge/src/attention-prompt";
+import type { AnswerDraft } from "./AttentionDrafts";
 
 export type AttentionAnswerSubmitResult = { ok: true; message: string } | { ok: false; message: string };
 
@@ -18,16 +19,26 @@ export interface AttentionAnswerFormProps {
   closed?: boolean;
   /** The text typed so far, empty once it was sent. */
   onText?: (text: string) => void;
+  /** What is filled in so far, when it is kept outside of the form. Null is an empty form. */
+  draft?: AnswerDraft | null;
+  onDraft?: (change: (draft: AnswerDraft | null) => AnswerDraft | null) => void;
 }
 
-export function AttentionAnswerForm({ prompt, sessionName, disabledReason, onSubmit, onAnswerInTerminal, compact = false, closed = false, onText }: AttentionAnswerFormProps) {
+export function AttentionAnswerForm({ prompt, sessionName, disabledReason, onSubmit, onAnswerInTerminal, compact = false, closed = false, onText, draft, onDraft }: AttentionAnswerFormProps) {
   const baseId = useId();
-  const [entries, setEntries] = useState<AttentionAnswerEntry[]>(() => prompt.questions.map(() => ({ selected: [], text: "" })));
+  const [ownDraft, setOwnDraft] = useState<AnswerDraft | null>(null);
+  const changeDraft = onDraft ?? setOwnDraft;
+  // What was sent stays to be seen in this form; it is no draft any more.
+  const [sent, setSent] = useState<AnswerDraft | null>(null);
+  const question = JSON.stringify(prompt);
+  const kept = sent ?? (onDraft ? draft : ownDraft);
+  const filled = kept?.question === question ? kept : null;
+  const entries = filled?.entries ?? [];
+  const [textOpen, setTextOpen] = useState<ReadonlySet<number>>(new Set());
   const [pending, setPending] = useState(false);
   const [done, setDone] = useState("");
   const [error, setError] = useState("");
   const pendingRef = useRef(false);
-  const [textOpen, setTextOpen] = useState<ReadonlySet<number>>(new Set());
 
   const entryAt = (index: number): AttentionAnswerEntry => entries[index] ?? { selected: [], text: "" };
   const current: AttentionAnswerEntry[] = prompt.questions.map((_, index) => {
@@ -40,8 +51,14 @@ export function AttentionAnswerForm({ prompt, sessionName, disabledReason, onSub
   const text = done ? "" : current.flatMap(entry => entry.text ? [entry.text] : []).join("\n\n");
   useEffect(() => { onText?.(text); }, [text, onText]);
 
+  function changeFilled(change: (draft: AnswerDraft) => AnswerDraft) {
+    changeDraft(previous => change(previous?.question === question ? previous : { question, entries: [] }));
+  }
   function update(index: number, change: (entry: AttentionAnswerEntry) => AttentionAnswerEntry) {
-    setEntries(previous => prompt.questions.map((_, i) => (i === index ? change(previous[i] ?? { selected: [], text: "" }) : previous[i] ?? { selected: [], text: "" })));
+    changeFilled(previous => ({ ...previous, entries: prompt.questions.map((_, i) => {
+      const entry = previous.entries[i] ?? { selected: [], text: "" };
+      return i === index ? change(entry) : entry;
+    }) }));
     setError("");
   }
   function toggle(index: number, option: number, multi: boolean) {
@@ -58,7 +75,7 @@ export function AttentionAnswerForm({ prompt, sessionName, disabledReason, onSub
     setError("");
     try {
       const result = await onSubmit(checked.value);
-      if (result.ok) setDone(result.message);
+      if (result.ok) { setSent(filled); setDone(result.message); changeDraft(() => null); }
       else setError(result.message);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Could not send the answer. Try again.");
@@ -83,7 +100,7 @@ export function AttentionAnswerForm({ prompt, sessionName, disabledReason, onSub
         const hasOptions = question.options.length > 0;
         const groupId = `${baseId}-q${index}`;
         const chips = compact && !question.options.some(option => option.description);
-        const showText = question.allowText && (!compact || textOpen.has(index));
+        const showText = question.allowText && (!compact || textOpen.has(index) || !!entryAt(index).text);
         const openText = question.allowText && !showText && <button type="button" className={`${hasOptions ? "btn-ghost" : "btn-accent"} min-h-11`} onClick={() => setTextOpen(previous => new Set(previous).add(index))}>{hasOptions ? "Other…" : "Reply"}</button>;
         return (
           <fieldset key={index} disabled={locked} className="min-w-0 space-y-2 border-0 p-0">
@@ -123,7 +140,7 @@ export function AttentionAnswerForm({ prompt, sessionName, disabledReason, onSub
                 {hasOptions ? "Other answer or note (optional)" : "Your answer"}
                 <textarea
                   id={`${groupId}-text`}
-                  autoFocus={compact}
+                  autoFocus={compact && textOpen.has(index)}
                   className="min-h-20 w-full min-w-0 rounded-md border border-[var(--border-muted)] bg-[var(--bg-surface)] p-2 text-sm text-[var(--text-primary)]"
                   value={entryAt(index).text ?? ""}
                   disabled={locked}
