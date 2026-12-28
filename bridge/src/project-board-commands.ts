@@ -5,6 +5,7 @@ import type { VerifiedPrincipal } from './security/protocol.js';
 
 import type { ProjectStorageMoves } from './project-storage-move.js';
 import type { ProjectBoardCommand } from './project-directory-protocol.js';
+import { answerDigests } from './project-digest.js';
 
 export interface BoardCommandDeps {
   bridgeId: string;
@@ -34,6 +35,10 @@ export async function runProjectBoardCommand(deps: BoardCommandDeps, command: Pr
     for (const entry of entries) revisions.set(entry.id, Math.max(entry.homeRevision ?? 0, revisions.get(entry.id) ?? 0));
     const projects = entries.filter(entry => (entry.homeRevision ?? 0) === revisions.get(entry.id));
     return { homeBridgeId: bridgeId, projects, ...(redirect && { movedProjectId: redirect.id }) };
+  }
+  if (command === 'get_project_digests') {
+    const { bridgeId: _home, ...question } = payload;
+    return { ...answerDigests(question, projectId => projectBoards.digest(projectId)) };
   }
   if (typeof payload.projectId !== 'string') throw new Error('Missing project ID');
   if (command === 'mutate_project_board' && payload.action === 'move_project') {

@@ -11,6 +11,8 @@ import type { AttentionStore } from './attention-store.js';
 import { initializeDiscussion, readDiscussion, writeDiscussion, type DiscussionMail } from './project-discussion.js';
 import type { DiscussionAuthor } from './project-discussion-protocol.js';
 import type { TicketNotice } from './ticket-notification-protocol.js';
+import { readProjectDigest } from './project-digest.js';
+import type { ProjectDigest } from './project-digest-protocol.js';
 import { noteTicketChange, readTicketChanges, ticketContent } from './ticket-changes.js';
 
 const id = z.uuid().refine(value => value === value.toLowerCase(), 'Expected a lowercase UUID');
@@ -346,6 +348,14 @@ export class ProjectBoardStore {
   /** Ticket id to the time of its last known change. */
   ticketChanges(projectId: string): Map<string, string> {
     return this.withDb(projectId, true, readTicketChanges);
+  }
+
+  digest(projectId: string): ProjectDigest {
+    return this.withDb(projectId, true, db => {
+      db.exec('BEGIN'); // everything from one moment
+      if (!db.prepare('SELECT 1 FROM project WHERE deleted=0').get()) throw new Error('Project has been deleted');
+      return readProjectDigest(db);
+    });
   }
 
   projectName(projectId: string): string {

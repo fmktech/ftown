@@ -408,6 +408,7 @@ export function createCommandHandler(deps: CommandRpcDeps): (command: Command, v
         case 'get_project_discussion':
         case 'mutate_project_discussion':
         case 'list_projects':
+        case 'get_project_digests':
         case 'get_project_board':
         case 'get_ticket_comments':
         case 'mutate_project_board': {
