@@ -1257,4 +1257,10 @@ test('TLS that begins together with the question for a stream: one trip less, an
     assert.equal((await (await session).rpc('envelope', {})).status, 200);
     (await session).close();
   }
+  // Begun for another computer: refused before anything is sent, and freed.
+  const begun = beginTls(lib, { spki: bridgeIdentity.spki, certSha256: new Uint8Array(32) }), sent: unknown[] = [];
+  let ended = 0, closed = 0;
+  const carrier: ByteCarrier = { kind: 'relay', write: async bytes => { sent.push(bytes); }, close() { closed++; }, onData() {}, onClose() {} };
+  await assert.rejects(connect(f, { carrier, begun: { ...begun, end() { ended++; begun.end(); } } }).session, /Invalid bridge pins/);
+  assert.deepEqual([sent.length, closed, ended], [0, 1, 1]);
 });
