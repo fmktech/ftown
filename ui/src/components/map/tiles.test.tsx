@@ -73,6 +73,14 @@ describe("a tile", () => {
     view.rerender(at(tileOf("k0", [], demo => { demo.sessions.find(session => session.id === "k0")!.card!.progress = { done: 2, total: 3 }; })));
     expect(drawn).toHaveBeenCalledTimes(2); expect(screen.getByTitle("working, 2 of 3").textContent).toBe("working, 2 of 3");
   });
+  it("is drawn again for a new sentence, a new state word, and when the arrow keys come to it", () => {
+    const tile = tileOf("t2"), at = (change: Partial<MapTile>, marked = false) => <Tile tile={{ ...tile, ...change }} detail="all" marked={marked} actions={actions} onOpenNote={openNote} />;
+    const view = render(at({}));
+    view.rerender(at({ sentence: "Reads the fourth page" })); expect(screen.getByText("Reads the fourth page")).toBeTruthy();
+    view.rerender(at({ stateText: "stuck until 14:20" })); expect(button("Website texts, stuck until 14:20. Open")).toBeTruthy();
+    expect(document.querySelector(".m2-marked")).toBeNull();
+    view.rerender(at({ stateText: "stuck until 14:20" }, true)); expect(document.querySelector(".m2-marked")).toBeTruthy();
+  });
 });
 
 describe("notes", () => {
@@ -139,6 +147,14 @@ describe("the phone's list", () => {
     list([], demo => { for (const session of demo.sessions) if (session.id === "t2" || session.id === "t3") session.status = "completed"; });
     expect(names()).not.toContain("Shell");
     fireEvent.click(button("2 done")); expect(names()).toContain("Shell"); expect(button("2 done").getAttribute("aria-expanded")).toBe("true");
+  });
+  it("leaves a manager that is done in sight while a worker of it is not", () => {
+    const end = (...ids: string[]) => (demo: ReturnType<typeof smallDemo>) => { for (const session of demo.sessions) if (ids.includes(session.id)) { session.status = "completed"; delete session.block; } };
+    const together = (demo: ReturnType<typeof smallDemo>) => { for (const session of demo.sessions) if (["t2", "t3"].includes(session.id)) session.projectName = "Kiosk"; };
+    list([], demo => { together(demo); end("k0", "t2", "t3")(demo); });
+    expect(names()).toContain("Kiosk lead"); expect(button("2 done")).toBeTruthy();
+    cleanup(); list([], demo => { together(demo); end("k0", "k1", "k2", "k3", "t2", "t3")(demo); demo.inbox.length = 0; });
+    expect(names()).not.toContain("Kiosk lead"); expect(button("3 done")).toBeTruthy();
   });
   it("shows the computer of a manager too when it is away", () => {
     list(); expect(screen.queryAllByRole("button", { name: /^Computer Wren/ })).toHaveLength(0);

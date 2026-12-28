@@ -69,6 +69,12 @@ describe("an opened note", () => {
     expect(screen.getByRole("status").textContent).toBe("This is closed now: it was answered or dismissed.");
     expect(screen.getByText(note.text)).toBeTruthy(); expect(screen.queryByRole("radio")).toBeNull();
   });
+  it("does not take the agent's next question for the one that was opened", () => {
+    const { later, note } = open("question");
+    later(demo => { const { notice } = demo.inbox.find(entry => entry.session.id === "k1")!; Object.assign(notice, { attentionId: "next", message: "Delete the old receipts?", receivedAt: notice.receivedAt + 1, prompt: { channel: "mail", questions: [{ question: "Delete the old receipts?", options: [{ label: "Delete" }], multiSelect: false, allowText: false }] } }); });
+    expect(screen.getByRole("status").textContent).toBe("This is closed now: it was answered or dismissed.");
+    expect(screen.getByText(note.text)).toBeTruthy(); expect(screen.queryByText("Delete the old receipts?")).toBeNull(); expect(screen.queryByRole("radio")).toBeNull();
+  });
   it("keeps text that is typed when the question closes", () => {
     const { later } = open("question"), field = () => screen.getByRole("textbox") as HTMLInputElement;
     fireEvent.click(screen.getByRole("button", { name: /^Other/ }));
@@ -92,6 +98,12 @@ describe("an opened note", () => {
     fireEvent.click(screen.getByRole("button", { name: "Look at the changes" })); expect(actions.openReview).toHaveBeenCalledWith("t2");
     fireEvent.click(screen.getByRole("button", { name: "Open the page" })); expect(actions.openPreview).toHaveBeenCalledWith("t2");
     fireEvent.click(screen.getByRole("button", { name: "Open the terminal" })); expect(actions.openAgent).toHaveBeenCalledWith("t2"); expect(onClose).toHaveBeenCalledTimes(3);
+  });
+  it("stays with its agent when another one, further up, waits for a review too", () => {
+    const { later, note } = open("review");
+    later(demo => { Object.assign(demo.sessions.find(item => item.id === "k0")!.card!, { state: "waiting_review", headline: "The kiosk is ready" }); });
+    expect(screen.getByText(note.text)).toBeTruthy(); expect(screen.queryByText("The kiosk is ready")).toBeNull(); expect(screen.queryByRole("status")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Open the terminal" })); expect(actions.openAgent).toHaveBeenCalledWith("t2");
   });
   it("says who answers first, and when finished news came, in the words of the map", () => {
     const { view } = open("parent");
