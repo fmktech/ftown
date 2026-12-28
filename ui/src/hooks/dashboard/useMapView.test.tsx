@@ -57,7 +57,9 @@ describe("the map as the page", () => {
     await go("back");
     expect(view()).toMatchObject({ atMap: true, wanted: null });
     await go("forward");
-    expect(view()).toMatchObject({ atMap: false, wanted: "b" });
+    expect(view()).toMatchObject({ atMap: true, wanted: "b" }); // Until the agent is there.
+    act(() => view().arrived());
+    expect(view()).toMatchObject({ atMap: false, wanted: null });
   });
   it("does not open an agent of a link again when going back", async () => {
     window.history.replaceState(null, "", "/workspace/connect?gateway=g&session=a#key");
@@ -81,7 +83,7 @@ describe("the map as the page", () => {
     window.history.replaceState({ ftownMap: { at: "gone", above: true } }, "");
     const { view } = await fresh();
     await settle();
-    expect(view()).toMatchObject({ atMap: false, wanted: "gone" });
+    expect(view()).toMatchObject({ atMap: true, wanted: "gone" });
     await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
     expect(view()).toMatchObject({ atMap: true, wanted: null });
   });

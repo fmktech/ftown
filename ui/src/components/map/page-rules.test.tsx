@@ -57,10 +57,10 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); Reflect.deleteProperty(navigator, "serviceWorker"); });
 
-function page(account: string | null = null) {
+function page(account: string | null = null, computers?: never[]) {
   localStorage.setItem(`ftown:map2:${account ?? "user"}`, "true");
   const client = { securityRuntime: { ownerId: "00000000-0000-4000-8000-000000000001", state: (bridgeId: string) => ({ bridgeId, status: "ready", endpoint: null }), snapshot: () => [], onChange: () => () => {}, bridge: () => ({ permissions: ["read", "control"] }), identity: { endpoint: { id: "browser" } } } } as unknown as MessageClient;
-  const at = () => <Dashboard client={client} connectionStatus="connected" connectionError={null} userId="user" token="test" centrifugoUrl="ws://localhost" transport={null} onDisconnect={() => {}} localMode={false} accountId={account} />;
+  const at = () => <Dashboard client={client} connectionStatus="connected" connectionError={null} userId="user" token="test" centrifugoUrl="ws://localhost" transport={null} onDisconnect={() => {}} localMode={false} accountId={account} workspaceComputers={computers} />;
   const view = render(at());
   return { again: () => view.rerender(at()) };
 }
@@ -89,6 +89,16 @@ it("has one inbox, in its own panel, and none of today's page behind it", async 
   fireEvent.click(screen.getByRole("button", { name: /^Inbox, / }));
   expect(inboxes()).toHaveLength(1); expect(inboxes()[0].closest(".m2")).not.toBeNull();
   fireEvent.keyDown(screen.getByRole("dialog", { name: "Inbox" }), { key: "Escape" }); expect(inboxes()).toHaveLength(0);
+});
+it("has one inbox over a terminal too, and the notification settings once", async () => {
+  vi.stubGlobal("Notification", Object.assign(vi.fn(), { permission: "default" }));
+  state.activity = new Map([["child", asks("ask-1")]]);
+  page(null, []); fireEvent.click(await onMap(BOSS));
+  // They also send the notifications and set the badge.
+  const settings = () => screen.getAllByRole("button", { name: "Enable desktop notifications", hidden: true });
+  expect(settings()).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: "1 other agent waits for you" }));
+  expect.soft(inboxes()).toHaveLength(1); expect.soft(settings()).toHaveLength(1);
 });
 
 it("asks for the usage of an agent only while its terminal is seen", async () => {
