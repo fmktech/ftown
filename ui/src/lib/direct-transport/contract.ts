@@ -39,9 +39,9 @@ export interface EarlierWriters {
 
 /**
  * Typed input whose text the page has given up, in characters. `unsent`: it surely did not arrive. `maybe`: nobody knows. `answered`: some of
- * `unsent` was sent, and the computer has said since that it did not get it. `at`: when the first of it was typed.
+ * `unsent` was sent, and the computer has said since that it did not get it. `at`: when the first of it was typed. `more`: something else was not sent, and nobody counted it.
  */
-export interface LostInput { unsent: number; maybe: number; answered: boolean; at: number }
+export interface LostInput { unsent: number; maybe: number; answered: boolean; at: number; more?: true }
 
 /** Input typed before the page was loaded. `missing`: it did not arrive. `unsure`: some of it may have. `asking`: that is not known yet. */
 export interface MissedInputView { state: 'asking' | 'missing' | 'unsure'; characters: number; at: number }

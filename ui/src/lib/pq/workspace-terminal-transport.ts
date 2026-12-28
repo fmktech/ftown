@@ -113,6 +113,12 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
   private inputNotices = new InputNotices(id => { this.arrived(id); this.selections.get(id)?.handlers.onInputEvent?.('confirmed'); });
   /** Input whose text is gone, for as long as the page tells the person: `unsent` never left it. */
   private missed = new Map<string, { unsent: number; maybe: number; at: number }>();
+  /** Sessions with input that was not sent and that nobody counted. */
+  private more = new Set<string>();
+  /** A key while the connection takes it: if it says at once that it was not sent, this was it. */
+  private handing?: { id: string; data: string };
+  /** While a terminal hears of a loss that is counted, and notes it here again. */
+  private telling = false;
   /** Input of terminals that are no longer on the page, by writer. `lost`: the connection has not confirmed what was sent. `answered`: as in LostInput. */
   private left = new Map<string, OpenAt & { lost: boolean; answered: boolean }>();
   private lostListeners = new Set<(sessionId: string) => void>();
@@ -147,11 +153,12 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     return [...here, ...this.left.values()];
   }
 
-  private openAt(sessionId: string): OpenAt | null {
+  /** `inChange`: with what waits for a planned change. */
+  private openAt(sessionId: string, inChange = true): OpenAt | null {
     const shown = this.shown.get(sessionId), bridgeId = shown?.bridgeId ?? this.selections.get(sessionId)?.bridgeId;
     if (bridgeId === undefined) return null;
     const { writer, n, sent, unsent, at } = this.writer(sessionId).counts, held = shown?.held.counts, missed = this.missed.get(sessionId), handover = this.handovers.get(bridgeId);
-    const changing = handover?.held.filter(input => input.id === sessionId && (input.typed ?? isTypedInput(input.data))).reduce((sum, input) => sum + [...input.data].length, 0) ?? 0;
+    const changing = inChange && handover?.held.filter(input => input.id === sessionId && (input.typed ?? isTypedInput(input.data))).reduce((sum, input) => sum + [...input.data].length, 0) || 0;
     const open: OpenInput = { writer, n, sent, unsent: unsent + changing + (held?.characters ?? 0) + (missed?.unsent ?? 0), maybe: missed?.maybe ?? 0,
       at: Math.min(at, held?.at ?? Infinity, missed?.at ?? Infinity, (changing && handover?.first.get(sessionId)?.at) || Infinity) };
     return open.sent.length || open.unsent || open.maybe ? { bridgeId, sessionId, open } : null;
@@ -178,7 +185,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     const missed = this.missed.get(id), givenUp = this.writers.get(id)?.givenUp;
     const all = [...left, ...(missed ? [{ ...missed, answered: false }] : []), ...(givenUp ? [givenUp] : [])].filter(({ unsent, maybe }) => unsent || maybe);
     if (!all.length) return null;
-    return { unsent: all.reduce((sum, { unsent }) => sum + unsent, 0), maybe: all.reduce((sum, { maybe }) => sum + maybe, 0), answered: all.some(({ answered }) => answered), at: Math.min(...all.map(({ at }) => at)) };
+    return { unsent: all.reduce((sum, { unsent }) => sum + unsent, 0), maybe: all.reduce((sum, { maybe }) => sum + maybe, 0), answered: all.some(({ answered }) => answered), at: Math.min(...all.map(({ at }) => at)), ...(this.more.has(id) && { more: true as const }) };
   }
 
   onLostInputChange(cb: (sessionId: string) => void): () => void { this.lostListeners.add(cb); return () => this.lostListeners.delete(cb); }
@@ -189,7 +196,8 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     this.lostTold.set(id, now);
     const notice = this.inputNotices.get(id);
     // It has arrived after all. Input that could not even be counted is still to be told.
-    if (now === 'null' && notice && notice !== 'unsent') { this.inputNotices.dismiss(id); this.selections.get(id)?.handlers.onInputEvent?.('confirmed'); }
+    if (now === 'null' && this.more.has(id)) { this.inputNotices.set(id, 'unsent'); this.selections.get(id)?.handlers.onInputEvent?.('unsent'); }
+    else if (now === 'null' && notice) { this.inputNotices.dismiss(id); this.selections.get(id)?.handlers.onInputEvent?.('confirmed'); }
     for (const cb of this.lostListeners) cb(id);
   }
 
@@ -205,7 +213,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
 
   /** The terminal goes from the page, and its writer with it. */
   private leave(id: string): void {
-    const open = this.openAt(id);
+    const open = this.openAt(id, false); // a change still sends or drops what waits for it
     if (open) this.left.set(open.open.writer, { ...open, lost: !this.isFree(id), answered: !!this.writers.get(id)?.givenUp.answered });
     this.missed.delete(id);
     this.earlier.get(id)?.end(); this.earlier.delete(id);
@@ -213,7 +221,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
 
   /** The page has nothing more to say about this session's input. */
   private told(id: string): void {
-    this.missed.delete(id); this.writers.get(id)?.told();
+    this.missed.delete(id); this.more.delete(id); this.writers.get(id)?.told();
     for (const [writer, { sessionId }] of this.left) if (sessionId === id) this.left.delete(writer);
     this.lostChanged(id);
     this.notes?.look();
@@ -331,6 +339,21 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     return selection.cancel;
   }
 
+  /** Typed input that goes nowhere. */
+  private dropped(id: string, data: string[], at = Date.now(), more = 0): void {
+    if (this.disposed) return;
+    this.miss(id, { unsent: data.reduce((sum, part) => sum + [...part].length, more), at });
+    this.inputEvent(id, 'unsent');
+  }
+
+  /** What the connection says about its input. */
+  private fromConnection(id: string, event: TerminalInputEvent): void {
+    const { handing } = this;
+    if (event !== 'unsent') { this.inputEvent(id, event); return; }
+    if (handing?.id === id) { this.handing = undefined; this.dropped(id, [handing.data]); return; }
+    this.more.add(id); this.inputEvent(id, event);
+  }
+
   /** Belongs to the session, whatever the person looks at meanwhile. */
   private inputEvent(sessionId: string, event: TerminalInputEvent): void {
     if (event === 'confirmed') { this.inputNotices.confirm(sessionId); if (!this.inputNotices.get(sessionId)) this.arrived(sessionId); return; }
@@ -343,7 +366,10 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     }
     const selection = this.selections.get(sessionId);
     if (selection) selection.handlers.onInputEvent?.(event);
-    else if (event === 'unsent' || typeof event === 'object') this.shown.get(sessionId)?.terminal.unsent(event);
+    else if (event === 'unsent' || typeof event === 'object') {
+      this.telling = true;
+      try { this.shown.get(sessionId)?.terminal.unsent(event); } finally { this.telling = false; }
+    }
   }
 
   getInputNotice(id: string) { return this.inputNotices.get(id); }
@@ -568,12 +594,12 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
       handover.held = handover.held.filter(input => input.id !== id);
     }
     const follows = cut ? [] : mine.splice(0), all = [...parts, ...follows.map(input => input.data)];
-    if (!shown || !shown.held.takeBack(all, screen, at, refused, cut, { from: follows.reduce((least, input) => Math.min(least, input.place ?? least), span.from), to: span.to })) this.inputEvent(id, 'unsent');
+    if (!shown || !shown.held.takeBack(all, screen, at, refused, cut > 0, { from: follows.reduce((least, input) => Math.min(least, input.place ?? least), span.from), to: span.to })) this.dropped(id, all, at, cut);
     else {
-      if (cut) this.inputEvent(id, 'unsent');
+      if (cut) this.dropped(id, [], at, cut);
       shown.ready = shown.planned = undefined;
     }
-    for (const { data } of mine) if (!shown!.held.add(data)) this.inputEvent(id, 'unsent');
+    for (const { data } of mine) if (!shown!.held.add(data)) this.dropped(id, [data]);
   }
 
   private isAttached(id: string): boolean {
@@ -664,7 +690,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     if (this.handovers.get(bridgeId) === handover) this.handovers.delete(bridgeId);
     // As long as the input before it is not accounted for, it waits behind that. Not behind keys typed after it.
     if (!this.disposed) for (const id of handover.first.keys()) if (!this.isFree(id) && !this.shown.get(id)?.held.view) this.offer(handover, id);
-    for (const { id, data, typed } of handover.held.splice(0)) if (!this.disposed && (typed ?? isTypedInput(data))) this.inputEvent(id, 'unsent');
+    for (const { id, data, typed } of handover.held.splice(0)) if (typed ?? isTypedInput(data)) this.dropped(id, [data], handover.first.get(id)?.at);
   }
 
   private handoverOf(id: string) {
@@ -704,7 +730,10 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     if (held && place !== undefined) held.sendFrom(place, send); else send();
   }
 
-  noteUnsentInput(id: string, notice: TerminalInputNotice = 'unsent') { this.inputNotices.set(id, notice); }
+  noteUnsentInput(id: string, notice: TerminalInputNotice = 'unsent') {
+    this.inputNotices.set(id, notice);
+    if (notice === 'unsent' && !this.telling) { this.more.add(id); this.lostChanged(id); }
+  }
   dismissInputNotice(id: string) { this.inputNotices.dismiss(id); this.told(id); }
   dismissMissedInput(id: string) { this.earlier.get(id)?.dismiss(); }
 
@@ -725,7 +754,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
         if (shown?.held.view?.state === 'holding' && this.silent.has(bridgeId)) shown.terminal.drawn(() => shown.held.screenChanged());
       },
       onScreen: data => { if (current()) { handlers.onScreen(data); this.noteOutput(sessionId); this.compare(sessionId, transport); } },
-      onInputEvent: event => this.inputEvent(sessionId, event),
+      onInputEvent: event => this.fromConnection(sessionId, event),
       writer: this.writer(sessionId),
       inputPending: () => this.inputPending(sessionId),
       earlier: this.earlierOf(sessionId, bridgeId),
@@ -751,7 +780,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     const planned = shown && shown.held.view?.state !== 'holding' && (this.isPlanned(id, shown) || (this.isAttached(id) && change && !change.open.has(id) && (!shown.held.view || change.ready.has(id))));
     const alive = !!shown && !!this.silent.get(shown.bridgeId)?.alive?.has(id), stops = alive && isStopKey(data) && !shown.held.view;
     if (shown && !this.disposed && (joins || (!opening && !planned && !stops && !this.isReady(id, shown)))) {
-      if (byHand && !shown.held.add(data, alive)) this.inputEvent(id, 'unsent');
+      if (byHand && !shown.held.add(data, alive)) this.dropped(id, [data]);
       return;
     }
     // What is sent again was typed before what waits: it does not go past it.
@@ -764,8 +793,11 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
       return;
     }
     const owner = this.owner(id);
-    if (owner) owner.sendInput(id, data, ...(typed === undefined ? [] : [typed]));
-    else if (!this.disposed && byHand) this.inputEvent(id, 'unsent');
+    if (owner) {
+      this.handing = { id, data };
+      try { owner.sendInput(id, data, ...(typed === undefined ? [] : [typed])); } finally { this.handing = undefined; }
+    }
+    else if (byHand) this.dropped(id, [data]);
   }
   sendResize(id: string, cols: number, rows: number) { this.owner(id)?.sendResize(id, cols, rows); }
   getMode(id: string) { return this.owner(id)?.getMode(id) ?? 'unavailable'; }

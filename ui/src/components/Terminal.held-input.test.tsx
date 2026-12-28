@@ -83,7 +83,7 @@ it("says that input is not confirmed yet while it is being found out, and only l
 
 it("says when no more fits", async () => {
   const s = await away(); s.type("a"); s.type("x".repeat(1_000_000));
-  expect(screen.getByText("1 character not sent. No more fits.")).toBeTruthy(); expect(screen.getByText("Not connected: your input was not sent")).toBeTruthy();
+  expect(screen.getByText("1 character not sent. No more fits.")).toBeTruthy(); expect(screen.getByText("1,000,000 characters were not sent.")).toBeTruthy();
 });
 
 it("discards it", async () => {
@@ -100,5 +100,5 @@ it("says that input was not sent when no screen was there to type it for", () =>
   const router = new WorkspaceTerminalTransport(), ref = createRef<TerminalHandle>();
   render(<Terminal ref={ref} transport={router} sessionId="s1" bridgeId="b1" {...OFFLINE} />);
   act(() => ref.current!.sendInput("a"));
-  expect(screen.getByText("Not connected: your input was not sent")).toBeTruthy(); expect(screen.queryByTestId("held-input")).toBeNull();
+  expect(screen.getByText("1 character was not sent.")).toBeTruthy(); expect(screen.queryByTestId("held-input")).toBeNull();
 });

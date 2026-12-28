@@ -39,8 +39,8 @@ export interface NotWritten {
   at: number;
   /** The computer refused it, so it must not go by itself again. */
   refused: boolean;
-  /** Something behind it was too large to keep: what was typed later does not follow on it. */
-  cut: boolean;
+  /** Characters behind it that were too much to keep: what was typed later does not follow on it. */
+  cut: number;
   span: Span;
 }
 
@@ -289,7 +289,7 @@ export class InputWriter {
     if (!rest.length) return;
     const end = rest.findIndex(input => input.data === null);
     const parts = (end < 0 ? rest : rest.slice(0, end)).map(input => input.data!);
-    this.deps.notWritten({ parts, screen: rest[0].screen, at: rest[0].at, refused, cut: end >= 0, span: spanOf(rest) });
+    this.deps.notWritten({ parts, screen: rest[0].screen, at: rest[0].at, refused, cut: end < 0 ? 0 : sum(rest.slice(end)), span: spanOf(rest) });
   }
 
   private look(): void {

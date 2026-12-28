@@ -132,10 +132,11 @@ const inputNoticeText = (notice: TerminalInputNotice) => typeof notice === "stri
   : `Not sent in time: ${notice.dropped.toLocaleString("en-US")} ${notice.dropped === 1 ? "character was" : "characters were"} dropped.`;
 
 /** One line for all of it: what surely did not arrive, and what nobody knows about. */
-export const lostInputText = ({ unsent, maybe, answered }: LostInput): string => {
+export const lostInputText = ({ unsent, maybe, answered, more }: LostInput): string => {
   const count = (n: number) => `${n.toLocaleString("en-US")} ${n === 1 ? "character" : "characters"}`;
   const sure = answered ? `${count(unsent)} did not arrive` : `${count(unsent)} ${unsent === 1 ? "was" : "were"} not sent`;
-  return !maybe ? `${sure}.` : !unsent ? `${count(maybe)} may not have arrived.` : `${sure}, ${maybe.toLocaleString("en-US")} more may not have arrived.`;
+  const line = !maybe ? `${sure}.` : !unsent ? `${count(maybe)} may not have arrived.` : `${sure}, ${maybe.toLocaleString("en-US")} more may not have arrived.`;
+  return more ? `${line} More was typed and not sent.` : line;
 };
 
 /** `at` of another day says so: the line stays for a day. */

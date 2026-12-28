@@ -696,3 +696,30 @@ it('names no number of lines while sent input is counted with it', () => {
   const one = connect(); one.both(); type('a', '\r', 'b', '\r'); one.up(1); router.remove(B); type('c', '\r', 'd');
   expect(view).toMatchObject({ state: 'unconfirmed' }); expect(view!.lines).toBeUndefined();
 });
+
+const lost = () => { const all = router.lostInput(S); return all && [all.unsent, all.maybe, !!all.more]; };
+
+it('counts what the computer refused when no terminal is there to offer it', async () => {
+  const one = connect(); one.both(); hide(); await vi.advanceTimersByTimeAsync(1); computer.accepts = false; type('ab', 'c'); one.both(); await vi.advanceTimersByTimeAsync(REFUSED_MS); one.both(); expect(lost()).toEqual([3, 0, false]); expect(told()).toContain('unsent');
+});
+
+it('counts the rest of too much, and what was typed during a planned change and no longer fits', async () => {
+  const one = connect(); one.both(); type('a'); one.up(); const change = router.handover(B, () => { connect(); }); one.up(); computer.accepts = false; type('b', 'x'.repeat(MAX_KEPT_CHARS), 'y'); one.down(); await vi.advanceTimersByTimeAsync(0);
+  type('c'.repeat(1_000_000)); one.up(); one.down(1); one.both(); await vi.advanceTimersByTimeAsync(5000); await change;
+  const all = router.lostInput(S)!; expect(all.unsent + all.maybe + [...router.heldText(S)].length + ((view as { later?: number } | null)?.later ?? 0)).toBe(1 + MAX_KEPT_CHARS + 1 + 1_000_000);
+});
+
+it('counts what was typed during a planned change that came to nothing, once, also when the person leaves the terminal', async () => {
+  const one = connect(); one.both(); type('a'); one.up(); const change = router.handover(B, () => { router.remove(B); }); one.up(); type('b'); one.down(); await vi.advanceTimersByTimeAsync(0);
+  type('cd'); expect(one.toComputer.some(message => message.kind === 'input' && message.data === 'cd')).toBe(false); hide(); await vi.advanceTimersByTimeAsync(1);
+  type('e'); one.both(); await vi.advanceTimersByTimeAsync(5000); await change; expect(computer.typed).toEqual(['a', 'b']); expect(lost()).toEqual([3, 0, false]);
+});
+
+it('counts the rest of a paste that was too much, while its beginning is offered', () => {
+  const one = connect(); one.both(); computer.accepts = false; type('b', 'x'.repeat(MAX_KEPT_CHARS), 'y'); one.both(); expect(router.heldText(S)).toBe('b'); expect(lost()).toEqual([MAX_KEPT_CHARS + 1, 0, false]);
+});
+
+it('says that there was more when the connection itself reports a loss', () => {
+  const one = connect(); one.both(); one.handlers!.onInputEvent!('unsent'); expect(lost()).toBeNull(); expect(router.getInputNotice(S)).toBe('unsent');
+  type('x'); router.remove(B); router.forgetHeld(B); expect(lost()).toEqual([0, 1, true]);
+});

@@ -125,6 +125,7 @@ it("names both numbers in one line that stays until the person closes it", () =>
   expect(screen.getByText(both)).toBeTruthy(); expect(screen.queryByText(LOST)).toBeNull();
   for (const event of ["confirmed", "unsent", { dropped: 5 }, "lost"] as const) { emit(event); expect(screen.getByText(both)).toBeTruthy(); }
   change("s1"); expect(screen.queryByText(both)).toBeNull(); change("s2"); expect(screen.getByText(both)).toBeTruthy();
+  set({ unsent: 294, maybe: 300, answered: false, at: 0 }); expect(screen.getByText("294 characters were not sent, 300 more may not have arrived.")).toBeTruthy();
   set({ unsent: 544, maybe: 0, answered: true, at: 0 }); expect(screen.getByText("544 characters did not arrive.")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Dismiss" })); expect(transport.dismissInputNotice).toHaveBeenCalledWith("s2"); expect(screen.queryByText(/characters|arrived/)).toBeNull();
 });
@@ -134,6 +135,7 @@ it("claims only what is known about lost input", () => {
   expect(text(1, 0)).toBe("1 character was not sent."); expect(text(1377, 0)).toBe("1,377 characters were not sent.");
   expect(text(0, 1)).toBe("1 character may not have arrived."); expect(text(0, 300)).toBe("300 characters may not have arrived.");
   expect(text(1, 1)).toBe("1 character was not sent, 1 more may not have arrived."); expect(text(3, 2, true)).toBe("3 characters did not arrive, 2 more may not have arrived."); expect(text(1, 0, true)).toBe("1 character did not arrive.");
+  expect(lostInputText({ unsent: 2, maybe: 0, answered: false, more: true, at: 0 })).toBe("2 characters were not sent. More was typed and not sent.");
 });
 
 it("shows a loss that came while the terminal was put on the page", () => {
