@@ -161,7 +161,7 @@ export class LocalBrowserClient implements MessageClient {
     private bootstrapChanged?: () => void,
     readonly securityRuntime?: SecureEndpointRuntime,
     private sessionRequest?: (path: string, packet: unknown, signal?: AbortSignal) => Promise<unknown>,
-    private link?: ComputerLink, private quiet?: (signal: AbortSignal) => Promise<void>,
+    private link?: ComputerLink, private quiet?: (signal: AbortSignal) => Promise<unknown>,
     private terminalFirst?: (question: EarlyQuestion, since: number, signal?: AbortSignal) => Promise<void>) {}
   get sessionSnapshotBridgeId(): string { return this.boot.bridgeId; }
   newSubscription(channel: string): LocalSubscription {

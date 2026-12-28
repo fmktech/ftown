@@ -233,6 +233,14 @@ describe('the page asks its worker to save what it loaded later', () => {
     await plain.enableWorkspaceShell();
     expect(plain.told).toEqual([]);
   });
+  it('names a file that came after the browser\'s list was full', async () => {
+    let tell = (_: { getEntries(): { name: string }[] }) => {}; const waiting = [{ name: 'https://x.example/_next/static/chunks/last.js' }, { name: 'https://x.example/api/private' }];
+    vi.stubGlobal('PerformanceObserver', class { constructor(listener: typeof tell) { tell = listener; } observe() {} takeRecords() { return waiting; } });
+    const p = await page({ active: 'B' });
+    tell({ getEntries: () => [{ name: 'https://x.example/_next/static/chunks/late.js' }] });
+    await p.saveLoadedFiles();
+    expect(p.told[0].files).toEqual(['https://x.example/_next/static/chunks/late.js', ...files, 'https://x.example/_next/static/chunks/last.js']);
+  });
   it('does not put its files to a newer version that is only prepared', async () => {
     const p = await page({ active: 'B' });
     await p.saveLoadedFiles(); p.told.length = 0;

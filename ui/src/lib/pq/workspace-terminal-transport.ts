@@ -51,6 +51,8 @@ const QUIET_LOOK_MS = 250;
 /** A page without a terminal may still be about to open one. */
 const NO_TERMINAL_MS = 3_000;
 const QUIET_AT_LATEST_MS = 30_000;
+/** `busy`: it was not quiet within the time above. `ended`: stopped or thrown away; asking again would get the same at once. */
+export type QuietEnd = 'quiet' | 'busy' | 'ended';
 
 /** While a connection is new: so long the page asks nothing else before the terminal. Less than LIST_ASKED_MS of the browser client. */
 export const TERMINAL_FIRST_MS = 3_000;
@@ -276,13 +278,15 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
   }
 
   /** Resolves when the terminals on the page stand and nobody types, or none is there. What can wait goes after them. */
-  async quiet(signal: AbortSignal): Promise<void> {
-    for (let waited = 0; waited < QUIET_AT_LATEST_MS && !signal.aborted && !this.disposed; waited += QUIET_LOOK_MS) {
+  async quiet(signal: AbortSignal): Promise<QuietEnd> {
+    const ended = () => signal.aborted || this.disposed;
+    for (let waited = 0; waited < QUIET_AT_LATEST_MS && !ended(); waited += QUIET_LOOK_MS) {
       const shown = [...this.shown.values()];
       const stand = shown.length ? shown.every(entry => entry.ready) : waited >= NO_TERMINAL_MS;
-      if (stand && shown.every(entry => Date.now() - entry.typedAt >= QUIET_MS)) return;
+      if (stand && shown.every(entry => Date.now() - entry.typedAt >= QUIET_MS)) return 'quiet';
       await pause(QUIET_LOOK_MS);
     }
+    return ended() ? 'ended' : 'busy';
   }
 
   /** A terminal on the page has no screen yet, and its computer is connected. One whose computer is not may never get one. */

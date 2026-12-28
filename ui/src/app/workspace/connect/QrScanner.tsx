@@ -1,8 +1,9 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
-import { decodeQr, decodeQrFile, invalidInvitation, invitationFragment } from './invitation-qr';
+import { decodeQrFile, invalidInvitation, invitationFragment, loadQrReader, type ReadQr } from './invitation-qr';
 
-type State = 'idle' | 'starting' | 'scanning';
+type State = 'idle' | 'starting' | 'loading' | 'scanning';
+const noReader = 'The QR reader did not arrive. Check the connection and try again, or load the page again.';
 const startTimeoutMs = 15_000;
 const maxDecodeSide = 720;
 const decodeIntervalMs = 160; // ~6 decodes per second
@@ -22,6 +23,10 @@ function cameraError(error: unknown): string {
 export function QrScanner({ open }: { open: (fragment: string) => void }) {
   const [state, setState] = useState<State>('idle');
   const [error, setError] = useState('');
+  /** A chosen picture waits for the reader. */
+  const [reading, setReading] = useState(false);
+  /** A chosen picture that the reader did not come for. */
+  const [kept, setKept] = useState<File | null>(null);
   const video = useRef<HTMLVideoElement>(null);
   const stream = useRef<MediaStream | null>(null);
   const session = useRef(0);
@@ -33,7 +38,7 @@ export function QrScanner({ open }: { open: (fragment: string) => void }) {
     frame.current = null;
     stop(stream.current); stream.current = null;
     if (video.current) video.current.srcObject = null;
-    setState('idle');
+    setState('idle'); setReading(false); setKept(null);
   }
   useEffect(() => () => cancel(), []); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -52,6 +57,8 @@ export function QrScanner({ open }: { open: (fragment: string) => void }) {
     cancel();
     const id = ++session.current;
     setState('starting');
+    // Together with the camera's question, and without a limit: on a slow line it may take longer than the camera.
+    const reader = loadQrReader().catch(() => null);
     let timer: ReturnType<typeof setTimeout> | undefined;
     // One deadline covers both camera permission/startup and video playback.
     const deadline = new Promise<never>((_, reject) => {
@@ -69,8 +76,12 @@ export function QrScanner({ open }: { open: (fragment: string) => void }) {
       element.srcObject = acquired;
       await Promise.race([element.play(), deadline]);
       if (id !== session.current) return;
+      setState('loading');
+      const read = await reader;
+      if (id !== session.current) return;
+      if (!read) { cancel(); setError(noReader); return; }
       setState('scanning');
-      scan(id);
+      scan(id, read);
     } catch (reason) {
       if (id !== session.current) return;
       cancel();
@@ -78,7 +89,7 @@ export function QrScanner({ open }: { open: (fragment: string) => void }) {
     } finally { clearTimeout(timer); }
   }
 
-  function scan(id: number) {
+  function scan(id: number, read: ReadQr) {
     const canvas = document.createElement('canvas');
     const context = canvas.getContext('2d', { willReadFrequently: true });
     if (!context) { cancel(); setError('This browser cannot read the camera. Choose a photo of the QR code instead.'); return; }
@@ -95,7 +106,7 @@ export function QrScanner({ open }: { open: (fragment: string) => void }) {
         // Resizing clears and reallocates the canvas, so only do it when the stream size changes.
         if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
         context.drawImage(element, 0, 0, width, height);
-        const text = decodeQr(context.getImageData(0, 0, width, height));
+        const text = read(context.getImageData(0, 0, width, height));
         if (text && text !== lastRejected) {
           if (accept(text, true)) return;
           lastRejected = text;
@@ -109,12 +120,20 @@ export function QrScanner({ open }: { open: (fragment: string) => void }) {
   async function chooseFile(input: HTMLInputElement) {
     const file = input.files?.[0];
     input.value = '';
-    if (!file) return;
+    if (file) await readPicture(file);
+  }
+
+  async function readPicture(file: File) {
     cancel(); setError('');
     // cancel() bumped the session; a newer scan, file, or unmount bumps it again.
     const id = session.current;
+    setReading(true);
+    const read = await loadQrReader().catch(() => null);
+    if (id !== session.current) return;
+    setReading(false);
+    if (!read) { setKept(file); setError(noReader); return; }
     try {
-      const text = await decodeQrFile(file);
+      const text = await decodeQrFile(file, read);
       if (id !== session.current) return;
       if (!text) { setError('No QR code was found in that image.'); return; }
       accept(text, false);
@@ -126,6 +145,7 @@ export function QrScanner({ open }: { open: (fragment: string) => void }) {
     <div className={active ? 'relative overflow-hidden rounded border border-[var(--border-muted)] bg-black' : 'hidden'}>
       <video ref={video} aria-label="Camera preview" playsInline muted autoPlay className="block aspect-square w-full object-cover" />
       {state === 'starting' && <p role="status" className="absolute inset-0 grid place-items-center text-sm text-white">Starting camera…</p>}
+      {state === 'loading' && <p role="status" className="absolute inset-0 grid place-items-center text-sm text-white">Loading the QR reader…</p>}
     </div>
     <div className="flex flex-wrap gap-2">
       {active
@@ -134,6 +154,8 @@ export function QrScanner({ open }: { open: (fragment: string) => void }) {
       <label className="btn-ghost inline-flex min-h-11 cursor-pointer items-center">Choose QR image
         <input type="file" accept="image/*" className="sr-only" onChange={event => void chooseFile(event.currentTarget)} /></label>
     </div>
+    {reading && <p role="status">Loading the QR reader…</p>}
     {error && <p role="alert">{error}</p>}
+    {kept && <button type="button" className="btn-ghost min-h-11" onClick={() => void readPicture(kept)}>Try again</button>}
   </div>;
 }

@@ -19,7 +19,9 @@ function roster(labels: string[], revision: number) {
 const held = vi.hoisted(() => ({ workspace: {} as Record<string, unknown> }));
 const web = vi.hoisted(() => ({ silent: false, back: () => {} }));
 vi.mock('@/lib/pq/web-reach', () => ({ askWeb: async () => {}, webSilent: () => web.silent, webTrouble: () => web.silent, onWebReach: () => () => {}, onWebBack: (listener: () => void) => { web.back = listener; return () => {}; } }));
-vi.mock('./ConnectedWorkspace', () => ({ BridgeConnectionDialog: ({ onCancel, onConnected, member, opened }: { onCancel(): void; onConnected(workspace: unknown): void; member: { id: string }; opened: { current?: unknown } }) => <dialog open aria-label={`${member.id} ${opened.current ? 'open already' : 'to connect'}`}><button onClick={onCancel}>Cancel</button><button onClick={() => onConnected({ connectAvailable() {}, updateRoster() {}, dispose() {}, hasOpenSession: () => false, ...held.workspace })}>Connected</button></dialog>, ConnectedWorkspace: ({ onDisconnect }: { onDisconnect(): void }) => <button onClick={onDisconnect}>Disconnect</button> }));
+const line = vi.hoisted(() => ({ quiet: vi.fn(async (_signal: AbortSignal): Promise<string> => 'ended'), reader: vi.fn(async () => () => null) }));
+vi.mock('jsqr', () => { line.reader(); return { default: () => null }; });
+vi.mock('./ConnectedWorkspace', () => ({ BridgeConnectionDialog: ({ onCancel, onConnected, member, opened }: { onCancel(): void; onConnected(workspace: unknown): void; member: { id: string }; opened: { current?: unknown } }) => <dialog open aria-label={`${member.id} ${opened.current ? 'open already' : 'to connect'}`}><button onClick={onCancel}>Cancel</button><button onClick={() => onConnected({ connectAvailable() {}, updateRoster() {}, dispose() {}, hasOpenSession: () => false, terminals: { quiet: line.quiet }, ...held.workspace })}>Connected</button></dialog>, ConnectedWorkspace: ({ onDisconnect }: { onDisconnect(): void }) => <button onClick={onDisconnect}>Disconnect</button> }));
 vi.mock('@/lib/pq/device-store', () => ({ listDevices: vi.fn(async () => [{ ok: true, device }]), loadDevice: vi.fn() }));
 vi.mock('@/lib/pq/wasm', async original => ({ ...await original<object>(), loadPageWasm: async () => ({}) }));
 vi.mock('@/lib/pq/ledger-store', () => ({ loadRoster: vi.fn(async () => roster(['Laptop', 'Desktop', 'Server'], 1)) }));
@@ -465,4 +467,18 @@ it('two tabs wait: the one that was slower for the first place tries again for t
     await act(() => vi.advanceTimersByTimeAsync(10_000));
     expect(vi.mocked(refreshDeviceRoster).mock.calls.length).toBeGreaterThan(before);
   } finally { vi.useRealTimers(); tabs.connected.mockResolvedValue(0); }
+});
+
+it('loads the QR reader quietly once the workspace is open and its line is free, and stops asking when it is left', async () => {
+  vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(true);
+  let free!: (end: string) => void; line.quiet.mockReset().mockImplementation(() => new Promise<string>(resolve => { free = resolve; }));
+  vi.mocked(refreshDeviceRoster).mockReset().mockImplementation(async (_device, _signal, publish, enter) => { publish(roster(['Laptop'], 2), 'Laptop'); enter?.('Laptop'); return true; });
+  try {
+    const view = render(<PqWorkspace savedGateway={false} invitation={null} onInvitation={vi.fn()} />);
+    const connected = await screen.findByRole('button', { name: 'Connected' }); expect(line.quiet).not.toHaveBeenCalled();
+    fireEvent.click(connected); await screen.findByRole('button', { name: 'Disconnect' });
+    expect(line.quiet).toHaveBeenCalledTimes(1); await act(async () => { free('busy'); }); expect(line.quiet).toHaveBeenCalledTimes(2); expect(line.reader).not.toHaveBeenCalled();
+    await act(async () => { free('quiet'); }); await vi.waitFor(() => expect(line.reader).toHaveBeenCalledTimes(1)); expect(line.quiet).toHaveBeenCalledTimes(2);
+    const signal = line.quiet.mock.calls[0][0]; expect(signal.aborted).toBe(false); view.unmount(); expect(signal.aborted).toBe(true);
+  } finally { line.quiet.mockReset().mockResolvedValue('ended'); }
 });
