@@ -3,8 +3,8 @@ import type { SessionActivity } from "@/hooks/useAllSessionEvents";
 import type { Session } from "@/types";
 import type { InboxEntry } from "../SessionInbox";
 
-/** What an agent does, most urgent first. `review` waits for the person, `handed` lies with its manager. Never shown by colour alone: always a mark and a word. */
-export type TileState = "asks" | "stuck" | "failed" | "review" | "working" | "handed" | "starting" | "idle" | "done" | "offline";
+/** What an agent does, most urgent first. `review` waits for the person, `blocked` for something else, `handed` lies with its manager. Never shown by colour alone: always a mark and a word. */
+export type TileState = "asks" | "stuck" | "failed" | "review" | "blocked" | "working" | "handed" | "starting" | "idle" | "done" | "offline";
 /**
  * `question` waits for the person, `parent` is first with the manager and is not counted, `review` and `stuck` are counted,
  * `finished` is news: quiet, not counted, gone once it was seen.

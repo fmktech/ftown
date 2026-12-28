@@ -2,7 +2,10 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { demoInput, smallDemo } from "./demo";
-import { buildMapModel } from "./model";
+import { Mark } from "./icons";
+import { buildMapModel, STATES } from "./model";
+import { Bars } from "./Bars";
+import { NoStart } from "./NewAgent";
 import { Note } from "./Note";
 import { PhoneList } from "./PhoneList";
 import { same } from "./pieces";
@@ -174,4 +177,33 @@ describe("the phone's list", () => {
 it("compares deeply, and leaves out what no tile shows", () => {
   expect(same({ a: [1, { b: 2 }], usage: 1 }, { a: [1, { b: 2 }], usage: 2, updatedAt: "x" })).toBe(true);
   for (const [a, b] of [[{ a: 1 }, { a: 2 }], [{ a: 1 }, { b: 1 }], [{ a: undefined }, { b: undefined }], [[1], [1, 2]], [[], {}], [null, {}], [1, "1"]]) expect(same(a, b)).toBe(false);
+});
+
+it("shows a blocked agent with a word and a sign of its own, also in a folded manager", () => {
+  const demo = smallDemo(), change = (id: string) => { demo.sessions.find(item => item.id === id)!.card = { state: "blocked", headline: "Waits for the build", blockedOn: { kind: "external", text: "build" }, updatedAt: "2026-12-28T13:00:00Z" }; demo.activity.set(id, { activity: "idle" }); };
+  change("t3"); change("l1");
+  const model = buildMapModel(demoInput(demo)), draw = (id: string) => render(<Tile tile={model.tiles.get(id)!} detail="all" marked={false} actions={actions} onOpenNote={openNote} />).container;
+  const own = draw("t3"); expect(button("Shell, blocked. Open")).toBeTruthy(); expect(own.querySelector(".m2-state .m2-mark-blocked")).toBeTruthy();
+  cleanup(); const lead = draw("l0"); expect(lead.querySelector(".m2-sum")!.textContent).toContain("1 blocked"); expect(lead.querySelector(".m2-sum .m2-mark-blocked")).toBeTruthy();
+});
+it("draws a sign for every state, each another one", () => {
+  const signs = STATES.map(state => { const { container } = render(<Mark state={state} />); return container.querySelector("svg")!.innerHTML; });
+  expect(new Set(signs).size).toBe(STATES.length); for (const sign of signs) expect(sign).toMatch(/<circle|d="M/);
+});
+describe("without a computer to start on", () => {
+  const WHY = "No computer is connected. Start ftown on one first.";
+  const without = (part: React.ReactNode) => render(<div className="m2"><NoStart.Provider value={WHY}>{part}</NoStart.Provider></div>);
+  const model = buildMapModel(demoInput(smallDemo())), project = model.projects[0];
+  const bars = <Bars waiting={model.waiting} news={false} online={0} computers={2} actions={actions} onNext={vi.fn()} onFit={vi.fn()} onZoom={vi.fn()} onSearch={vi.fn()} onMenu={vi.fn()} />;
+  it.each([["the bar", bars, "New agent"], ["the head of a project", <ProjectHead key="h" project={project} detail="all" actions={actions} />, "New agent in Lantern"],
+    ["the phone's list", <PhoneList key="p" model={model} actions={actions} onOpenNote={openNote} />, "New agent in Lantern"]])("a new agent is off in %s, and a press says why", (_, part, name) => {
+    without(part); const press = button(`${name}. ${WHY}`);
+    expect(press.getAttribute("aria-disabled")).toBe("true"); expect(press.title).toBe(WHY); expect(screen.queryByRole("status")).toBeNull();
+    fireEvent.click(press); expect(actions.newAgent).not.toHaveBeenCalled(); expect(screen.getByRole("status").textContent).toBe(WHY);
+  });
+  it("is on again, and the words are gone, as soon as a computer is there", () => {
+    const at = (why: string | null) => <div className="m2"><NoStart.Provider value={why}><ProjectHead project={project} detail="all" actions={actions} /></NoStart.Provider></div>, view = render(at(WHY));
+    fireEvent.click(button(`New agent in Lantern. ${WHY}`)); view.rerender(at(null)); expect(screen.queryByRole("status")).toBeNull();
+    fireEvent.click(button("New agent in Lantern")); expect(actions.newAgent).toHaveBeenCalledWith("Lantern");
+  });
 });

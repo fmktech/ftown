@@ -70,3 +70,14 @@ it("keeps its rules under .m2", () => {
   const css = readFileSync("src/components/map/stage.css", "utf8").replace(/\/\*[^]*?\*\//g, "").replace(/@\w+ \([^)]*\) \{/g, "");
   for (const [, selectors] of css.matchAll(/([^{}]+)\{/g)) for (const one of selectors.split(",")) expect(one.trim()).toMatch(/^\.m2[ .]/);
 });
+
+it("says over a terminal what is wrong with other computers, and leads to the map", () => {
+  const elsewhere = { text: "Offline: Moss", detail: "Moss is offline." }, s = show({}, { elsewhere });
+  const press = screen.getByRole("button", { name: "Moss is offline. Back to the map" }); expect(press.textContent).toBe("Offline: Moss"); expect(press.title).toBe("Moss is offline. Back to the map");
+  fireEvent.click(press); expect(s.onBack).toHaveBeenCalledTimes(1);
+  cleanup(); show(); expect(names().join()).not.toContain("offline");
+});
+it("keeps the terminal's own trouble in front", () => {
+  const { container } = show({}, { elsewhere: { text: "Offline: Moss", detail: "Moss is offline." }, now: { connection: null, problem: "Not connected", tokens: null } });
+  expect(screen.getByRole("status").textContent).toBe("Not connected"); expect(container.querySelector(".m2-stage-problem ~ .m2-stage-elsewhere")).toBeTruthy();
+});

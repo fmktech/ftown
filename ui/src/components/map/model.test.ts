@@ -133,3 +133,29 @@ describe("odd data", () => {
     expect(new Set(demo.sessions.map(session => model.seenAt(session.id))).size).toBe(60);
   });
 });
+
+describe("an agent that is blocked by something else than a person", () => {
+  const blocked = (id: string, kind: "session" | "external" | "parent", change?: (demo: ReturnType<typeof smallDemo>) => void) => {
+    const demo = smallDemo(), session = demo.sessions.find(item => item.id === id)!;
+    session.card = { state: "blocked", headline: "", blockedOn: { kind, text: "Waits for the shop's test account" }, updatedAt: session.updatedAt };
+    demo.activity.set(id, { activity: "idle" }); change?.(demo);
+    return demo;
+  };
+  it("says so, with what it waits for, and is no work for the person", () => {
+    for (const kind of ["session", "external", "parent"] as const) {
+      const before = buildMapModel(demoInput(smallDemo())), model = buildMapModel(demoInput(blocked("t3", kind))), tile = model.tiles.get("t3")!;
+      expect([tile.state, tile.stateText, tile.sentence]).toEqual(["blocked", "blocked", "Waits for the shop's test account"]);
+      expect(tile.notes).toEqual([]); expect(model.waiting).toEqual(before.waiting);
+    }
+  });
+  it("is told by a folded manager and by the project", () => {
+    const model = buildMapModel(demoInput(blocked("l1", "session"))), lead = model.tiles.get("l0")!;
+    expect(lead.below).toContainEqual({ state: "blocked", count: 1 }); expect(model.projects.find(project => project.name === "Lantern")!.counts).toContainEqual({ state: "blocked", count: 1 });
+  });
+  it("comes after what is more urgent or newer", () => {
+    const state = (change: (demo: ReturnType<typeof smallDemo>) => void) => buildMapModel(demoInput(blocked("t3", "external", change))).tiles.get("t3")!.state;
+    expect(state(demo => demo.activity.set("t3", { activity: "tool_use" }))).toBe("working");
+    expect(state(demo => { demo.sessions.find(item => item.id === "t3")!.status = "completed"; })).toBe("done");
+    expect(state(demo => { demo.sessions.find(item => item.id === "t3")!.bridgeId = "moss"; })).toBe("offline");
+  });
+});

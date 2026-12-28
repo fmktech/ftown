@@ -19,7 +19,7 @@ export function same(a: unknown, b: unknown): boolean {
 }
 
 const WORDS: Record<TileState, [one: string, many: string]> = {
-  asks: ["asks you", "ask you"], stuck: ["stuck", "stuck"], failed: ["failed", "failed"], review: ["to review", "to review"], working: ["working", "working"], handed: ["with its manager", "with their manager"],
+  asks: ["asks you", "ask you"], stuck: ["stuck", "stuck"], failed: ["failed", "failed"], review: ["to review", "to review"], blocked: ["blocked", "blocked"], working: ["working", "working"], handed: ["with its manager", "with their manager"],
   starting: ["starting", "starting"], idle: ["idle", "idle"], done: ["done", "done"], offline: ["offline", "offline"],
 };
 export const stateWord = (state: TileState, count: number) => WORDS[state][count === 1 ? 0 : 1];

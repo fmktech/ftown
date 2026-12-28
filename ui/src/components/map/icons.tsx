@@ -76,6 +76,7 @@ const MARKS: Record<TileState, React.ReactNode> = {
   stuck: <path d="M5 5 19 19M19 5 5 19" stroke="currentColor" strokeWidth="5" />,
   failed: <path d="M12 2 23 21H1Z" fill="currentColor" />,
   review: <path d="M12 2 22 12 12 22 2 12Z" fill="none" stroke="currentColor" strokeWidth="4" />,
+  blocked: <path d="M7 4V20M17 4V20" stroke="currentColor" strokeWidth="5" />,
   working: <circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" strokeWidth="4" strokeDasharray="34 17" />,
   handed: <path d="M12 21V5M5 12l7-7 7 7" fill="none" stroke="currentColor" strokeWidth="4" />,
   starting: <circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" strokeWidth="3" />,

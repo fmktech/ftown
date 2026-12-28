@@ -14,9 +14,11 @@ import { useProjectDialogs, useSessionMenu } from "../SessionMenus";
 import { CopyStartDetails } from "../StartGuard";
 import { CopyModeSetting } from "../TerminalClipboardNotices";
 import { AnswerBand, type AnswerBandProps } from "./AnswerBand";
+import { elsewhere } from "./elsewhere";
 import { Icon } from "./icons";
 import { InboxPanel } from "./InboxPanel";
 import { MapPage } from "./MapPage";
+import { NoStart } from "./NewAgent";
 import { StageBar, type StageBarProps } from "./StageBar";
 import type { SurfaceHandle } from "./Surface";
 import type { Camera, MapActions } from "./types";
@@ -141,7 +143,7 @@ function WholeMap({ c, view, hidden, inbox }: MapFaceProps) {
   // Finished news is no question: it stays in the inbox.
   const asked = entries.filter(entry => entry.session.id === selectedSessionId && !isFinishedNotice(entry.notice)).sort((a, b) => Number(isWithParent(a.notice)) - Number(isWithParent(b.notice)));
   useLayoutEffect(() => {
-    bar.set(tile && { tile, look, actions, color: colors.get(tile.project) ?? 0, onBack: toMap, others: { count: others, onOpen: actions.openInbox }, relaunch: own?.relaunchLabel ? { label: own.relaunchLabel, run: own.onRelaunch, disabled: own.offline } : undefined });
+    bar.set(tile && { tile, look, actions, color: colors.get(tile.project) ?? 0, onBack: toMap, others: { count: others, onOpen: actions.openInbox }, elsewhere: elsewhere(c, tile.session.bridgeId), relaunch: own?.relaunchLabel ? { label: own.relaunchLabel, run: own.onRelaunch, disabled: own.offline } : undefined });
     band.set(selectedSessionId ? { sessionId: selectedSessionId, entries: asked, look, describeClosed: c.describeClosed, onDismiss: inbox.onDismiss, onReply: inbox.onReply, onAnswer: inbox.onAnswer,
       onTerminal: () => { if (isDesktop) c.terminalRef.current?.focus(); /* On a phone that would raise the keyboard. */ } } : undefined);
   });
@@ -157,11 +159,13 @@ function WholeMap({ c, view, hidden, inbox }: MapFaceProps) {
   const closeInbox = () => { inbox.onClose(); if (isDesktop) requestAnimationFrame(() => c.terminalRef.current?.focus()); };
 
   return <>
+    <NoStart.Provider value={c.hasBridges ? null : c.connecting ? "Still connecting to your computers." : "No computer is connected. Start ftown on one first."}>
     <MapPage model={model} actions={actions} look={look} hidden={hidden} phone={!isDesktop} surface={surface} camera={camera} onCamera={keepCamera} last={selectedSessionId ?? undefined} about={<>{!c.workspaceComputers && <Line c={c} />}{wanted && <p role="status" className="m2-nothing">Opening the agent that was open…</p>}<ListsNotThere c={c} />{!hidden && offerLine}{gone && <Gone name={gone} onClose={() => setGone(null)} />}</>} empty={empty}
-      notes={inbox} onSearch={openSessionJump} onAllWorkers={allWorkers} inboxOpen={c.inboxOpen} 
+      notes={inbox} onSearch={openSessionJump} onAllWorkers={allWorkers} inboxOpen={c.inboxOpen}
       menu={{ computers: c.computerCount, offline: Math.max(0, c.computerCount - (c.workspaceComputers || c.connectionStatus === "connected" ? c.onlineComputers : c.directlyReachableBridgeIds.size)), updates: c.updateIds.filter(id => c.updates.get(id).status?.availability === "available").length,
         hiddenProjects, leaveLabel: c.workspaceComputers ? "Return to computers" : c.localMode ? "Forget this browser" : "Disconnect",
         settings: <><CopyModeSetting clipboard={c.sessionClipboard} className="min-h-11" /><CopyStartDetails /></>, actions: c.localMode ? { ...menuActions, connectComputer: undefined } : menuActions }} />
+    </NoStart.Provider>
     {/* In one place over map and terminal: when the open agent goes, the map comes, and a field in the inbox stays the same field. */}
     {c.inboxOpen && <div className="m2 m2-over-terminal" data-look={look}><InboxPanel {...inbox} onClose={hidden ? closeInbox : inbox.onClose} /></div>}
     {hidden && offerLine && <div className="m2 m2-over-terminal" data-look={look}><div className="m2-about m2-today">{offerLine}</div></div>}

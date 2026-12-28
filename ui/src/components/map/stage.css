@@ -9,6 +9,9 @@
 .m2 .m2-stage-title h2 { margin: 0; min-width: 3em; font-size: 17px; font-weight: 700; letter-spacing: -.01em; overflow: hidden; text-overflow: ellipsis; }
 .m2 .m2-stage-state { flex: 0 1 auto; min-width: 0; font-size: 14.5px; overflow: hidden; text-overflow: ellipsis; }
 .m2 .m2-stage-problem { flex: none; padding: 1px 8px; border-radius: 7px; background: var(--m2-stuck); color: var(--m2-on-stuck); font-size: 13.5px; font-weight: 700; }
+.m2 .m2-stage-elsewhere { flex: 0 1 auto; min-width: 0; display: flex; align-items: center; gap: 5px; height: 30px; margin-left: auto; padding: 0 8px; border: 1.5px solid currentColor; border-radius: 8px; font-size: 13.5px; font-weight: 600; }
+.m2 .m2-stage-elsewhere:hover { background: #0002; }
+.m2 .m2-stage-elsewhere span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .m2 .m2-stage-steps { flex: none; width: 54px; height: 7px; border-radius: 4px; background: #0003; overflow: hidden; }
 .m2 .m2-stage-steps i { display: block; height: 100%; background: currentColor; }
 .m2 .m2-stage-bar .m2-stage-computer { font-size: 14.5px; max-width: 14em; }
@@ -28,6 +31,13 @@
   .m2 .m2-stage-title h2 { min-width: 0; font-size: 16px; line-height: 1.25; }
   .m2 .m2-stage-problem { grid-column: 2; justify-self: start; max-width: 100%; padding: 0 4px; font-size: 11.5px; line-height: 1.35; overflow: hidden; text-overflow: ellipsis; }
   .m2 .m2-stage-computer, .m2 .m2-stage-who { display: none; }
+  /* The second line. The terminal's own trouble comes first there. The finger may press the name too. */
+  .m2 .m2-stage-title { position: relative; }
+  .m2 .m2-stage-title:has(.m2-stage-elsewhere) > .m2-mark { grid-row: 1 / span 2; }
+  .m2 .m2-stage-elsewhere { grid-column: 2; justify-self: start; max-width: 100%; height: auto; margin: 0; padding: 0; border: 0; font-size: 12px; line-height: 1.35; }
+  .m2 .m2-stage-elsewhere .m2-icon { width: 14px; height: 14px; }
+  .m2 .m2-stage-elsewhere::after { content: ""; position: absolute; inset: -8px 0; }
+  .m2 .m2-stage-problem ~ .m2-stage-elsewhere { display: none; }
   /* Its list begins with those who wait: the number goes onto the way back. */
   .m2 .m2-stage-bar:has(.m2-stage-back) .m2-stage-others { display: none; }
   .m2 .m2-stage-back b { display: block; }
