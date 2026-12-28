@@ -9,7 +9,7 @@ import { SecureEndpointRuntime } from '../secure-endpoint-runtime';
 import { HybridTerminalTransport } from '../direct-transport/hybrid-terminal-transport';
 import { LoopbackPeer } from '../direct-transport/loopback-peer';
 import { CHECKING } from './checking';
-import { workspaceDashboardTransport, type WorkspacePath } from './dashboard-transport';
+import { workspaceDashboardTransport, type Waiting, type WorkspacePath } from './dashboard-transport';
 import type { StoredDevice } from './device-store';
 import { dialRemembered, lastLocalTry, localWay, noteLocalTry, onLocalTry, parseLocalWay, rememberLocalWay, type LocalTry } from './local-dial';
 import { askWeb, onWebBack, onWebReach, webSilent, webTrouble } from './web-reach';
@@ -30,6 +30,7 @@ type Owner = {
   path: WorkspacePath;
   /** Silent for so long that it is shown. */
   checking?: boolean;
+  waiting?: Waiting;
   online: boolean;
   terminalGeneration: number;
   /** It refused the question which member list it has: an older one. Stays while this entry does, also over a reconnection. */
@@ -50,6 +51,8 @@ const ROSTER_WAIT_MIN_MS = 3_000;
 const ROSTER_WAIT_MAX_MS = 30_000;
 
 export type WorkspaceComputer = { bridgeId: string; label: string; privateOnly: boolean; connecting?: boolean; needsUnlock?: boolean; path?: WorkspacePath | typeof CHECKING; online: boolean; terminalGeneration: number; localTry?: LocalTry;
+  /** It was lost and is dialled again only after some time. `asked`: somebody has asked for it sooner. */
+  waiting?: Waiting;
   /** The page can reach it without internet: it is connected directly, or its address on the own network is known. */
   nearby?: boolean };
 
@@ -96,6 +99,7 @@ export class WorkspaceDashboard {
   constructor(readonly device: StoredDevice, roster: WorkspaceSnapshot) {
     this.roster = roster;
     this.terminals = new WorkspaceTerminalTransport(device.workspaceId);
+    this.terminals.wanted = this.hurry;
     this.security = new SecureEndpointRuntime(device.endpoint, []);
     this.client = new WorkspaceMessageClient(this.security);
     this.updateRoster(roster);
@@ -123,6 +127,9 @@ export class WorkspaceDashboard {
     return [...this.owners.values()].filter(owner => owner.online && owner.tunnel?.open)
       .sort((a, b) => Number(b.member.id === this.roster.writerId) - Number(a.member.id === this.roster.writerId));
   }
+
+  /** Dials a lost computer now, or as soon as it may. */
+  readonly hurry = (bridgeId: string) => { this.owners.get(bridgeId)?.tunnel?.hurry(); };
 
   hasOpenSession() { return this.openOwners().length > 0; }
 
@@ -206,7 +213,7 @@ export class WorkspaceDashboard {
     this.computers = workspaceBridges(this.roster).map(({ id, bridgeId, label, rendezvousGrantDigest }) => {
       const owner = this.owners.get(bridgeId);
       return { bridgeId, label, privateOnly: !rendezvousGrantDigest, connecting: this.pending.has(bridgeId) && !this.pending.get(bridgeId)!.quietly,
-        needsUnlock: this.lockedMembers.has(bridgeId), path: owner?.checking ? CHECKING : owner?.path, online: owner?.online ?? false, terminalGeneration: owner?.terminalGeneration ?? 0, localTry: lastLocalTry(id),
+        needsUnlock: this.lockedMembers.has(bridgeId), path: owner?.checking ? CHECKING : owner?.path, online: owner?.online ?? false, waiting: owner?.waiting || undefined, terminalGeneration: owner?.terminalGeneration ?? 0, localTry: lastLocalTry(id),
         nearby: owner?.path === 'Direct connection' || !!localWay(id) };
     });
     for (const listener of this.listeners) listener();
@@ -446,6 +453,8 @@ export class WorkspaceDashboard {
       handover: (change, usable, silent) => this.terminals.handover(id, change, usable, silent),
       nearby: attempt => dialRemembered(owner.member.id, attempt),
       nearbyStands: () => { noteLocalTry(owner.member.id, 'connected'); void askWeb(); },
+      waiting: waiting => { if (signal.aborted) return; owner.waiting = waiting; this.changed(); },
+      shown: () => this.terminals.shows(id),
       doubted: doubted => { if (!signal.aborted) check(doubted); },
       interrupted: (silent, returned) => {
         if (signal.aborted) return;

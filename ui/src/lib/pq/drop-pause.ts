@@ -1,0 +1,41 @@
+/** A connection that stood this long was in use. It ended because of the line, not because the computer cannot serve this page. */
+export const USED_MS = 10_000;
+/** After this long the next end counts as the first one again. */
+const STABLE_MS = 60_000;
+const USED_PAUSE_MS = 8_000, USED_PAUSE_BUSY_MS = 15_000, PAUSE_MAX_MS = 5 * 60_000;
+/** Somebody who types can shorten the pause of a connection that never lasts only this often. */
+export const HURRY_AGAIN_MS = 30_000;
+/** A longer pause is told in words. */
+export const TOLD_FROM_MS = 10_000;
+
+/**
+ * How long a computer whose relay connection ended waits before it is dialled again: the first time not at all, then 1 s, 2 s, 4 s ...
+ * `busy`: this page has asked for a lot of connections just now.
+ */
+export class DropPause {
+  private drops = 0;
+  private used = false;
+  private hurriedAt = -Infinity;
+  constructor(private readonly busy: () => boolean) {}
+
+  /** `reserve`: a direct connection stands, so nobody waits for this one. */
+  after(lastedMs: number, reserve: boolean): number {
+    this.used = lastedMs >= USED_MS && !reserve;
+    const most = !this.used ? PAUSE_MAX_MS : this.busy() ? USED_PAUSE_BUSY_MS : USED_PAUSE_MS;
+    this.drops = lastedMs >= STABLE_MS ? 1 : this.drops + 1;
+    if (this.drops <= 1) return 0;
+    const pause = Math.min(most, 1000 * 2 ** (this.drops - 2));
+    // Many ends on a bad line must not add up to minutes for the one time a connection does not last.
+    if (this.used && pause === most) this.drops--;
+    // One break hits all computers and all tabs in the same moment.
+    return pause * (0.9 + Math.random() * 0.2);
+  }
+
+  /** Somebody waits for this computer: when it may be dialled, if that is before `dueAt`. */
+  hurry(dueAt: number): number | null {
+    const now = Date.now(), at = this.used ? now : Math.max(now, this.hurriedAt + HURRY_AGAIN_MS);
+    if (at >= dueAt) return null;
+    this.hurriedAt = at;
+    return at;
+  }
+}

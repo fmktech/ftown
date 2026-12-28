@@ -138,6 +138,8 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
    */
   private silent = new Map<string, { alive?: Set<string> }>();
   private disposed = false;
+  /** Somebody opened a terminal of this computer or typed into it while it is not connected. */
+  wanted?: (bridgeId: string) => void;
 
   constructor(private readonly workspaceId?: string) {
     this.notes = workspaceId === undefined || typeof window === 'undefined' ? null : new OwnNotes(workspaceId, {
@@ -372,6 +374,8 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     }
   }
 
+  shows(bridgeId: string): boolean { return [...this.shown.values()].some(shown => shown.bridgeId === bridgeId); }
+
   getInputNotice(id: string) { return this.inputNotices.get(id); }
 
   showTerminal(sessionId: string, bridgeId: string, terminal: HeldInputTerminal): () => void {
@@ -387,6 +391,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
         forgotten: (characters, at) => { this.miss(sessionId, { unsent: characters, at }); this.inputEvent(sessionId, { dropped: characters }); },
       }) };
       this.shown.set(sessionId, shown = created);
+      if (!this.bridges.has(bridgeId)) this.wanted?.(bridgeId);
     }
     const entry = shown;
     this.tell(sessionId, entry);
@@ -770,6 +775,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     const shown = this.shown.get(id);
     const byHand = typed ?? isTypedInput(data);
     if (byHand && this.notes && !this.disposed && (shown || this.selections.has(id))) this.notes.typed(this.writer(id).name);
+    if (shown && byHand && !this.bridges.has(shown.bridgeId)) this.wanted?.(shown.bridgeId);
     // Typed on without a pause: it belongs to the text that waits. A stop key does not wait where the terminal works.
     const joins = shown && byHand && shown.held.goesOn && Date.now() - shown.typedAt <= RUN_MS && !isStopKey(data);
     if (shown && byHand && !shown.held.isSending) shown.typedAt = Date.now();

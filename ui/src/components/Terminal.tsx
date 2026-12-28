@@ -56,6 +56,9 @@ interface TerminalProps {
   onInterrupt?: () => void;
   /** Set while the session's computer is offline: no attach is attempted, input is disabled and this notice is shown. */
   offlineNotice?: string | null;
+  /** The computer is dialled again only after some time; `asked`: sooner, because somebody pressed the button or typed. */
+  waiting?: "long" | "asked" | false;
+  onHurry?: () => void;
   /** Set on a phone: the session bar is then one line, and `menu` shows the details that do not fit. */
   phoneBar?: { status: ReactNode; menu: (details: string[]) => ReactNode };
   /** Clipboard of the computer the person sits at. Without it, text pastes work and images and copy requests do nothing. */
@@ -199,7 +202,7 @@ function TransportModeBadge({
   );
 }
 
-export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({ workspacePath, transport: liveTransport, offlineNotice, sessionId, bridgeId, isRunning, bridgeIdentity, headerActions, sessionName, pullRequestUrl, usage, persistedUsage, onMobileTap, shellType, onInterrupt, clipboard, phoneBar }, ref) {
+export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({ workspacePath, transport: liveTransport, offlineNotice, waiting, onHurry, sessionId, bridgeId, isRunning, bridgeIdentity, headerActions, sessionName, pullRequestUrl, usage, persistedUsage, onMobileTap, shellType, onInterrupt, clipboard, phoneBar }, ref) {
   // An offline computer is never attached to; clearing the notice restores the transport and the normal attach.
   const transport = offlineNotice ? null : liveTransport;
   const containerRef = useRef<HTMLDivElement>(null);
@@ -877,7 +880,12 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
           className="flex items-center justify-center px-4 text-center"
           style={{ position: "absolute", inset: 0, background: "color-mix(in srgb, var(--bg-base, #000) 70%, transparent)", zIndex: 5, pointerEvents: "none" }}
         >
-          <p style={{ fontSize: 12, color: "var(--text-muted)" }}>{offlineNotice}</p>
+          <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
+            <p>{offlineNotice}</p>
+            {waiting && <p className="mt-2">{waiting === "asked" ? "Trying again soon." : "The connection broke several times, so ftown waits before it tries again."}</p>}
+            {waiting === "long" && onHurry && <button type="button" className="btn-ghost mt-2 min-h-11 px-4" style={{ pointerEvents: "auto" }}
+              onMouseDown={event => event.preventDefault()} onClick={onHurry}>Try now</button>}
+          </div>
         </div>
       )}
 

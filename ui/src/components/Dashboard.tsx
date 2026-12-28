@@ -95,6 +95,8 @@ interface DashboardProps {
   localMode?: boolean;
   workspaceComputers?: readonly WorkspaceComputer[];
   onConnectWorkspaceBridge?: (bridgeId: string) => void;
+  /** Dials a lost computer sooner than it would be. */
+  onHurryComputer?: (bridgeId: string) => void;
   /** Verified signed roster and this installation's endpoint id, for the workspace Security map. */
   workspaceRoster?: WorkspaceSnapshot;
   workspaceEndpointId?: string;
@@ -156,7 +158,7 @@ export function trackIdleSince(previous: Record<string, string>, activity: Reado
   return changed ? next : previous;
 }
 
-export function Dashboard({ client, connectionStatus, connectionError, userId, token, centrifugoUrl, transport, onDisconnect, workspaceComputers, onConnectWorkspaceBridge, workspaceRoster, workspaceEndpointId, workspaceDeviceActions, notice, localMode = false, accountId = null }: DashboardProps) {
+export function Dashboard({ client, connectionStatus, connectionError, userId, token, centrifugoUrl, transport, onDisconnect, workspaceComputers, onConnectWorkspaceBridge, onHurryComputer, workspaceRoster, workspaceEndpointId, workspaceDeviceActions, notice, localMode = false, accountId = null }: DashboardProps) {
   const connectCommand = buildBridgeCommand({ apiUrl: typeof window !== "undefined" ? window.location.origin : "" });
   const startCommand = buildBridgeStartCommand({ apiUrl: typeof window !== "undefined" ? window.location.origin : "" });
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
@@ -1640,6 +1642,8 @@ PY`;
             bridgeId={selectedSession?.bridgeId ?? null}
             isRunning={selectedSession?.status === "running" && !selectedOffline}
             offlineNotice={selectedOfflineNotice}
+            waiting={selectedComputer?.waiting}
+            onHurry={onHurryComputer && selectedComputer ? () => onHurryComputer(selectedComputer.bridgeId) : undefined}
             bridgeIdentity={selectedSession ? bridgeIdentities.get(selectedSession.bridgeId) : undefined}
             headerActions={sessionHeaderActions}
             phoneBar={phoneSessionBar}
