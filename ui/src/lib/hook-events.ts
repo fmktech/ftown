@@ -1,6 +1,6 @@
 import { parseAttentionPrompt, promptFromAskUserQuestionInput } from "../../../bridge/src/attention-prompt";
 import type { AttentionAnswerChannel, AttentionPrompt } from "../../../bridge/src/attention-prompt-protocol";
-import { noQuestionLeft } from "../../../bridge/src/turn-over";
+import { questionOver } from "../../../bridge/src/turn-over";
 
 export type HookActivity = "thinking" | "tool_use" | "idle";
 
@@ -201,7 +201,7 @@ export function clearsManualInputNotice(
   // Another agent's tool can finish while this question waits. The bridge knows which calls it can belong to; an older one does not say.
   if (currentNotice?.type === "permission_prompt") {
     if (typeof data.questionsSettled === "boolean") return data.questionsSettled;
-    if (noQuestionLeft(eventName, data)) return true;
+    if (questionOver(eventName, data, currentNotice.message)) return true;
   }
   return eventName === "PostToolUse"
     || eventName === "postToolUse"

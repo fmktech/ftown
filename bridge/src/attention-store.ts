@@ -8,6 +8,7 @@ import type { PushNotice } from './push-notifier.js';
 import { classifyAttentionHook, normalizeAttentionPrompt, promptSchema, sanitizeAttentionText, type Activity, type AttentionItem, type AttentionObservation, type Resolution } from './attention-events.js';
 import { ATTENTION_ITEM_WAIT_MAX_SECONDS, ATTENTION_PROMPT_LIMITS, type AttentionPrompt } from './attention-prompt-protocol.js';
 import { OpenCalls } from './open-calls.js';
+import { commandMayAsk } from './turn-over.js';
 import { validateAttentionAnswer } from './attention-prompt.js';
 import { ESCALATION_NOTE_MAX, type AttentionAnsweredBy, type AttentionRoute, type AttentionRoutingFields, type AttentionRoutingStoreApi } from './coordination/contract-b.js';
 
@@ -151,13 +152,13 @@ export class AttentionStore implements AttentionRoutingStoreApi {
     for (const wake of Array.from(this.itemWaiters.get(id) ?? [])) wake();
   }
   /** Follows the tool calls of a session and returns the open permission questions that this event settles. */
-  private settledQuestions(id: string, { callStarted, callFinished, background, turn, agent, runsAgent }: AttentionObservation, ledger: Ledger): StoredItem[] {
+  private settledQuestions(id: string, { callStarted, callFinished, background, commandsGoOn, turn, agent, runsAgent }: AttentionObservation, ledger: Ledger): StoredItem[] {
     let calls = this.calls.get(id);
     // Only in a session without any activity so far is it certain that no call goes on.
     if (!calls) this.calls.set(id, calls = new OpenCalls(ledger.activity.state === 'unknown', this.maxOpenCalls));
     const open = ledger.events.filter(event => event.type === 'permission_prompt' && !event.resolvedAt);
     if (!agent) calls.turnSeen(turn);
-    if (background) return calls.ended(turn, background) ? open : [];
+    if (background) return calls.ended(turn, background) ? open.filter(event => !(commandsGoOn && commandMayAsk(event.message))) : [];
     if (callStarted) calls.started(callStarted, { turn, agent, runsAgent });
     const settled = callFinished ? calls.finished(callFinished) : [];
     return open.filter(event => settled.includes(event.id));

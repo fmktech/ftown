@@ -1077,6 +1077,17 @@ test('commands that go on in the background keep no permission question open', a
   assert.equal(await openAfter(f.store, call('PreToolUse', 'next'), asks, call('PostToolUse', 'next')), 0);
 });
 
+test('a command that goes on in the background can still ask for the network', async t => {
+  const f = await fixture(t);
+  const shell = { id: 'b', type: 'shell', status: 'running', command: 'npm install' };
+  const network = ['Notification', { message: 'A sandboxed command needs network access', notification_type: 'permission_prompt' }] as const;
+  assert.equal(await openAfter(f.store, call('PreToolUse', 'refused'), asks, network), 2);
+  assert.deepEqual(await f.store.recordDetailed('s1', ...stop([shell])), { item: undefined, created: false, questionsSettled: false });
+  assert.deepEqual((await f.store.list('s1')).events.map(event => event.message), ['A sandboxed command needs network access']);
+  assert.equal(await openAfter(f.store, call('PreToolUse', 'next'), call('PostToolUse', 'next'), stop([{ ...shell, type: 'monitor' }])), 1);
+  assert.equal(await openAfter(f.store, stop([])), 0);
+});
+
 test('a note about finished work is open but does not wait for an answer', async t => {
   const f = await fixture(t);
   const counts = async () => { const { openCount, waitingCount } = await f.store.list('s1'); return [openCount, waitingCount]; };
