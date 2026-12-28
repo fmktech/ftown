@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Session } from "@/types";
 import type { ReviewState } from "@/lib/pr-review-types";
+import { OwnIds } from "@/lib/own-id";
 import { PullRequestReview } from "./PullRequestReview";
 
 const hook = vi.hoisted(() => ({ state: null as unknown, refresh: null as unknown }));
@@ -107,4 +108,21 @@ it("links the header to the pull request on GitHub", () => {
   const link = screen.getByRole("link", { name: /Open on GitHub/ });
   expect(link.getAttribute("href")).toBe(PR_URL);
   expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+});
+
+it("two reviews beside each other: tabs, list of files and marks belong to their own side", () => {
+  const observed: Element[] = [], scrolled: Element[] = [];
+  vi.stubGlobal("IntersectionObserver", class { observe(element: Element) { observed.push(element); } unobserve() {} disconnect() {} });
+  const before = Element.prototype.scrollIntoView; Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this); };
+  try {
+    const one = <PullRequestReview session={session} client={null} userId="user" visible readable securityGeneration={0} sendCommand={vi.fn()} onClose={vi.fn()} expanded={false} onExpand={vi.fn()} />;
+    render(<><OwnIds.Provider value=""><div data-testid="left">{one}</div></OwnIds.Provider><OwnIds.Provider value="b-"><div data-testid="right">{one}</div></OwnIds.Provider></>);
+    const right = screen.getByTestId("right"), inRight = (elements: Element[]) => elements.map(element => right.contains(element));
+    expect(inRight(observed)).toEqual([false, true]);
+    fireEvent.click(within(right).getByRole("button", { name: /^Files \(/ }));
+    const drawer = right.querySelector(".pr-review-drawer")!; expect(document.getElementById(within(right).getByRole("button", { name: /^Files \(/ }).getAttribute("aria-controls")!)).toBe(drawer);
+    fireEvent.click(within(drawer as HTMLElement).getByRole("button", { name: /example\.txt/ })); expect(inRight(scrolled)).toEqual([true]);
+    fireEvent.keyDown(within(right).getByRole("tab", { name: /Files changed/ }), { key: "ArrowRight" }); expect(document.activeElement).toBe(within(right).getByRole("tab", { name: "Description" }));
+    const ids = [...document.querySelectorAll("[id]")].map(element => element.id); expect(ids.filter((id, at) => ids.indexOf(id) !== at)).toEqual([]);
+  } finally { Element.prototype.scrollIntoView = before; vi.unstubAllGlobals(); }
 });

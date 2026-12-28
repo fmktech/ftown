@@ -68,3 +68,17 @@
 /* The inbox over a terminal: the terminal keeps its size and stays in reach beside it. */
 .m2.m2-over-terminal { position: fixed; inset: 0; z-index: 40; background: none; pointer-events: none; }
 .m2.m2-over-terminal > * { pointer-events: auto; }
+/* Two terminals: which one has the keyboard is told by a line around it, the sign in its bar and the full cursor of the terminal. */
+[data-side] { border: 3px solid #07080e; }
+[data-side="keys"] { border-color: #ffe14d; }
+.m2 .m2-stage-bar[data-other] { background: color-mix(in srgb, var(--m2-color, #cfd4f5) 45%, #d9dbe4); }
+.m2 .m2-stage-keys { flex: none; display: grid; place-items: center; width: 28px; height: 24px; border-radius: 6px; background: var(--m2-on-color); color: #ffe14d; }
+.m2.m2-wait { flex: 1; min-height: 0; display: grid; place-items: center; background: #0a0a0d; color: #e8e8f0; }
+.m2.m2-wait:focus-visible { outline-offset: -6px; }
+.m2.m2-wait p { margin: 0; padding: 16px; text-align: center; font-size: 16px; }
+.m2.m2-wait b { display: block; margin-top: 8px; }
+.m2.m2-ask-first { margin: auto; width: min(440px, calc(100vw - 32px)); padding: 20px; border: 3px solid var(--m2-border); border-radius: 18px; background: var(--m2-card); }
+.m2.m2-ask-first::backdrop { background: #0008; }
+.m2.m2-ask-first h2 { margin: 0 0 8px; font-size: 19px; font-weight: 700; overflow-wrap: anywhere; }
+.m2.m2-ask-first p { margin: 0 0 16px; }
+.m2.m2-ask-first div { display: flex; flex-wrap: wrap; gap: 8px; }

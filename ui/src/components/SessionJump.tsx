@@ -25,7 +25,9 @@ export interface SessionJumpProps {
   projects: readonly { id: string; name: string }[];
   projectOf: (session: Session) => string;
   computerOf: (session: Session) => string;
-  onSelect: (sessionId: string) => void;
+  onSelect: (sessionId: string, beside?: boolean) => void;
+  /** There is room for a second terminal beside the open one. */
+  canBeside?: boolean;
   /** Absent while no computer can start a session. */
   onNewSession?: () => void;
   onOpenInbox: () => void;
@@ -36,12 +38,12 @@ interface Action { key: string; label: string; hint?: string; run: () => void }
 
 const OPEN = "ftown-open-jump";
 /** Opens the search without its key, for a button. */
-export function openSessionJump() { window.dispatchEvent(new Event(OPEN)); }
+export function openSessionJump(beside = false) { window.dispatchEvent(new CustomEvent(OPEN, { detail: beside })); }
 
 /** The jump keys, and the search over all sessions and common actions that one of them opens. */
 export function SessionJump(props: SessionJumpProps) {
   const { waitingIds, selectedSessionId, onSelect } = props;
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(false), [beside, setBeside] = useState(false);
   const [notice, setNotice] = useState(false);
   const apple = isApplePlatform();
   const next = () => {
@@ -59,10 +61,10 @@ export function SessionJump(props: SessionJumpProps) {
     event.preventDefault();
     event.stopPropagation();
     if (event.repeat || (!open && document.querySelector('dialog[open], [aria-modal="true"], [role="menu"]'))) return;
-    if (key === "next") next(); else setOpen(value => !value);
+    if (key === "next") next(); else { setBeside(false); setOpen(value => !value); }
   };
   useEffect(() => {
-    const listener = (event: KeyboardEvent) => press.current(event), show = () => setOpen(true);
+    const listener = (event: KeyboardEvent) => press.current(event), show = (event: Event) => { setBeside((event as CustomEvent).detail === true); setOpen(true); };
     window.addEventListener("keydown", listener, true);
     window.addEventListener(OPEN, show);
     return () => { window.removeEventListener("keydown", listener, true); window.removeEventListener(OPEN, show); };
@@ -74,7 +76,7 @@ export function SessionJump(props: SessionJumpProps) {
   }, [notice]);
   return createPortal(<>
     <div role="status" className="jump-notice">{notice && <span>No session needs you</span>}</div>
-    {open && <JumpDialog {...props} apple={apple} onNext={next} onClose={() => setOpen(false)} />}
+    {open && <JumpDialog {...props} beside={beside && !!props.canBeside} apple={apple} onNext={next} onClose={() => setOpen(false)} />}
   </>, document.body);
 }
 
@@ -82,7 +84,7 @@ const words = (text: string) => text.toLowerCase().split(/\s+/).filter(Boolean);
 const sessionName = (session: Session) => session.name || session.prompt?.slice(0, 48) || "Session";
 
 function JumpDialog({ sessions, activity, offlineBridges, waitingIds, projects, projectOf, computerOf, onSelect, onNewSession, onOpenInbox, onOpenBoard,
-  apple, onNext, onClose }: SessionJumpProps & { apple: boolean; onNext: () => void; onClose: () => void }) {
+  canBeside, beside, selectedSessionId, apple, onNext, onClose }: SessionJumpProps & { beside: boolean; apple: boolean; onNext: () => void; onClose: () => void }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const id = useId();
@@ -104,7 +106,7 @@ function JumpDialog({ sessions, activity, offlineBridges, waitingIds, projects, 
 
   const wanted = words(query);
   const matches = (text: string) => { const lower = text.toLowerCase(); return wanted.every(word => lower.includes(word)); };
-  const found = sessions.filter(session => matches(`${sessionName(session)} ${projectOf(session)} ${computerOf(session)}`))
+  const found = sessions.filter(session => !(beside && session.id === selectedSessionId) && matches(`${sessionName(session)} ${projectOf(session)} ${computerOf(session)}`))
     .map(session => ({ session, order: (wanted.length && matches(sessionName(session)) ? 0 : 1) * sessions.length + (rank.get(session.id) ?? rank.size) }))
     .sort((a, b) => a.order - b.order).map(entry => entry.session);
   const shown = found.slice(0, wanted.length ? MAX_SESSIONS : FIRST_SESSIONS);
@@ -117,34 +119,34 @@ function JumpDialog({ sessions, activity, offlineBridges, waitingIds, projects, 
   const board = (project: { id: string; name: string }): Action => ({ key: `board:${project.id}`, label: `Board: ${project.name}`, run: () => onOpenBoard(project.id) });
   const named = wanted.length ? [...common, ...projects.map(board)].filter(action => matches(action.label)) : [];
   const shownProjects = new Set(shown.map(projectOf));
-  const actions = named.length ? named : [...common, ...projects.filter(project => shownProjects.has(project.name)).map(board)];
+  const actions = beside ? [] : named.length ? named : [...common, ...projects.filter(project => shownProjects.has(project.name)).map(board)];
 
   const options = [
-    ...shown.map(session => ({ key: `session:${session.id}`, run: () => onSelect(session.id) })),
+    ...shown.map(session => ({ key: `session:${session.id}`, run: (aside = beside) => onSelect(session.id, aside) })),
     ...actions,
   ];
   // When nothing matches the actions are still there to pick, but Enter alone does nothing.
-  const active = options.find(option => option.key === activeKey) ?? (wanted.length && !shown.length && !named.length ? undefined : options[0]);
+  const active = options.find(option => option.key === activeKey) ?? (wanted.length && !shown.length && (beside || !named.length) ? undefined : options[0]);
   const optionId = (key: string) => `${id}-${key}`;
   const activeId = active && optionId(active.key);
   useEffect(() => { if (activeId) document.getElementById(activeId)?.scrollIntoView?.({ block: "nearest" }); }, [activeId]);
-  const choose = (option?: { run: () => void }) => { if (!option) return; onClose(); option.run(); };
-  const optionProps = (option: { key: string; run: () => void }) => ({
+  const choose = (option?: { run: (beside?: boolean) => void }, event?: { shiftKey: boolean }) => { if (!option) return; onClose(); option.run(canBeside && event?.shiftKey ? true : undefined); };
+  const optionProps = (option: { key: string; run: (beside?: boolean) => void }) => ({
     id: optionId(option.key), role: "option", "aria-selected": option.key === active?.key, className: "jump-option",
-    onMouseMove: () => setActiveKey(option.key), onClick: () => choose(option),
+    onMouseMove: () => setActiveKey(option.key), onClick: (event: { shiftKey: boolean }) => choose(option, event),
   });
 
-  return <dialog ref={dialogRef} aria-label="Jump to a session" className="jump-dialog"
+  return <dialog ref={dialogRef} aria-label={beside ? "Open an agent beside this one" : "Jump to a session"} className="jump-dialog"
     onCancel={event => { event.preventDefault(); onClose(); }}
     onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
     <div className="jump-field">
       <input ref={inputRef} role="combobox" aria-label="Search sessions and actions" aria-expanded="true" aria-controls={`${id}-list`} aria-autocomplete="list"
-        aria-activedescendant={activeId} placeholder="Search sessions and actions" autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false}
+        aria-activedescendant={activeId} placeholder={beside ? "Which agent beside this one?" : "Search sessions and actions"} autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false}
         value={query} onChange={event => { setQuery(event.target.value); setActiveKey(null); }}
         onKeyDown={event => {
           // Safari sends the Enter that ends a composed word after the composition, with key code 229.
           if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
-          if (event.key === "Enter") { event.preventDefault(); choose(active); return; }
+          if (event.key === "Enter") { event.preventDefault(); choose(active, event); return; }
           const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
           if (!step) return;
           event.preventDefault();
@@ -168,14 +170,15 @@ function JumpDialog({ sessions, activity, offlineBridges, waitingIds, projects, 
           </div>;
         })}
       </div>}
-      {!shown.length && wanted.length > 0 && !named.length && <p className="jump-note">No session matches</p>}
+      {!shown.length && wanted.length > 0 && (beside || !named.length) && <p className="jump-note">No session matches</p>}
       {found.length > shown.length && <p className="jump-note">{found.length - shown.length} more. Type to narrow the list.</p>}
-      <div role="group" aria-labelledby={`${id}-actions`}>
+      {canBeside && !beside && shown.length > 0 && <p className="jump-note">Shift and Enter, or Shift and a click: open it beside this terminal</p>}
+      {!beside && <div role="group" aria-labelledby={`${id}-actions`}>
         <p id={`${id}-actions`} className="jump-note">Actions</p>
         {actions.map(action => <div key={action.key} {...optionProps(action)}>
           <span className="truncate">{action.label}</span>{action.hint && <kbd aria-hidden="true">{action.hint}</kbd>}
         </div>)}
-      </div>
+      </div>}
     </div>
   </dialog>;
 }

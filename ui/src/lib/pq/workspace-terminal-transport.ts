@@ -462,6 +462,12 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
   }
 
   heldText(id: string) { return this.shown.get(id)?.held.text() ?? ''; }
+  inputWaits(id: string): boolean {
+    const shown = this.shown.get(id);
+    // With the line standing, what was just typed is on its way and arrives also without the terminal.
+    return this.inputPending(id) && !(shown && !shown.held.view && this.isReady(id, shown));
+  }
+  isOpening(): boolean { return this.opening(); }
   sendHeld(id: string) {
     const shown = this.shown.get(id);
     if (shown && this.isReady(id, shown)) { shown.held.sendNow(); shown.held.gap(); }
