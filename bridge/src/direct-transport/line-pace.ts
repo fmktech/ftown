@@ -77,6 +77,9 @@ export class LinePace {
     this.asked.push({ at, from, sent: this.sent, ahead: this.sent - this.read, since: { written: this.asked[0]?.from ?? from, answered: this.answerBefore } });
   }
 
+  /** A question is on its way. */
+  get open(): boolean { return this.asked.length > 0; }
+
   /** Something has been written behind the last ping. */
   get unanswerable(): boolean { return this.unasked > 0; }
 
