@@ -48,6 +48,10 @@ class Waiting {
       });
       return;
     }
+    this.dialForNeeded();
+  }
+
+  private dialForNeeded(): void {
     const newest = this.lines.at(-1);
     if (this.lines.length < this.needed) this.dial();
     else if (newest && Date.now() - newest.at >= FRESH_AFTER_MS) {
@@ -75,7 +79,8 @@ class Waiting {
   reserve(): () => void {
     const until = Date.now() + SOCKET_OPENS_WITHIN_MS;
     this.pausing.push(until);
-    if (this.lines.length < this.needed) this.dial();
+    // One that is left from a try some seconds ago may have been dialled while the line was gone.
+    if (this.lines.length < this.needed || !this.lines.some(line => line.open)) this.dialForNeeded();
     return () => { const place = this.pausing.indexOf(until); if (place >= 0) this.pausing.splice(place, 1); };
   }
 

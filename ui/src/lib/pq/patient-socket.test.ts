@@ -153,6 +153,20 @@ it('the relay has moved: the socket to the old address ends at once', async () =
   expect(again.result.how).toBe('ready'); expect(alive().map(socket => socket.address)).toEqual(['wss://other.example/connection/websocket']);
 });
 
+it('a socket dialled in an outage does not hold up the next try: a fresh one goes out with the request', async () => {
+  const first = dial(); await pass(1_000); first.relay.close(); await pass(100); Socket.all = [];
+  Socket.dead = true; const lost = dial([id()], () => 60_000); await pass(5_000); lost.relay.close(); await pass(10); expect(Socket.all).toHaveLength(1);
+  Socket.dead = false; start = Date.now(); const next = dial([id()], () => 300); await pass(3_000);
+  expect(next.result).toEqual({ how: 'ready', at: 400 }); expect(Socket.all).toHaveLength(2); expect(alive()).toHaveLength(1);
+});
+
+it('a socket that is open and unused is taken by the next try, however old', async () => {
+  const first = dial(); await pass(1_000); first.relay.close(); await pass(100); Socket.all = [];
+  const lost = dial([id()], () => 60_000); await pass(8_000); lost.relay.close(); await pass(10);
+  start = Date.now(); const next = dial([id()], () => 300); await pass(3_000);
+  expect(next.result).toEqual({ how: 'ready', at: 400 }); expect(Socket.all).toHaveLength(1);
+});
+
 it('refused by the server: the next request goes out without a socket', async () => {
   const first = dial(); await pass(1_000); first.relay.close(); Socket.all = [];
   const spy = vi.spyOn(Response, 'json').mockImplementation(() => new Response('{}', { status: 403 }));
