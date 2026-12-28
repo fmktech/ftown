@@ -57,6 +57,10 @@ test('every edit of a ticket notes its time; a repeated request and what agents 
     assert.deepEqual(changed(b, update(fields)), [ticketId], JSON.stringify(fields));
     assert.deepEqual(changed(b, update(fields)), [], 'again: ' + JSON.stringify(fields));
   }
+  update({ addSessionId: 'moves' })();
+  const move = () => b.edit('update_ticket', { ticketId: other, addSessionId: 'moves' });
+  assert.deepEqual(changed(b, move).sort(), [ticketId, other].sort(), 'the ticket that loses the agent changed too');
+  assert.deepEqual(changed(b, move), []);
   assert.deepEqual(changed(b, () => b.edit('add_ticket_comment', comment)), [ticketId]);
   assert.deepEqual(changed(b, () => b.edit('add_ticket_comment', comment)), []);
   assert.deepEqual(changed(b, states({ blocked: true, status: 'running' })), []);
@@ -114,6 +118,16 @@ test('deleting works with the statements of an older version, and leaves no time
     b.sql(db => db.exec(statements));
     assert.equal(b.sql(db => db.prepare('SELECT count(*) AS n FROM ticket_changes').get()!.n), 0);
   }
+});
+
+test('a time whose ticket is gone is not given', t => {
+  const { board } = fixture(t);
+  const b = board(), ticketId = randomUUID();
+  b.edit('create_ticket', { ticketId, title: 'Stays' });
+  b.edit('create_ticket', { ticketId: randomUUID(), title: 'Goes' });
+  // Another program may delete without looking at what refers to the ticket.
+  b.sql(db => db.exec("PRAGMA foreign_keys=OFF; DELETE FROM tickets WHERE title='Goes'"));
+  assert.deepEqual([...b.changes().keys()], [ticketId]);
 });
 
 test('importing works for a board with and without the table, and starts without times', async t => {
