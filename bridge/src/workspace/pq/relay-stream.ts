@@ -30,6 +30,7 @@ export class RelayStreamError extends Error {
 }
 
 class OpenTimeout extends RelayStreamError {}
+const OPEN_ATTEMPTS = 4, OPEN_AGAIN_MS = 1_500;
 
 /** The relay was given a frame but its confirmation is late. The frame is usually delivered: a busy relay or computer is enough. */
 export class RelayConfirmationLate extends Error {
@@ -323,19 +324,43 @@ export class RelayStreamMux {
 
   open(): RelayStream { return this.start(this.openTimeoutMs); }
 
-  /** New invitation grants can precede the listener. Retry only the open exchange, before exposing a writable stream. */
-  async openWhenReady(): Promise<RelayStream> {
-    for (let attempt = 0; ; attempt++) {
-      let stream: RelayStream;
-      const accepted = new Promise<void>((resolve, reject) => {
-        stream = this.start(Math.min(this.openTimeoutMs, 1500 * (attempt + 1)), error => error ? reject(error) : resolve());
-      });
-      try { await accepted; return stream!; }
-      catch (error) { if (!(error instanceof OpenTimeout) || attempt >= 3) throw error; }
-    }
+  /**
+   * New invitation grants can precede the listener, so the open is sent again after 1.5, 4.5 and 9 s. On a far line the first one is merely
+   * still on its way: it stays, and the first stream that is accepted is taken, before it is exposed for writing. The others end.
+   * Never more than two at a time: the other party takes only a few.
+   */
+  openWhenReady(): Promise<RelayStream> {
+    return new Promise<RelayStream>((resolve, reject) => {
+      const waiting: Stream[] = [];
+      let again: ReturnType<typeof setTimeout> | undefined, settled = false;
+      const settle = (end: () => void, kept?: Stream) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(again);
+        for (const other of waiting.splice(0)) if (other !== kept) other.fail(new RelayStreamError('Another stream was accepted'));
+        end();
+      };
+      const dial = (attempt: number) => {
+        // The oldest has come furthest.
+        if (waiting.length > 1) waiting.pop()!.fail(new RelayStreamError('The relay stream was not accepted in time'));
+        // All end together, 15 s after the first.
+        const left = OPEN_AGAIN_MS * (OPEN_ATTEMPTS * (OPEN_ATTEMPTS + 1) - attempt * (attempt + 1)) / 2;
+        let stream!: Stream;
+        const accepted = new Promise<void>((yes, no) => { stream = this.start(Math.min(this.openTimeoutMs * (OPEN_ATTEMPTS - attempt), left), error => error ? no(error) : yes()); });
+        waiting.push(stream);
+        accepted.then(() => settle(() => resolve(stream), stream), error => {
+          const place = waiting.indexOf(stream);
+          if (place < 0) return;
+          waiting.splice(place, 1);
+          if (!waiting.length) settle(() => reject(error));
+        });
+        if (attempt + 1 < OPEN_ATTEMPTS) again = setTimeout(() => { try { dial(attempt + 1); } catch (error) { settle(() => reject(error)); } }, Math.min(this.openTimeoutMs, OPEN_AGAIN_MS * (attempt + 1)));
+      };
+      dial(0);
+    });
   }
 
-  private start(timeoutMs: number, onAccepted?: (error?: Error) => void): RelayStream {
+  private start(timeoutMs: number, onAccepted?: (error?: Error) => void): Stream {
     if (this.shut) throw new RelayStreamError('The relay channel is closed');
     let id: string;
     do id = encodeBase64Url(this.random(STREAM_ID_BYTES)); while (this.local.has(id) || this.remote.has(id) || this.closedIds.has(id));
