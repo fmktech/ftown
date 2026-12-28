@@ -1,5 +1,5 @@
 import { APART_MS, JoinedOutput, MESSAGE_CHARS } from './joined-output.js';
-import type { InputWriters } from './input-writers.js';
+import type { InputWriters, Written } from './input-writers.js';
 import { MessageRoom } from './message-room.js';
 import { PacedOutput } from './paced-output.js';
 import { timingSafeEqual } from 'node:crypto';
@@ -216,7 +216,7 @@ class LoopbackPeer {
   sendOutput(sessionId: string, data: string): void {
     if (!this.attached.has(sessionId)) return;
     const told = this.server.writers?.startedAnew(this, sessionId);
-    if (told) this.send(told);
+    if (told) this.refuse(told);
     this.joined.push(sessionId, data);
   }
 
@@ -308,9 +308,12 @@ class LoopbackPeer {
     this.output.wrote(msg.data);
   }
 
-  private ping(): void {
+  private refuse(refused: Written): void { this.send(refused); this.ping(() => this.server.writers?.refusalRead(this, refused)); }
+
+  /** `read`: the page has answered, so it has read everything before this. */
+  private ping(read?: () => void): void {
     this.output.asked(); this.room.sent();
-    this.send({ kind: 'ping' });
+    this.send({ kind: 'ping' }, read);
   }
 
   private catchUp(): void {
@@ -417,7 +420,7 @@ class LoopbackPeer {
         if (!this.helloOk) return;
         if (this.attached.has(msg.sessionId)) { this.joined.typed(msg.sessionId); this.output.typed(msg.sessionId); }
         const refused = this.server.deliverInput(this, device, msg);
-        if (refused) this.send(refused);
+        if (refused) this.refuse(refused);
         return;
       }
       case 'resize': {
@@ -452,10 +455,10 @@ class LoopbackPeer {
     }
   }
 
-  private send(msg: DirectMessage): void {
+  private send(msg: DirectMessage, answered?: () => void): void {
     if (this.closed || !this.socket.open) return;
     try {
-      this.secure?.send(msg);
+      this.secure?.send(msg, undefined, answered);
       // Output has been counted already, and questions follow it: they must not hold it up.
       if (msg.kind !== 'ping' && msg.kind !== 'output') this.joined.sent();
     } catch {
@@ -568,7 +571,7 @@ export class LoopbackPeerServer {
     return this.onAttachCb(sessionId, deliver);
   }
 
-  deliverInput(peer: object, device: string, input: Extract<DirectMessage, { kind: 'input' }>): DirectMessage | undefined {
+  deliverInput(peer: object, device: string, input: Extract<DirectMessage, { kind: 'input' }>): Written | undefined {
     if (this.writers) return this.writers.input(peer, device, input);
     this.onInputCb(input.sessionId, input.data);
     return undefined;

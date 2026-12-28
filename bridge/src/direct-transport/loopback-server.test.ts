@@ -420,6 +420,9 @@ describe('LoopbackPeerServer numbered input', () => {
       assert.deepStrictEqual(await one.next(), written(1, 1)); assert.strictEqual((await one.next() as { data: string }).data.slice(0, 10), 'new prompt');
       one.input(2, 'for the one before'); one.send({ kind: 'ping' }); let last = await one.next(); while (last.kind === 'output') last = await one.next();
       assert.strictEqual(last.kind, 'pong'); assert.deepStrictEqual(t.typed, ['a']);
+      // Not answered behind the news yet, so this attach may have crossed it.
+      one.attach(2, 1); let answer = await one.next(); while (answer.kind !== 'written') answer = await one.next();
+      assert.deepStrictEqual(answer, { ...written(2, 0), unknown: true });
     } finally { await stopHarness(t.h); }
   });
 

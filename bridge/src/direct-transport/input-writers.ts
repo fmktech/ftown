@@ -5,7 +5,7 @@ export const WRITER_KEPT_MS = 10 * 60_000;
 /** Of one device, for all its terminals. */
 export const MAX_WRITERS = 256;
 
-type Written = Extract<DirectMessage, { kind: 'written' }>;
+export type Written = Extract<DirectMessage, { kind: 'written' }>;
 type Attach = Omit<Extract<DirectMessage, { kind: 'attach' }>, 'kind'>;
 type Input = Omit<Extract<DirectMessage, { kind: 'input' }>, 'kind'>;
 
@@ -21,8 +21,11 @@ interface Writer {
   n: number;
   /** Input was refused: nothing more until the next attach, because everything on its way has a wrong number. */
   closed: boolean;
-  /** The start its page was told about, by a refusal: attached again over the same connection it goes on there. */
-  told?: number;
+  /**
+   * The start its page was told about, by a refusal. Once the page has read that, it goes on there when it attaches again over the same
+   * connection. An attach that crossed the refusal on its way looks the same, but what follows it was typed for the program before.
+   */
+  told?: { start: number; read: boolean };
   /** Its last answer was that it is not known. Kept as a fence: an older connection may bring its first attach only now. */
   unknown?: boolean;
   /** When its connection ended. */
@@ -68,7 +71,7 @@ export class InputWriters {
     const known = writers.get(key);
     // It was sent before the attach that is answered already.
     if (known && a <= known.a) return undefined;
-    if (known && !known.unknown && (known.start === start || (known.told === start && known.line === line))) {
+    if (known && !known.unknown && (known.start === start || (known.told?.read && known.told.start === start && known.line === line))) {
       known.start = start; known.a = a; known.line = line; known.closed = false;
       this.follow(line, known);
       return { kind: 'written', sessionId, writer: id, a, n: known.n };
@@ -95,7 +98,7 @@ export class InputWriters {
   }
 
   private refuse(writer: Writer): Written {
-    writer.closed = true; writer.told = this.deps.startOf(writer.sessionId);
+    writer.closed = true; writer.told = { start: this.deps.startOf(writer.sessionId), read: false };
     return { kind: 'written', sessionId: writer.sessionId, writer: writer.id, a: writer.a, n: writer.n };
   }
 
@@ -107,6 +110,12 @@ export class InputWriters {
     const writer = this.latest.get(line)?.get(sessionId);
     if (!writer || writer.line !== line || writer.closed || writer.start === this.deps.startOf(sessionId)) return undefined;
     return this.refuse(writer);
+  }
+
+  /** Call when the page has answered a question that was sent behind this refusal. */
+  refusalRead(line: object, { sessionId, writer: id, a }: Written): void {
+    const writer = this.latest.get(line)?.get(sessionId);
+    if (writer?.told && writer.line === line && writer.id === id && writer.a === a) writer.told.read = true;
   }
 
   private follow(line: object, writer: Writer): void {

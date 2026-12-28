@@ -289,7 +289,22 @@ describe('DirectPeerManager numbered input', async () => {
     const before = [one.sent.length, two.sent.length]; start = 2;
     manager.sendOutput(sessionId, 'new'); manager.sendOutput(sessionId, '$ '); await manager.drain(); await Promise.all(peers.map(peer => peer.dataChannel.flush()));
     assert.deepStrictEqual(one.sent.slice(before[0], before[0] + 1), [{ kind: 'written', sessionId, writer, a: 1, n: 0 }]);
-    assert.ok(one.sent.slice(before[0] + 1).every(frame => frame.kind === 'output') && one.sent.length > before[0] + 1); assert.strictEqual(two.sent.length, before[1]);
+    const [question, ...output] = one.sent.slice(before[0] + 1); assert.strictEqual(question.kind, 'ping');
+    assert.ok(output.length && output.every(frame => frame.kind === 'output')); assert.strictEqual(two.sent.length, before[1]);
+  });
+
+  it('goes on with the new program only when the page has answered behind the news', async () => {
+    let start = 1; const typed: string[] = [], writers = new InputWriters({ write: (_id, data) => { typed.push(data); return true; }, startOf: () => start }), writer = 'writer-0123456789', sessionId = 'sess-1';
+    for (const read of [false, true]) {
+      start = 1; const { manager, peers } = makeManager(undefined, undefined, writers), own = `${writer}-${read}`;
+      const { dc } = await attachPeer(manager, peers, `other-${read}`, { pairId: `pair-${read}`, clientId: `client-${read}` });
+      await dc.receive({ kind: 'attach', sessionId, writer: own, a: 1, sent: 0 }); await dc.receive({ kind: 'input', sessionId, writer: own, n: 1, data: 'old' });
+      start = 2; manager.sendOutput(sessionId, 'new'); await manager.drain(); await dc.flush();
+      if (read) await dc.receive({ kind: 'pong' });
+      await dc.receive({ kind: 'attach', sessionId, writer: own, a: 2, sent: 1 }); await dc.receive({ kind: 'input', sessionId, writer: own, n: 2, data: `behind-${read}` });
+      assert.deepStrictEqual(dc.sent.filter(frame => frame.kind === 'written').at(-1), { kind: 'written', sessionId, writer: own, a: 2, ...(read ? { n: 1 } : { n: 0, unknown: true }) });
+    }
+    assert.deepStrictEqual(typed, ['old', 'old', 'behind-true']);
   });
 
   it('answers the attach before the screen, fences the older connection off, and tells of refused input', async () => {

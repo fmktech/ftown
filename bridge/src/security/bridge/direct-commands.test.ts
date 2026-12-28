@@ -214,6 +214,16 @@ test('answers to pings from before the stop prove nothing, and go on to the one 
   assert.deepEqual(f.taken, ['pong', 'pong', 'a']);
 });
 
+test('tells of the answer to a question, but not while something is held that was sent before it', async t => {
+  const f = await stopped(t), read: string[] = [];
+  f.channel.send({ kind: 'ping' }); f.channel.send({ kind: 'ping' }, undefined, () => read.push('one')); f.channel.send({ kind: 'ping' }, undefined, () => read.push('two'));
+  await f.until(async () => await f.pings() === 3);
+  await f.frame({ kind: 'pong' }); assert.deepEqual(read, []); // to the question before
+  await f.frame({ kind: 'pong' }); assert.deepEqual(read, ['one']);
+  f.state.stops++; await f.key('a'); await f.until(async () => await f.pings() === 4);
+  await f.frame({ kind: 'pong' }); await f.frame({ kind: 'pong' }); assert.equal(f.taken.at(-1), 'a'); assert.deepEqual(read, ['one']);
+});
+
 test('an answer to a question inside output from before the stop proves nothing either', async t => {
   const f = await stopped(t);
   f.channel.send({ kind: 'output', sessionId: 's', data: 'x', seq: 1 }); f.channel.send({ kind: 'output', sessionId: 's', data: 'x', seq: 2, ask: true });
