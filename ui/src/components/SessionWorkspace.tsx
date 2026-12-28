@@ -31,6 +31,10 @@ interface Props {
   /** Whether the workspace is on screen (the inbox and mobile session list hide it). */
   visible?: boolean;
   onUsageVisibilityChange?: (sessionId: string | null) => void;
+  /** Counts how often the person asked for the preview. */
+  previewActivation?: number;
+  /** Beside another terminal: always the narrow form, and only the person changes what is seen in it. */
+  half?: boolean;
   sendCommand: BridgeRpc['sendCommand']; subscribeAuthority?: SessionPreviewAuthoritySubscriber; securityGeneration: number; open: boolean; onClose: () => void;
   isDesktop: boolean; mobileTab: 'sessions' | WorkspaceTab; onMobileTab: (tab: WorkspaceTab) => void;
   reviewOpen?: boolean; reviewActivation?: number; onCloseReview?: () => void;
@@ -90,18 +94,20 @@ const CHILD_ITEM_OPTION = '//child-item';
 function childItemName({ entry: { session } }: ChildAttentionItem): string {
   return session.name || session.prompt?.slice(0, 36) || session.id;
 }
-/** Nothing on screen holds focus: the document has it, or it is left on a hidden element or in the Overview being covered. */
-function focusIsIdle(): boolean {
+/** Nothing on screen holds focus: the document has it, or it is left in the Overview of this workspace being covered. In the one of another workspace somebody stands. */
+function focusIsIdle(workspace: HTMLElement | null): boolean {
   const active = document.activeElement;
-  return !active || active === document.body || !!active.closest('[id$="session-overview-panel"]');
+  return !active || active === document.body || (!!workspace?.contains(active) && !!active.closest('[id$="session-overview-panel"]'));
 }
-export function SessionWorkspace({ session, computerName, client, userId, readable, offlineNotice, visible = true, onUsageVisibilityChange, sendCommand, subscribeAuthority, securityGeneration, open, onClose, isDesktop, mobileTab, onMobileTab, onRefit, children, sessions = [], activity, activityBySession, openAttentionBySession, idleSince, reviewOpen = false, reviewActivation = 0, onCloseReview = () => {}, sessionActivation = 0, attention, onHandoff, attentionEntries, describeClosed, openAttentionId = null, openAttentionFront = true, onOpenAttentionChange, onOpenAttentionFront, onOpenAttentionPane, onDismissAttention, onReplyAttention, onAnswerAttention, onOpenSessionById }: Props) {
+export function SessionWorkspace({ session, computerName, client, userId, readable, offlineNotice, visible = true, onUsageVisibilityChange, sendCommand, subscribeAuthority, securityGeneration, open, onClose, isDesktop, mobileTab, onMobileTab, onRefit, children, sessions = [], activity, activityBySession, openAttentionBySession, idleSince, reviewOpen = false, reviewActivation = 0, onCloseReview = () => {}, sessionActivation = 0, attention, onHandoff, attentionEntries, describeClosed, openAttentionId = null, openAttentionFront = true, onOpenAttentionChange, onOpenAttentionFront, onOpenAttentionPane, onDismissAttention, onReplyAttention, onAnswerAttention, onOpenSessionById, half = false, previewActivation = 0 }: Props) {
   const own = useOwnId();
   const mainRef = useRef<HTMLDivElement>(null);
+  const previousView = useRef<{ showPreview: boolean; view: WorkspaceTab | 'sessions' }>({ showPreview: false, view: 'terminal' });
   const [width, setWidth] = useState(0);
   const [ratio, setRatio] = useState(50);
   const [compactTab, setCompactTab] = useState<WorkspaceTab>('preview');
   const [auxTab, setAuxTab] = useState<WorkspaceTab>('preview');
+  const [halfView, setHalfView] = useState<WorkspaceTab>('terminal'), [wasHalf, setWasHalf] = useState(half);
   const [conversationOpen, setConversationOpen] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -159,15 +165,22 @@ export function SessionWorkspace({ session, computerName, client, userId, readab
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionKey, effectiveFileName, descriptorId, fileNames.join('|'), internalSelections[sessionKey]]);
 
-  const compact = !isDesktop || width < 640;
+  // Two terminals or one: what has the keyboard stays in front, else the terminal. While drawing, or the field would be hidden for a moment.
+  if (wasHalf !== half) {
+    setWasHalf(half);
+    const { view: before } = previousView.current, inUse = before !== 'sessions' && mainRef.current?.querySelector('.session-aux-pane')?.contains(document.activeElement) ? before : 'terminal';
+    setHalfView(inUse);
+    if (!half && inUse !== 'terminal') setAuxTab(inUse);
+  }
+  const compact = !isDesktop || half || width < 640;
   const showPreview = !!target && open;
   // Manager sessions (≥1 child) open on the Overview instead of the terminal; the terminal stays one click away.
   const childSessions = useMemo(() => session ? childSessionsOf(session, sessions) : [], [session, sessions]);
   const hasChildSessions = childSessions.length > 0;
   // Where a slot-less view lands: manager sessions return to their Overview, others to the terminal.
   // On a phone the tab belongs to Dashboard, whose fallback rule stays terminal.
-  const fallbackView: WorkspaceTab = compact && !isDesktop ? (reviewOpen ? 'review' : 'terminal') : hasChildSessions ? 'overview' : 'terminal';
-  const rawView = compact ? (isDesktop ? compactTab : mobileTab) : auxTab;
+  const fallbackView: WorkspaceTab = half ? 'terminal' : compact && !isDesktop ? (reviewOpen ? 'review' : 'terminal') : hasChildSessions ? 'overview' : 'terminal';
+  const rawView = compact ? (!isDesktop ? mobileTab : half ? halfView : compactTab) : auxTab;
   const viewWith = (slot: boolean) => rawView === 'preview' && !slot ? (reviewOpen ? 'review' : fallbackView) : rawView === 'review' && !reviewOpen ? (slot ? 'preview' : fallbackView) : rawView;
   // What the slot holds apart from an opened child item, whose data comes from the board read below.
   const ownSlotOpen = showPreview || !!attention?.shown;
@@ -220,7 +233,6 @@ export function SessionWorkspace({ session, computerName, client, userId, readab
   const attentionVisible = attentionShown && view === 'preview';
   /** The opened child item as of the previous commit. */
   const lastChildPane = useRef<{ sessionKey: string; openId: string | null; activation: number; present: boolean; shown: boolean; visible: boolean; childId: string | null }>({ sessionKey: '', openId: null, activation: 0, present: false, shown: false, visible: false, childId: null });
-  const previousView = useRef({ showPreview, view });
   const previewDisappeared = previousView.current.showPreview && !showPreview && previousView.current.view === 'preview';
   const activeExpanded = expanded && rawView === view && view !== 'terminal' && view !== 'overview' && !attentionVisible && !previewDisappeared;
   const previewVisible = showPreview && !attentionShown && view === 'preview';
@@ -285,7 +297,7 @@ export function SessionWorkspace({ session, computerName, client, userId, readab
     const observer = new ResizeObserver(entries => setWidth(entries[0]?.contentRect.width ?? 0));
     observer.observe(node); return () => observer.disconnect();
   }, []);
-  useEffect(() => { setCompactTab('preview'); setAuxTab('preview'); setExpanded(false); setConversationOpen(false); }, [session?.bridgeId, session?.id]);
+  useEffect(() => { setHalfView('terminal'); setCompactTab('preview'); setAuxTab('preview'); setExpanded(false); setConversationOpen(false); }, [session?.bridgeId, session?.id]);
   const previewId = descriptor?.id;
   const previousPreviewId = useRef(previewId);
   useEffect(() => {
@@ -295,7 +307,8 @@ export function SessionWorkspace({ session, computerName, client, userId, readab
     if (rawView === 'preview') setExpanded(false);
     if (previewId && !reviewOpen) { setCompactTab('preview'); setAuxTab('preview'); setConversationOpen(false); }
   }, [previewId, rawView, reviewOpen]);
-  useEffect(() => { if (reviewOpen && reviewActivation) { setCompactTab('review'); setAuxTab('review'); } }, [reviewOpen, reviewActivation]);
+  useEffect(() => { if (reviewOpen && reviewActivation) { setHalfView('review'); setCompactTab('review'); setAuxTab('review'); } }, [reviewOpen, reviewActivation]);
+  useEffect(() => { if (previewActivation) setHalfView('preview'); }, [previewActivation]);
   useEffect(() => {
     setCompactTab(current => current === 'preview' && !slotOpen ? (reviewOpen ? 'review' : fallbackView) : current === 'review' && !reviewOpen ? (slotOpen ? 'preview' : fallbackView) : current);
     setAuxTab(current => current === 'preview' && !slotOpen && reviewOpen ? 'review' : current === 'review' && !reviewOpen ? 'preview' : current);
@@ -328,8 +341,8 @@ export function SessionWorkspace({ session, computerName, client, userId, readab
   }, [sessionActivation]);
   // The opened child item. Opening it (from the Overview, a deep link or a notification) brings the slot forward on every
   // layout; a link whose item has not loaded waits on the Overview; an item resolved while on screen returns there.
-  const showSlot = () => { setCompactTab('preview'); setAuxTab('preview'); if (!isDesktop && mobileTab !== 'sessions') onMobileTab('preview'); };
-  const showOverview = () => { setCompactTab('overview'); setAuxTab('overview'); if (!isDesktop && mobileTab !== 'sessions') onMobileTab('overview'); };
+  const showSlot = () => { setHalfView('preview'); setCompactTab('preview'); setAuxTab('preview'); if (!isDesktop && mobileTab !== 'sessions') onMobileTab('preview'); };
+  const showOverview = () => { setHalfView('overview'); setCompactTab('overview'); setAuxTab('overview'); if (!isDesktop && mobileTab !== 'sessions') onMobileTab('overview'); };
   const childOpener = useRef<HTMLElement | null>(null);
   const focusChildPane = useRef<'always' | 'if-idle' | null>(null);
   const focusOverviewRow = useRef<{ childId: string; eventId: string } | null>(null);
@@ -348,7 +361,7 @@ export function SessionWorkspace({ session, computerName, client, userId, readab
     } else if (sameOpening && previous.present) {
       onOpenAttentionChange?.(null);
       if (!previous.visible) return;
-      if (focusIsIdle() && previous.childId) focusOverviewRow.current = { childId: previous.childId, eventId: openAttentionId };
+      if (focusIsIdle(mainRef.current) && previous.childId) focusOverviewRow.current = { childId: previous.childId, eventId: openAttentionId };
       showOverview();
     } else if (!sameOpening && hasChildSessions) showOverview();
   });
@@ -357,7 +370,7 @@ export function SessionWorkspace({ session, computerName, client, userId, readab
     if (childVisible && focusChildPane.current) {
       const always = focusChildPane.current === 'always';
       focusChildPane.current = null;
-      if (always || focusIsIdle()) mainRef.current?.querySelector<HTMLElement>('[data-child-item]:not([hidden])')?.focus();
+      if (always || focusIsIdle(mainRef.current)) mainRef.current?.querySelector<HTMLElement>('[data-child-item]:not([hidden])')?.focus();
     }
     if (view === 'overview' && focusOverviewRow.current) {
       const { childId, eventId } = focusOverviewRow.current;
@@ -435,7 +448,7 @@ export function SessionWorkspace({ session, computerName, client, userId, readab
     // While the item of a link still loads, choosing another view means it is only offered there; the Overview waits for it.
     if (openAttentionId && !childItem) onOpenAttentionFront?.(tab !== 'terminal' && tab !== 'review');
     else if (tab === 'preview' && !slotOpen) selectChildItem();
-    setAuxTab(tab); setCompactTab(tab); if (compact && !isDesktop && (tab === 'preview' || tab === 'review')) onMobileTab(tab);
+    setAuxTab(tab); setCompactTab(tab); setHalfView(tab); if (compact && !isDesktop && (tab === 'preview' || tab === 'review')) onMobileTab(tab);
   };
   const tabKeys = (event: KeyboardEvent<HTMLDivElement>) => {
     if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {

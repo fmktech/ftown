@@ -9,18 +9,21 @@ import type { DashboardController } from "./useDashboardController";
 
 export interface MapFaceProps { c: DashboardController; view: MapView; /** A terminal covers the map. */ hidden: boolean; /** Today's Inbox page, for the panel of the map. */ inbox: Omit<ComponentProps<typeof SessionInboxPage>, "open"> }
 type Face = ComponentType<MapFaceProps>;
-export interface TerminalFrame { bar: (now: TerminalNow) => ReactNode; /** The open question, below the terminal. */ band: ReactNode }
+/** For each of the two places. */
+export interface TerminalFrame { bar: readonly ((now: TerminalNow) => ReactNode)[]; /** The open question, below the terminal. */ band: readonly ReactNode[]; /** Where the right terminal is going to stand. */ wait: ReactNode }
 /** Place on the page, kept in the browser's own entry: `null` is the map, else the open agent. The address does not change. */
-interface Mark { at: string | null; /** This entry was added on top of the map: back leads there. */ above?: true }
+interface Mark { at: string | null; /** This entry was added on top of the map: back leads there. */ above?: true; /** Two agents beside each other, left and right. `at` has the keyboard. */ pair?: Pair }
+export type Pair = readonly [string, string];
 const KEY = "ftownMap";
 const GIVE_UP_MS = 3_000, AGENT_WAIT_MS = 10_000;
 
-let loading: Promise<Face> | undefined;
+const isId = (id: unknown): id is string => typeof id === "string" && /^[A-Za-z0-9_-]{1,200}$/.test(id);
 function readMark(state: unknown = typeof window === "undefined" ? null : window.history.state): Mark | null {
   const mark = state && typeof state === "object" ? (state as Record<string, unknown>)[KEY] : undefined;
   if (!mark || typeof mark !== "object" || !("at" in mark)) return null;
-  const { at, above } = mark as { at: unknown; above?: unknown };
-  return at === null || (typeof at === "string" && /^[A-Za-z0-9_-]{1,200}$/.test(at)) ? { at, ...(above === true && { above }) } : null;
+  const { at, above, pair } = mark as { at: unknown; above?: unknown; pair?: unknown };
+  const two = Array.isArray(pair) && pair.length === 2 && pair.every(isId) && pair[0] !== pair[1] && isId(at) && pair.includes(at) ? { pair: pair as unknown as Pair } : {};
+  return at === null || isId(at) ? { at, ...(above === true && { above }), ...two } : null;
 }
 /** For every place that cleans the address: it must not lose where the page is. Without the map it is `null`, as always. Next's own marks are left out, or Next misses the change. */
 export function keptMark(): Record<string, Mark> | null {
@@ -46,11 +49,16 @@ export interface MapView {
   bring: (sessionId: string, asked: number) => boolean;
   /** The agent that is offered. */
   offer: string | null;
+  offerIt: (sessionId: string) => void;
   dismissOffer: () => void;
   /** An agent was opened, from wherever. */
   opened: (sessionId: string) => void;
   /** The browser went to an agent, by back, forward or a reload. */
   wanted: string | null;
+  /** It stood beside another one then. */
+  wantedPair: Pair | null;
+  /** Who is in front now, for a reload and the way back. */
+  standing: (at: string, pair: Pair | null) => void;
   arrived: () => void;
   /** What waits for the person as the map counts it, for page title and app badge. `null` on today's page, which has its own number. */
   count: number | null;
@@ -62,8 +70,8 @@ export interface MapView {
 
 export function useMapView(account: string): MapView {
   const [on, setOn] = useState(false), [Face, setFace] = useState<Face | null>(null), [problem, setProblem] = useState<MapProblem | null>(null);
-  const [waiting, setWaiting] = useState(() => typeof window !== "undefined" && mapIsOn(account)), [at, setAt] = useState<string | null>(null), [wanted, setWanted] = useState<string | null>(null), [offer, setOffer] = useState<string | null>(null), [count, setCount] = useState<number | null>(null), [frame, setFrame] = useState<TerminalFrame | undefined>();
-  const live = useRef({ on: false, at: null as string | null, asked: 0, loading: false, early: null as string | null, /** `history.back()` works only a moment later. */ leaving: false });
+  const [waiting, setWaiting] = useState(() => typeof window !== "undefined" && mapIsOn(account)), [at, setAt] = useState<string | null>(null), [wanted, setWanted] = useState<string | null>(null), [wantedPair, setWantedPair] = useState<Pair | null>(null), [offer, setOffer] = useState<string | null>(null), [count, setCount] = useState<number | null>(null), [frame, setFrame] = useState<TerminalFrame | undefined>();
+  const live = useRef({ on: false, at: null as string | null, asked: 0, loading: false, early: null as string | null, /** `history.back()` works only a moment later. */ leaving: false, pair: null as Pair | null });
   const place = useCallback((next: string | null) => { live.current.at = next; setAt(next); }, []);
 
   const opened = useCallback((sessionId: string) => {
@@ -102,7 +110,7 @@ export function useMapView(account: string): MapView {
       const mark = readMark();
       if (!mark) window.history.replaceState({ [KEY]: { at: null } }, "");
       live.current.on = true; setOn(true); setFace(() => face);
-      place(mark?.at ?? null); setWanted(mark?.at ?? null);
+      place(mark?.at ?? null); setWanted(mark?.at ?? null); setWantedPair(mark?.pair ?? null);
       storeMapOn(account, true);
       if (live.current.early) opened(live.current.early);
     };
@@ -116,9 +124,9 @@ export function useMapView(account: string): MapView {
     const pop = (event: PopStateEvent) => {
       const opened = live.current.leaving && live.current.at;
       live.current.leaving = false;
-      if (opened) { window.history.pushState({ [KEY]: { at: opened, above: true } }, ""); return; }
-      const next = readMark(event.state)?.at ?? null;
-      place(next); setWanted(next);
+      if (opened) { window.history.pushState({ [KEY]: { at: opened, above: true, ...(live.current.pair && { pair: live.current.pair }) } }, ""); return; }
+      const mark = readMark(event.state), next = mark?.at ?? null;
+      place(next); setWanted(next); setWantedPair(mark?.pair ?? null);
     };
     window.addEventListener("popstate", pop);
     return () => window.removeEventListener("popstate", pop);
@@ -130,6 +138,11 @@ export function useMapView(account: string): MapView {
     setWanted(null); place(null);
     if (live.current.leaving) return;
     if (above) { live.current.leaving = true; window.history.back(); } else window.history.replaceState({ [KEY]: { at: null } }, "");
+  }, [place]);
+  const standing = useCallback((at: string, pair: Pair | null) => {
+    if (!live.current.on || live.current.at === null) return;
+    live.current.pair = pair; place(at);
+    if (!live.current.leaving) window.history.replaceState({ [KEY]: { at, ...(readMark()?.above && { above: true }), ...(pair && { pair }) } }, "");
   }, [place]);
   const bring = useCallback((sessionId: string, asked: number) => {
     if (!live.current.on || acts() === asked) return true;
@@ -150,6 +163,6 @@ export function useMapView(account: string): MapView {
   }, [account, place]);
   const turnOn = useCallback(() => start(false), [start]), dismissProblem = useCallback(() => setProblem(null), []), arrived = useCallback(() => setWanted(null), []), dismissOffer = useCallback(() => setOffer(null), []);
 
-  return useMemo(() => ({ Face: on ? Face : null, waiting, problem, dismissProblem, atMap: on && (at === null || wanted !== null), turnOn, turnOff, toMap, opened, bring, offer, dismissOffer, wanted, arrived, count: on ? count : null, setCount, frame: on ? frame : undefined, setFrame }),
-    [on, Face, waiting, problem, dismissProblem, at, turnOn, turnOff, toMap, opened, bring, offer, dismissOffer, wanted, arrived, count, frame]);
+  return useMemo(() => ({ Face: on ? Face : null, waiting, problem, dismissProblem, atMap: on && (at === null || wanted !== null), turnOn, turnOff, toMap, opened, bring, offer, dismissOffer, offerIt: setOffer, wanted, wantedPair, standing, arrived, count: on ? count : null, setCount, frame: on ? frame : undefined, setFrame }),
+    [on, Face, waiting, problem, dismissProblem, at, turnOn, turnOff, toMap, opened, bring, offer, dismissOffer, wanted, wantedPair, standing, arrived, count, frame]);
 }

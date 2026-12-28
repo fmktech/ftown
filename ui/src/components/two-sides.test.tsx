@@ -78,3 +78,30 @@ it("each side stops, starts and interrupts its own agent, and an empty one does 
   expect(none.result.current).toMatchObject({ selectedSession: null, sessionActionProps: null, paneEntry: null, attentionShown: false, previewOpen: false, reviewOpen: false, sidePaneOpen: false, selectedOffline: false });
   expect(none.refit).not.toHaveBeenCalled(); expect(a.refit).toHaveBeenCalled();
 });
+
+it("closing the review gives the keyboard to the button of its own side", async () => {
+  const page = document.body.appendChild(document.createElement("div")), a = open("Fig", page), b = open("Plum", page);
+  const button = (stage: HTMLElement, name: string) => { stage.setAttribute("data-side", ""); const made = stage.appendChild(document.createElement("button")); made.setAttribute("aria-label", name); made.getClientRects = () => [{}] as unknown as DOMRectList; return made; };
+  const ofA = button(a.stage, "Review pull request"), ofB = button(b.stage, "Pull request");
+  await act(async () => { b.result.current.closeReview(); await new Promise(done => setTimeout(done, 30)); }); expect(document.activeElement).toBe(ofB);
+  await act(async () => { a.result.current.closeReview(); await new Promise(done => setTimeout(done, 30)); }); expect(document.activeElement).toBe(ofA);
+  // On today's page it may stand outside, but never in the other side.
+  ofB.remove(); ofA.blur(); await act(async () => { b.result.current.closeReview(); await new Promise(done => setTimeout(done, 30)); }); expect(document.activeElement).toBe(document.body);
+  b.stage.removeAttribute("data-side"); const outside = button(page, "Review pull request"); page.removeAttribute("data-side");
+  await act(async () => { b.result.current.closeReview(); await new Promise(done => setTimeout(done, 30)); }); expect(document.activeElement).toBe(outside);
+  page.remove();
+});
+
+it.each([["other", false], ["own", true]])("an item that opens by itself takes the keyboard from nobody in the overview of the %s side", async (_, own) => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  const side = (name: string, before: string, openId: string | null = null) => {
+    const session = agent(name), worker = agent(`${name}-worker`, { parentSessionId: name });
+    return <OwnIds.Provider value={before}><div data-testid={name}><SessionWorkspace session={session} sessions={[session, worker]} client={null} userId="user" readable={false} sendCommand={vi.fn(async () => ({ requestId: "r", success: false }))} attentionEntries={[question(worker)]} openAttentionId={openId} onOpenAttentionChange={vi.fn()} onDismissAttention={vi.fn()} onReplyAttention={vi.fn()} onAnswerAttention={vi.fn()} onOpenSessionById={vi.fn()}
+      securityGeneration={0} open={false} onClose={vi.fn()} isDesktop mobileTab="terminal" onMobileTab={vi.fn()} onRefit={vi.fn()}><p>Terminal</p></SessionWorkspace></div></OwnIds.Provider>;
+  };
+  const { rerender } = render(<>{side("Fig", "")}{side("Plum", "b-")}</>);
+  const place = screen.getByTestId(own ? "Plum" : "Fig").querySelector<HTMLElement>('[id$="session-overview-panel"]')!; act(() => place.focus()); expect(document.activeElement).toBe(place);
+  await act(async () => { rerender(<>{side("Fig", "")}{side("Plum", "b-", "ask-Plum-worker")}</>); });
+  const item = screen.getByTestId("Plum").querySelector("[data-child-item]"); expect(item?.hasAttribute("hidden")).toBe(false);
+  expect(document.activeElement === place).toBe(!own); if (own) expect(document.activeElement).toBe(item);
+});
