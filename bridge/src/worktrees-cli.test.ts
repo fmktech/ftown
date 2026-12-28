@@ -60,6 +60,7 @@ function makeEntry(overrides: Partial<WorktreeListEntry> = {}): WorktreeListEntr
       ahead: 2,
       unpushed: 1,
       mergedIntoBase: false,
+      notInBranch: 0,
     },
   };
   return { ...entry, ...overrides };
@@ -82,6 +83,12 @@ test('formatWorktreeRow covers clean/dirty, unpushed null, merged and archived t
   assert.equal(
     formatWorktreeRow(mergedOnly),
     'worker-a ftown/worker-a clean ahead:2 unpushed:0 merged /repo/.claude/worktrees/worker-a',
+  );
+  const loose = makeEntry();
+  loose.status = { ...loose.status!, unpushed: 0, mergedIntoBase: true, notInBranch: 2 };
+  assert.equal(
+    formatWorktreeRow(loose),
+    'worker-a ftown/worker-a clean ahead:2 unpushed:0 merged in-no-branch:2 /repo/.claude/worktrees/worker-a',
   );
   const archivedOnly = makeEntry({ archived: true });
   assert.equal(

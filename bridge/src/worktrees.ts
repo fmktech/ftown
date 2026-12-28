@@ -93,7 +93,7 @@ async function comparisonBase(cwd: string, base: string): Promise<string> {
   } catch (err) {
     if ((err as { code?: unknown })?.code !== 1) throw err;
   }
-  if (originDefault && await hasCommit(cwd, originDefault)) return originDefault;
+  if (originDefault.startsWith('refs/remotes/origin/') && await hasCommit(cwd, originDefault)) return originDefault;
   throw new Error(`The base branch '${base}' is gone, and the default branch of origin is not known here`);
 }
 
@@ -207,6 +207,7 @@ export class GitWorktrees implements WorktreeApi {
         ahead: 0,
         unpushed: null,
         mergedIntoBase: false,
+        notInBranch: 0,
       };
     }
 
@@ -233,6 +234,19 @@ export class GitWorktrees implements WorktreeApi {
       dirty = porcelain.trim().length > 0;
     } catch (err) {
       throw new WorktreeError('git_failed', `Failed to read worktree status: ${errorMessage(err)}`);
+    }
+
+    // The folder can have something else checked out than its branch. Commits made on a detached HEAD go with the folder.
+    let notInBranch: number;
+    try {
+      const countRaw = (await runGit(realWtPath, ['rev-list', '--count', 'HEAD', '--not', '--branches', '--tags', '--remotes'])).stdout.trim();
+      const parsed = Number.parseInt(countRaw, 10);
+      if (!Number.isFinite(parsed) || parsed < 0) {
+        throw new Error(`Unexpected rev-list count: ${countRaw}`);
+      }
+      notInBranch = parsed;
+    } catch (err) {
+      throw new WorktreeError('git_failed', `Failed to look for commits outside of branches: ${errorMessage(err)}`);
     }
 
     let base: string;
@@ -301,6 +315,7 @@ export class GitWorktrees implements WorktreeApi {
       ahead,
       unpushed,
       mergedIntoBase,
+      notInBranch,
     };
   }
 
@@ -310,6 +325,12 @@ export class GitWorktrees implements WorktreeApi {
     }
     if (status.dirty) {
       return { action: 'retain', reason: 'uncommitted changes' };
+    }
+    if (status.notInBranch > 0) {
+      return {
+        action: 'retain',
+        reason: status.notInBranch === 1 ? '1 commit that is in no branch' : `${status.notInBranch} commits that are in no branch`,
+      };
     }
     if (status.mergedIntoBase) {
       return { action: 'remove', deleteBranch: true };
