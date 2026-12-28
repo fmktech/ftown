@@ -144,6 +144,8 @@ describe("current attention lifecycle", () => {
     const over = { background_tasks: [] };
     expect(clearsManualInputNotice("Stop", over, notice("permission_prompt"))).toBe(true);
     expect(clearsManualInputNotice("Stop", { background_tasks: [{ id: "a", type: "subagent" }] }, notice("permission_prompt"))).toBe(false);
+    expect(clearsManualInputNotice("Stop", { background_tasks: [{ id: "b", type: "shell" }] }, notice("permission_prompt"))).toBe(true);
+    expect(clearsManualInputNotice("Stop", { background_tasks: [{ id: "b", type: "shell" }, { id: "a", type: "subagent" }] }, notice("permission_prompt"))).toBe(false);
     expect(clearsManualInputNotice("Stop", {}, notice("permission_prompt"))).toBe(false);
     expect(clearsManualInputNotice("Stop", { ...over, questionsSettled: false }, notice("permission_prompt"))).toBe(false);
     for (const type of ["elicitation_dialog", "agent_needs_input", "ask_user"] as const) expect(clearsManualInputNotice("Stop", over, notice(type))).toBe(false);

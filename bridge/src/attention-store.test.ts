@@ -1062,9 +1062,19 @@ test('a permission question that was refused or lapsed closes with the end of th
   assert.equal(await openAfter(f.store, stop()), 1, 'a version that does not list its tasks proves nothing');
   assert.equal(await openAfter(f.store, stop([{ id: 'a', type: 'subagent', status: 'running' }])), 1, 'a background agent may be the one that asks');
   assert.equal(await openAfter(f.store, stop([{ id: 'a', type: 'something new' }])), 1);
-  assert.equal(await openAfter(f.store, stop([{ id: 'b', type: 'shell', status: 'running' }])), 1);
+  assert.equal(await openAfter(f.store, stop([null])), 1);
   assert.equal(await openAfter(f.store, stop([])), 0);
   assert.equal((await f.store.list('s1', { includeResolved: true })).events[0].resolution, 'tool_complete');
+});
+
+test('commands that go on in the background keep no permission question open', async t => {
+  const f = await fixture(t);
+  const shell = { id: 'b', type: 'shell', status: 'running', command: 'gh run watch' }, monitor = { id: 'm', type: 'monitor', status: 'running' };
+  const agent = { id: 'a', type: 'subagent', status: 'running' };
+  assert.equal(await openAfter(f.store, call('PreToolUse', 'refused'), asks, stop([shell, agent])), 1, 'the agent beside it may be the one that asks');
+  assert.equal(await openAfter(f.store, stop([shell, monitor])), 0);
+  // The refused call is forgotten too, so the next question closes with its own call.
+  assert.equal(await openAfter(f.store, call('PreToolUse', 'next'), asks, call('PostToolUse', 'next')), 0);
 });
 
 test('the end of a turn closes permission questions only', async t => {

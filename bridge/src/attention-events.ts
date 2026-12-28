@@ -3,6 +3,7 @@ import type { AttentionRoutingFields } from "./coordination/contract-b.js";
 import { z } from 'zod';
 import { ATTENTION_PROMPT_LIMITS as L, type AttentionAnswer, type AttentionPrompt } from './attention-prompt-protocol.js';
 import { promptFromAskUserQuestionInput } from './attention-prompt.js';
+import { tasksThatCanAsk } from './turn-over.js';
 
 export type AttentionType = 'permission_prompt' | 'elicitation_dialog' | 'agent_needs_input' | 'ask_user';
 export type Resolution = 'manual' | 'user_prompt' | 'elicitation_complete' | 'session_end' | 'answered' | 'tool_complete' | 'replied';
@@ -34,7 +35,7 @@ export interface AttentionObservation {
   /** Raw tool_use_id of any tool call that starts or has finished. */
   callStarted?: string;
   callFinished?: string;
-  /** The turn is over, and the tasks with these ids go on in the background. */
+  /** The turn is over, and the tasks with these ids go on in the background and can still ask. */
   background?: string[];
   /** Claude's prompt_id, and the background or sub agent that sent the hook. */
   turn?: string;
@@ -220,8 +221,7 @@ export function classifyAttentionHook(eventName: string, data: Record<string, un
   if (tool === 'agent' || tool === 'task') observation.runsAgent = true;
   if (eventName === 'PreToolUse' && callId) observation.callStarted = callId;
   if (eventName === 'PostToolUse' && callId) observation.callFinished = callId;
-  if (eventName === 'Stop' && Array.isArray(data.background_tasks)) {
-    observation.background = data.background_tasks.map((task: unknown) => String((task as { id?: unknown } | null)?.id));
-  }
+  const canAsk = tasksThatCanAsk(eventName, data);
+  if (canAsk) observation.background = canAsk.map(task => String((task as { id?: unknown } | null)?.id));
   return observation;
 }
