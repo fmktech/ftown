@@ -409,3 +409,66 @@ test('the end of a stream that the relay did not take is told again after each r
     told.length = 0;
   }
 });
+
+/** Opens on a line with `way` ms there and back. `listensAt`: from when on the computer hears it. */
+async function openFarAway(t: TestContext, way: number, listensAt = 0) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let now = 0, most = 0; const taken: RelayStream[] = [], open = new Set<string>(), frames: { at: number; frame: RelayFrame }[] = [];
+  const page: RelayStreamMux = new RelayStreamMux({ publish: async frame => {
+    frames.push({ at: now, frame });
+    if (frame.t === 'open') open.add(frame.s); else if (frame.t === 'close') open.delete(frame.s);
+    most = Math.max(most, open.size);
+    setTimeout(() => { if (now >= listensAt) computer.receive(frame); }, way / 2);
+  } });
+  const computer: RelayStreamMux = new RelayStreamMux({ accept(stream) { taken.push(stream); void collect(stream); },
+    publish: async frame => { setTimeout(() => page.receive(frame), way / 2); } });
+  let result: RelayStream | Error | undefined, at = 0;
+  page.openWhenReady().then(stream => { result = stream; at = now; }, error => { result = error; at = now; });
+  const pass = async (ms: number) => { for (let i = 0; i < ms; i += 100) { now += 100; t.mock.timers.tick(100); await tick(); } };
+  await pass(30_000);
+  return { page, computer, taken, frames, most, pass, result: () => result, at: () => at, dials: frames.filter(({ frame }) => frame.t === 'open').map(one => one.at) };
+}
+
+for (const way of [200, 1_400, 3_000, 5_000, 9_000]) test(`a stream opens in one trip at ${way} ms there and back`, async t => {
+  const far = await openFarAway(t, way);
+  assert.ok(!(far.result() instanceof Error)); assert.ok(far.at() >= way && far.at() <= way + 200, `${far.at()} ms`);
+  assert.ok(far.most <= 2, `${far.most} at a time`);
+  if (way < 1_500) assert.deepEqual(far.dials, [0]);
+  // Only the one that was taken is left, at both ends, and it works.
+  assert.deepEqual([far.page.size, far.computer.size], [1, 1]);
+  const stream = far.result() as RelayStream, kept = far.taken.find(one => one.id === stream.id)!, got = collect(kept);
+  void stream.write(Buffer.from('hello')); await far.pass(way); assert.equal(got.bytes().toString(), 'hello');
+});
+
+test('a computer that begins to listen later gets a new open, and one that never does ends the try after 15 s', async t => {
+  const later = await openFarAway(t, 200, 2_000);
+  assert.deepEqual(later.dials, [0, 1_500, 4_500]); assert.ok(!(later.result() instanceof Error)); assert.ok(later.at() <= 4_800);
+  t.mock.timers.reset();
+  const never = await openFarAway(t, 200, Infinity);
+  assert.match(String(never.result()), /not accepted in time/); assert.ok(never.at() >= 14_900 && never.at() <= 15_200, `${never.at()} ms`);
+  assert.deepEqual(never.dials, [0, 1_500, 4_500, 9_000]); assert.equal(never.page.size, 0);
+});
+
+test('a refusal, a lost relay and a closed channel end the opening at once, also with two on their way', async t => {
+  for (const end of ['refused', 'disconnect', 'close'] as const) {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const opens: RelayFrame[] = [], mux = new RelayStreamMux({ publish: async frame => { if (frame.t === 'open') opens.push(frame); } });
+    let error: Error | undefined; mux.openWhenReady().catch(reason => { error = reason; });
+    t.mock.timers.tick(1_600); await tick(); assert.equal(opens.length, 2);
+    if (end === 'refused') for (const { s } of opens) mux.receive({ v: 1, s, d: 1, n: 0, t: 'close' });
+    else if (end === 'disconnect') mux.disconnect(); else void mux.close();
+    await tick(); await tick(); assert.ok(error, end);
+    t.mock.timers.tick(20_000); await tick(); assert.equal(opens.length, 2, `${end}: nothing is dialled any more`);
+    t.mock.timers.reset();
+  }
+});
+
+test('one of two opens is refused: the other one still counts', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const opens: RelayFrame[] = [], mux = new RelayStreamMux({ publish: async frame => { if (frame.t === 'open') opens.push(frame); } });
+  const opened = mux.openWhenReady(); opened.catch(() => {});
+  t.mock.timers.tick(1_600); await tick();
+  mux.receive({ v: 1, s: opens[0].s, d: 1, n: 0, t: 'close' }); await tick();
+  mux.receive({ v: 1, s: opens[1].s, d: 1, n: 0, t: 'open' });
+  await opened; assert.equal(mux.size, 1);
+});

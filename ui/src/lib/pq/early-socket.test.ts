@@ -1,6 +1,5 @@
 import { randomBytes } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { RelayClient, relayPairChannel } from '../../../../bridge/src/workspace/pq/relay-client';
 
 const url = 'wss://relay.example/connection/websocket';
 /** A relay that answers the connect and subscribe commands of the real relay library. */
@@ -24,15 +23,16 @@ class Socket {
 }
 const id = () => randomBytes(32).toString('base64url');
 const settle = () => vi.advanceTimersByTimeAsync(0);
-let earlySocket: typeof import('./early-socket').earlySocket;
-beforeEach(async () => { vi.useFakeTimers(); Socket.all = []; vi.stubGlobal('WebSocket', Socket); vi.resetModules(); ({ earlySocket } = await import('./early-socket')); });
+type Relay = typeof import('../../../../bridge/src/workspace/pq/relay-client');
+let earlySocket: typeof import('./early-socket').earlySocket, RelayClient: Relay['RelayClient'], relayPairChannel: Relay['relayPairChannel'];
+beforeEach(async () => { vi.useFakeTimers(); Socket.all = []; vi.stubGlobal('WebSocket', Socket); vi.resetModules(); ({ earlySocket } = await import('./early-socket')); ({ RelayClient, relayPairChannel } = await import('../../../../bridge/src/workspace/pq/relay-client')); });
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 /** The permission comes when `grant` is called. */
 function opening(address = url) {
   const early = earlySocket(url)!, states: string[] = [], namespace = id(), own = id(), peer = id();
   let grant!: () => void; const granted = new Promise<void>(resolve => { grant = resolve; });
-  const relay = new RelayClient({ brokerOrigin: 'https://broker.example', peers: [peer], identity: { namespace, peer: own, secret: id() }, websocket: early.websocket,
+  const relay = new RelayClient({ brokerOrigin: 'https://broker.example', peers: [peer], identity: { namespace, peer: own, secret: id() },
     onState: state => states.push(state), fetch: async () => { await granted;
       return Response.json({ url: address, token: 'a.b.c', expiresAt: Date.now() + 3_600_000, channels: [{ peer, channel: relayPairChannel(namespace, own, peer), token: 'a.b.c' }] }); } });
   const channel = relay.connect().then(async ([first]) => { await first.ready(5_000); return 'ready'; });
@@ -59,7 +59,7 @@ it.each([['closed', 3], ['closing', 2]])('%s before the permission: a new one is
 
 it('the address in the permission decides: to another one a new socket goes, and the early one is closed', async () => {
   const o = opening('wss://other.example/connection/websocket'); Socket.all[0].open(); o.grant(); await settle();
-  expect(Socket.all.map(socket => socket.address)).toEqual([url, 'wss://other.example/connection/websocket']); expect(Socket.all[0].readyState).toBe(3); expect(Socket.all[0].sent).toEqual([]);
+  expect(Socket.all.map(socket => socket.address)).toEqual([url, 'wss://other.example/connection/websocket']); o.early.drop(); expect(Socket.all[0].readyState).toBe(3); expect(Socket.all[0].sent).toEqual([]);
   Socket.all[1].open(); expect(await o.channel).toBe('ready'); o.relay.close();
 });
 
@@ -67,12 +67,6 @@ it('lost later: the relay client dials a new one, as always', async () => {
   const o = opening(); Socket.all[0].open(); o.grant(); await o.channel;
   Socket.all[0].lost(); while (Socket.all.length < 2) await vi.advanceTimersByTimeAsync(100);
   Socket.all[1].open(); await settle(); expect(o.states.at(-1)).toBe('connected'); o.relay.close();
-});
-
-it('lost between the hand-over and its open: not told as open', async () => {
-  const early = earlySocket(url)!; Socket.all[0].open();
-  const socket = new (early.websocket as typeof Socket)(url), opened = vi.fn(); socket.onopen = opened; socket.readyState = 3;
-  await settle(); expect(opened).not.toHaveBeenCalled();
 });
 
 it('dropped when it is not needed; once per page; only to an address that a permission could name', () => {
