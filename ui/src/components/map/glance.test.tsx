@@ -28,6 +28,9 @@ it("ties a ticket to the tile that stands for its agent, in this project only", 
   expect(agents(model({}))).toEqual(["l0", "l0", "l0"]); expect(agents(model({}, ["l0"]))).toEqual(["l1", "l2", "l3"]);
   const digests = new Map(demoGlance().digests), lantern = structuredClone(digests.get("Lantern")!); lantern.board!.tickets[0].sessionIds = ["k1", "gone", "l1", "l1"]; digests.set("Lantern", lantern);
   expect(agents(model({ digests }, ["l0"]))).toEqual(["l1", "l2", "l3"]);
+  // Agents of a project that was read before this one.
+  digests.set("Tidepool", { ...digests.get("Tidepool")!, board: { ...lantern.board!, tickets: [{ ...lantern.board!.tickets[1], sessionIds: ["l0", "t2"] }] } });
+  expect(project(model({ digests }), "Tidepool").board!.columns.flatMap(column => column.tickets[0]?.agents ?? [])).toEqual(["t2"]);
 });
 it("keeps the columns with tickets when there are too many", () => {
   const digests = new Map(demoGlance().digests), lantern = structuredClone(digests.get("Lantern")!); lantern.board!.columns = Array.from({ length: 9 }, (_, index) => ({ id: `c${index}`, label: `Column ${index}`, count: 1 })); lantern.board!.moreColumns = 2;
@@ -51,14 +54,14 @@ const nothing = Object.fromEntries(["openBoard", "openTicket", "openTalk"].map(n
 it("opens the board, a ticket and the thread, and tells the answer in words", () => {
   const map = model({}), lantern = project(map, "Lantern"), tidepool = project(map, "Tidepool");
   render(<><BoardCard project={lantern} now={lantern.board!} actions={nothing} /><TalkCard project={tidepool} now={tidepool.talk!} actions={nothing} /></>);
-  fireEvent.click(screen.getByRole("button", { name: "Board" })); expect(nothing.openBoard).toHaveBeenCalledWith("Lantern");
-  fireEvent.click(screen.getByRole("button", { name: /^Ticket Albums without a date, In progress/ })); expect(nothing.openTicket).toHaveBeenCalledWith("Lantern", "t-1");
-  fireEvent.click(screen.getByRole("button", { name: "Tone of the website, answered you. Open the thread" })); expect(nothing.openTalk).toHaveBeenCalledWith("Tidepool", { channelId: "general", threadId: "th-2" });
+  fireEvent.click(screen.getByRole("button", { name: "Board" })); expect(nothing.openBoard).toHaveBeenCalledWith("Lantern", undefined);
+  fireEvent.click(screen.getByRole("button", { name: /^Ticket Albums without a date, In progress/ })); expect(nothing.openTicket).toHaveBeenCalledWith("Lantern", "t-1", undefined);
+  fireEvent.click(screen.getByRole("button", { name: "Tone of the website, answered you. Open the thread" })); expect(nothing.openTalk).toHaveBeenCalledWith("Tidepool", { channelId: "general", threadId: "th-2" }, undefined);
 });
 it("leads to the thread with the answer when that is another one, on the map and on the phone", () => {
   const digests = new Map(demoGlance().digests); digests.set("Tidepool", { ...digests.get("Tidepool")!, answered: { threadId: "th-9", postId: "p-9", createdAt: "" } });
   const tidepool = project(model({ digests }), "Tidepool"), { container } = render(<><TalkCard project={tidepool} now={tidepool.talk!} actions={nothing} /><GlanceRows project={tidepool} actions={nothing} /></>);
-  for (const name of [/^Answered you in another thread/, /^answered you in another thread/]) { fireEvent.click(within(container).getByRole("button", { name })); expect(nothing.openTalk).toHaveBeenLastCalledWith("Tidepool", { threadId: "th-9", postId: "p-9" }); }
+  for (const name of [/^Answered you in another thread/, /^answered you in another thread/]) { fireEvent.click(within(container).getByRole("button", { name })); expect(nothing.openTalk).toHaveBeenLastCalledWith("Tidepool", { threadId: "th-9", postId: "p-9" }, undefined); }
 });
 it("shows the texts of tickets and posts as text", () => {
   const bad = "<img src=x onerror=alert(1)> **bold** [a](javascript:alert(1))", digests = new Map(demoGlance().digests), lantern = structuredClone(digests.get("Lantern")!);

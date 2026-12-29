@@ -185,7 +185,10 @@ function WholeMap({ c, view, hidden, inbox }: MapFaceProps) {
   useEffect(() => { if (justHidden !== null && !stillHidden) setJustHidden(null); }, [justHidden, stillHidden]);
   // One set of actions for the whole life of the map: a new one would draw every tile again with each piece of news.
   now.current = { c, dialogs, addSession, leave: view.turnOff };
-  const boardAt = (name: string, start: BoardStart) => { const { boards, setOpenBoard } = now.current.c, board = boards?.projects.find(project => project.name === name); if (board) setOpenBoard({ ...board, start }); };
+  const boardAt = (name: string, id?: string, start?: BoardStart) => {
+    const { boards, setOpenBoard } = now.current.c, board = boards?.projects.find(project => id ? project.id === id : project.name === name);
+    if (board) setOpenBoard({ ...board, start }); else if (!start) now.current.dialogs.openCreate(name);
+  };
   const actions = useMemo<MapActions>(() => ({
     openAgent: id => now.current.c.handleSelectSession(id),
     openPreview: id => { const agent = now.current.c.sessions.find(session => session.id === id); now.current.c.handleSelectSession(id, false, side => { if (agent) side.showPreviewOf(agent); }); },
@@ -193,11 +196,7 @@ function WholeMap({ c, view, hidden, inbox }: MapFaceProps) {
     openAgentMenu: openMenu,
     toggleWorkers: id => setUnfolded(before => { const next = new Set(before); if (!next.delete(id)) next.add(id); return next; }),
     newAgent: (project, parent) => now.current.addSession(project, parent),
-    openTicket: (name, ticket) => boardAt(name, { ticket }), openTalk: (name, thread) => boardAt(name, { thread: thread?.threadId ?? null }),
-    openBoard: name => {
-      const { boards, setOpenBoard } = now.current.c, board = boards?.projects.find(project => project.name === name);
-      if (board) setOpenBoard(board); else now.current.dialogs.openCreate(name);
-    },
+    openBoard: (name, id) => boardAt(name, id), openTicket: (name, ticket, id) => boardAt(name, id, { ticket }), openTalk: (name, thread, id) => boardAt(name, id, { thread: thread?.threadId ?? null }),
     openProjectMenu: (project, anchor) => setProjectMenu({ project, anchor }),
     showProjects: names => now.current.c.projectGroups.setProjectsHidden(names, false),
     openComputers: () => now.current.c.setShowBridges(true),
