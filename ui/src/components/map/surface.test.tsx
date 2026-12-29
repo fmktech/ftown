@@ -59,6 +59,20 @@ describe("surface", () => {
   });
   afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
+  it("draws the tiles anew only when a hand that zooms rests, and at once for a button", async () => {
+    const ref = show(), detail = () => world().dataset.detail, rest = () => act(async () => { await new Promise(done => setTimeout(done, 160)); });
+    act(() => ref.current!.zoom(100)); await frame(); expect(detail()).toBe("all");
+    await act(async () => { await new Promise(done => setTimeout(done, 250)); }); drawn.mockClear();
+    for (let n = 0; n < 6; n++) { fireEvent.wheel(stage(), { ctrlKey: true, deltaY: 60 }); await frame(); }
+    expect(Number(/scale\((.+)\)/.exec(world().style.transform)![1])).toBeLessThan(0.37); expect(detail()).toBe("all"); expect(drawn).not.toHaveBeenCalled();
+    await rest(); expect(detail()).toBe("name"); expect(world().style.getPropertyValue("--m2-iz")).not.toBe("");
+    // Two fingers, held still for longer than a pause of the wheel.
+    await act(async () => { await new Promise(done => setTimeout(done, 100)); });
+    const finger = (pointerId: number, clientX: number) => ({ pointerId, clientX, clientY: 100, pointerType: "touch", buttons: 1 });
+    fireEvent.pointerDown(stage(), finger(1, 100)); fireEvent.pointerDown(stage(), finger(2, 200)); fireEvent.pointerMove(stage(), finger(2, 900)); await frame(); expect(detail()).toBe("name");
+    fireEvent.pointerUp(stage(), finger(1, 100)); fireEvent.pointerUp(stage(), finger(2, 900)); await rest(); expect(detail()).toBe("all");
+  });
+
   it("moves without drawing any agent again, and a push is not a click", async () => {
     show();
     const before = world().style.transform, count = drawn.mock.calls.length, button = screen.getByRole("button", { name: "Website texts" });
