@@ -209,7 +209,8 @@ test("real CLI preview is encrypted, interactive, revision-consistent and isolat
       await expect(longPrompt).toHaveCount(0);
     }
     expect(externalHeaders).toHaveLength(2);
-    for (const headers of externalHeaders) expect(headers.referer).toBeUndefined();
+    // The other page is not told where the person came from. WebKit names an empty address then, Chromium none.
+    for (const headers of externalHeaders) expect(headers.referer ?? "").toBe("");
     for (const linkId of ["relative-link", "javascript-link", "data-link", "file-link"]) {
       await documentFrame(page, fileName).locator(`#${linkId}`).click();
       expect(page.url()).toBe(originalUrl);
@@ -825,27 +826,6 @@ test.describe("mobile preview", () => {
       await screenshot(page, info, "preview-mobile");
       await iframe(page, fileName).evaluate((element, value) => element.setAttribute("data-preview-node", value), suffix);
       const count = documentFrame(page, fileName).getByRole("button", { name: "Count: 0", exact: true });
-      await test.step("pinching magnifies only the preview", async () => {
-        const width = () => count.evaluate(element => element.getBoundingClientRect().width);
-        const dashboardScale = () => page.evaluate(() => window.visualViewport!.scale);
-        const originalWidth = await width();
-        const originalScale = await dashboardScale();
-        const frame = await iframe(page, fileName).boundingBox();
-        if (!frame) throw new Error("The preview iframe must be visible before pinching");
-        const cdp = await page.context().newCDPSession(page);
-        try {
-          await cdp.send("Input.synthesizePinchGesture", {
-            x: frame.x + frame.width / 2,
-            y: frame.y + frame.height / 2,
-            scaleFactor: 2,
-            gestureSourceType: "touch",
-          });
-        } finally {
-          await cdp.detach();
-        }
-        await expect.poll(width).toBeGreaterThan(originalWidth * 1.5);
-        expect(await dashboardScale()).toBe(originalScale);
-      });
       await count.click();
       await terminalTab.click();
       await expect(page.locator(".xterm")).toBeVisible();
@@ -867,6 +847,43 @@ test.describe("mobile preview", () => {
       await expect(previewTab).toBeVisible();
       await noHorizontalOverflow(page);
       await screenshot(page, info, "preview-compact-desktop");
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+  test("pinching magnifies only the preview", async ({ page, browserName }, info) => {
+    test.skip(browserName !== "chromium", "Two fingers can be played only through Chromium's own protocol (CDP).");
+    test.setTimeout(150_000);
+    await page.setViewportSize({ width: 390, height: 844 });
+    const fixture = await createPreviewFixture(), suffix = `${info.workerIndex}-${Date.now().toString(36)}`, name = `Pinched preview ${suffix}`, fileName = "pinched-preview.html";
+    try {
+      await atomicHtml(join(fixture.directory, fileName), previewHtml(`PINCH_${suffix}`, 1));
+      const session = await fixture.create(name);
+      await login(page);
+      await waitForBridgeOnline(page);
+      await selectSession(page, name);
+      await fixture.register(session, fileName);
+      const count = documentFrame(page, fileName).getByRole("button", { name: "Count: 0", exact: true });
+      await expect(count).toBeVisible();
+      const width = () => count.evaluate(element => element.getBoundingClientRect().width);
+      const dashboardScale = () => page.evaluate(() => window.visualViewport!.scale);
+      const originalWidth = await width();
+      const originalScale = await dashboardScale();
+      const frame = await iframe(page, fileName).boundingBox();
+      if (!frame) throw new Error("The preview iframe must be visible before pinching");
+      const cdp = await page.context().newCDPSession(page);
+      try {
+        await cdp.send("Input.synthesizePinchGesture", {
+          x: frame.x + frame.width / 2,
+          y: frame.y + frame.height / 2,
+          scaleFactor: 2,
+          gestureSourceType: "touch",
+        });
+      } finally {
+        await cdp.detach();
+      }
+      await expect.poll(width).toBeGreaterThan(originalWidth * 1.5);
+      expect(await dashboardScale()).toBe(originalScale);
     } finally {
       await fixture.cleanup();
     }
