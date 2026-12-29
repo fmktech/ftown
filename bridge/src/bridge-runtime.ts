@@ -1168,7 +1168,7 @@ program
       previewChatRunning: id => runner.isRunning(id),
       enqueuePreviewChat: (session, text) => localApiServer.enqueuePreviewChat(session, text),
       publishSessionUpdate: (session) => centrifugo.publishSessionUpdate(userId, session),
-      removeSession: (id, options) => removeFtownSession({ store, runner, centrifugo, userId }, id, options),
+      removeSession: (id, options) => removeFtownSession({ store, runner, centrifugo, userId, terminals: terminalManager }, id, options),
       sessionFactory: sessionFactoryDeps,
       collectUsage: (session) => collectSessionUsage(session),
       publishSyntheticStop: (sid, reason) => pump.publishSyntheticStop(sid, reason),

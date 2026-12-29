@@ -30,6 +30,11 @@ export interface GrepResult {
   limit: number;
 }
 
+/** Lines above the last screen of an ended program that are kept with it. */
+const LAST_LINES = 1000;
+/** Limits for these screens, in bytes as they are sent: of one, of all together, and their number. */
+export const LAST_BYTES = 256 * 1024, LAST_BYTES_ALL = 2 * 1024 * 1024, LAST_SCREENS = 32;
+
 interface ManagedTerminal {
   terminal: TerminalType;
   serializer: InstanceType<typeof SerializeAddon>;
@@ -39,6 +44,15 @@ interface ManagedTerminal {
   unread: number;
   /** A size that was said while output was unread. It takes effect behind that, because the program made it for the size before. */
   next?: { cols: number; rows: number };
+}
+
+/** A long history gives way to the screen alone. */
+function lastText({ terminal, serializer }: ManagedTerminal): string {
+  for (const lines of [LAST_LINES, 0]) {
+    const text = storedScreen(terminal, serializer, lines);
+    if (Buffer.byteLength(text) <= LAST_BYTES) return text;
+  }
+  return '';
 }
 
 function setSize({ terminal }: ManagedTerminal, { cols, rows }: { cols: number; rows: number }): void {
@@ -79,6 +93,9 @@ export class TerminalManager {
   private readonly terminals: Map<string, ManagedTerminal> = new Map();
   /** Fitted dimensions may precede the first PTY bytes; metadata never creates a terminal. */
   private readonly pendingSizes = new Map<string, { cols: number; rows: number }>();
+  /** Programs that have ended, until their last output is read, and then their last screens, the oldest first. Only in memory. */
+  private readonly ending = new Map<string, ManagedTerminal>();
+  private readonly last = new Map<string, { screen: string; bytes: number }>();
   private readonly scrollback: number;
   private readonly cols: number;
   /** Asked before a screen is let go of. Returns who still needs its catch-up text. */
@@ -92,6 +109,7 @@ export class TerminalManager {
   private ensureTerminal(sessionId: string): ManagedTerminal {
     let managed = this.terminals.get(sessionId);
     if (!managed) {
+      this.forgetLast(sessionId);
       const size = this.pendingSizes.get(sessionId);
       this.pendingSizes.delete(sessionId);
       const terminal = new Terminal({
@@ -124,7 +142,7 @@ export class TerminalManager {
    * session has no emulator, or when it is destroyed while waiting.
    */
   whenParsed(sessionId: string, done: () => void): void {
-    const managed = this.terminals.get(sessionId);
+    const managed = this.terminals.get(sessionId) ?? this.ending.get(sessionId);
     if (!managed) {
       done();
       return;
@@ -221,23 +239,55 @@ export class TerminalManager {
     }
   }
 
-  destroy(sessionId: string): void {
+  /** The program has ended: its emulator goes, its last screen stays for pages that come later. */
+  end(sessionId: string): void { this.letGo(sessionId, true); }
+
+  /** Nothing of it stays. */
+  destroy(sessionId: string): void { this.letGo(sessionId, false); }
+
+  private letGo(sessionId: string, keep: boolean): void {
     this.pendingSizes.delete(sessionId);
     const managed = this.terminals.get(sessionId);
-    if (managed) {
-      const deliver = this.onEnding?.(sessionId);
-      this.terminals.delete(sessionId);
-      // The last output may not be in the emulator yet.
-      if (deliver) managed.terminal.write('', () => {
-        try {
-          deliver(betweenSequences(managed.terminal) ? catchUpScreen(managed.terminal, managed.serializer)
-            : SCREEN_RESET + storedScreen(managed.terminal, managed.serializer, 0));
-        } finally { managed.terminal.dispose(); }
-      });
-      else managed.terminal.dispose();
-      for (const settle of [...managed.parseWaiters]) settle();
+    if (managed || !keep) this.forgetLast(sessionId);
+    if (!managed) return;
+    const deliver = this.onEnding?.(sessionId);
+    this.terminals.delete(sessionId);
+    if (keep) this.ending.set(sessionId, managed);
+    const settleAll = (): void => { for (const settle of [...managed.parseWaiters]) settle(); };
+    // The last output may not be in the emulator yet.
+    if (deliver || keep) managed.terminal.write('', () => {
+      try {
+        deliver?.(betweenSequences(managed.terminal) ? catchUpScreen(managed.terminal, managed.serializer)
+          : SCREEN_RESET + storedScreen(managed.terminal, managed.serializer, 0));
+      } finally {
+        if (this.ending.get(sessionId) === managed) { this.ending.delete(sessionId); this.keepLast(sessionId, lastText(managed)); }
+        managed.terminal.dispose();
+        settleAll();
+      }
+    });
+    else managed.terminal.dispose();
+    // Who waits for an ending program waits until its last output is read.
+    if (!keep) settleAll();
+  }
+
+  private keepLast(sessionId: string, screen: string): void {
+    if (!screen) return;
+    this.last.set(sessionId, { screen, bytes: Buffer.byteLength(screen) });
+    let all = 0;
+    for (const { bytes } of this.last.values()) all += bytes;
+    for (const [oldest, { bytes }] of this.last) {
+      if (all <= LAST_BYTES_ALL && this.last.size <= LAST_SCREENS) break;
+      this.last.delete(oldest); all -= bytes;
     }
   }
+
+  /** The screen a program had when it ended; empty when it is not kept. */
+  lastScreen(sessionId: string): string {
+    const managed = this.ending.get(sessionId);
+    return managed ? lastText(managed) : this.last.get(sessionId)?.screen ?? '';
+  }
+
+  forgetLast(sessionId: string): void { this.ending.delete(sessionId); this.last.delete(sessionId); }
 
   has(sessionId: string): boolean {
     return this.terminals.has(sessionId);

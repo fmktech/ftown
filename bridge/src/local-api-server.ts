@@ -1611,7 +1611,7 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
       runner,
       publishSessionUpdate: (session) => centrifugo.publishSessionUpdate(userId, session),
       removeSession: (id, options) =>
-        removeFtownSession({ store, runner, centrifugo, userId }, id, options),
+        removeFtownSession({ store, runner, centrifugo, userId, terminals: this.terminalManager ?? undefined }, id, options),
       collectUsage: (session) => collectSessionUsage(session),
       onSessionEnding: async (session) => {
         const coordination = this.getCoordination();
@@ -2748,9 +2748,7 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
       }
 
       await this.store.clearTerminalLog(sessionId);
-      if (this.terminalManager && this.terminalManager.has(sessionId)) {
-        this.terminalManager.destroy(sessionId);
-      }
+      this.terminalManager?.destroy(sessionId);
 
       jsonResponse(res, 200, { cleared: true });
       return;

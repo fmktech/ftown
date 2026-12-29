@@ -7,7 +7,7 @@ export type SyntheticStopReason = 'complete' | 'error' | 'stopped';
 
 export interface TerminalPumpDeps {
   store: Pick<SessionStore, 'appendTerminalData' | 'loadSession' | 'saveSession' | 'loadTerminalTail'>;
-  terminalManager: Pick<TerminalManager, 'write' | 'destroy'> & Partial<Pick<TerminalManager, 'whenParsed'>>;
+  terminalManager: Pick<TerminalManager, 'write' | 'end'> & Partial<Pick<TerminalManager, 'whenParsed'>>;
   publishTerminalData: (sessionId: string, data: string) => void;
   publishSessionUpdate: (session: Session) => Promise<void>;
   publishHookEvent: (sessionId: string, event: Record<string, unknown>) => Promise<void>;
@@ -392,7 +392,7 @@ export class TerminalPump {
       if (!settle) {
         this.collectAndPersistUsage(sessionId);
         this.deps.unregisterSession(sessionId);
-        this.deps.terminalManager.destroy(sessionId);
+        this.deps.terminalManager.end(sessionId);
         return;
       }
       return this.track((async () => {
@@ -403,7 +403,7 @@ export class TerminalPump {
         }
         this.collectAndPersistUsage(sessionId);
         this.deps.unregisterSession(sessionId);
-        this.deps.terminalManager.destroy(sessionId);
+        this.deps.terminalManager.end(sessionId);
       })());
     }));
   }

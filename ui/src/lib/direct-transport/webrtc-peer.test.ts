@@ -144,6 +144,18 @@ describe('encrypted WebRTC peer', () => {
       .toEqual({ candidate: 'candidate:x', sdpMid: '0', sdpMLineIndex: 0, usernameFragment: 'u' });
     for (const bad of [null, 'candidate:x', [], {}, { candidate: 7 }]) expect(toIceCandidateInit(bad)).toBeNull();
   });
+  it('a fault of one terminal stays with it: the connection and the other terminals go on', async () => {
+    const said = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const f = await fixture(); f.connection.channel.open(); await f.connecting;
+    const other = vi.fn(), ended = vi.fn(), broken = () => { throw new Error('broken'); }; f.peer.onClose(ended);
+    f.peer.attach('one', { onScreen: broken, onOutput: broken }); f.peer.attach('two', { onScreen: other, onOutput: other });
+    for (const [kind, sessionId] of [['screen', 'one'], ['output', 'one'], ['output', 'two']] as const) {
+      await f.respond({ type: 'application', route: { kind: 'terminal', sessionId, frameType: kind, pairId: f.pairId }, data: { kind, sessionId, data: 'text', seq: 1 }, mcp: null }, 'application');
+    }
+    await vi.waitFor(() => expect(other).toHaveBeenCalledExactlyOnceWith('text')); expect(ended).not.toHaveBeenCalled(); expect(said).toHaveBeenCalledTimes(2);
+    said.mockRestore(); f.peer.close(); f.runtime.dispose();
+  });
+
   it('delivers the screen before output and stops detached sessions without affecting siblings', async () => {
     const f = await fixture(); f.connection.channel.open(); await f.connecting;
     const frames: string[] = []; const other = vi.fn();

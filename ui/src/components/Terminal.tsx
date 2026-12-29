@@ -22,7 +22,7 @@ import { screenState } from "@/lib/pq/screen-state";
 import { HeldInputNotice } from "./HeldInputNotice";
 import { HarnessIcon } from "./HarnessIcon";
 import { PullRequestLink } from "./PullRequestLink";
-import { SCREEN_REDRAWN, SCREEN_RESET } from "@ftown/protocol/terminal-screen";
+import { readScreen, SCREEN_REDRAWN, SCREEN_RESET } from "@ftown/protocol/terminal-screen";
 import { noteSkippedOutput } from "@/lib/skipped-output-note";
 import { managementSoon } from "@/lib/management-loader";
 import "@xterm/xterm/css/xterm.css";
@@ -243,6 +243,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
   const replayingRef = useRef(false);
 
   const handleOutput = useCallback((data: string) => {
+    if (keptRef.current) { keptRef.current = false; xtermRef.current?.write(SCREEN_RESET); }
     xtermRef.current?.write(data);
   }, []);
 
@@ -250,6 +251,10 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
   const handleScreen = useCallback((data: string) => {
     const term = xtermRef.current;
     if (!term) return;
+    // The computer has nothing left of a program that ended, an older one never has. What the person sees here is more.
+    const { ended, empty } = readScreen(data);
+    if (empty && (ended || endedRef.current) && drawnRef.current) { screenDueRef.current = false; keptRef.current = true; return; }
+    keptRef.current = false;
     if (screenDueRef.current) {
       screenDueRef.current = false;
       if (!data.startsWith(SCREEN_RESET + SCREEN_REDRAWN)) {
@@ -266,6 +271,9 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
 
   /** The computer's screen has been drawn: only then a key can be meant for what is shown. */
   const drawnRef = useRef(false);
+  const endedRef = useRef(false);
+  /** What stands here is from before the computer's last screen, which was empty: it goes with the next output, and nothing is typed for it. */
+  const keptRef = useRef(false);
   /** The next screen is the first one after opening the terminal. */
   const screenDueRef = useRef(false);
   /** The terminal was hidden when it was opened: its size is said as soon as it has one, even if xterm sees no change. */
@@ -313,7 +321,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
     const term = xtermRef.current;
     if (!term || !sessionId || prevSessionIdRef.current === sessionId) return;
     prevSessionIdRef.current = sessionId;
-    drawnRef.current = false;
+    drawnRef.current = keptRef.current = false;
     term.clear();
     term.reset();
     // Output of the session before may still wait to be drawn.
@@ -323,7 +331,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
   useEffect(() => {
     if (!sessionId || !bridgeId || !liveTransport?.showTerminal) return;
     const hide = liveTransport.showTerminal(sessionId, bridgeId, {
-      screen: () => xtermRef.current && drawnRef.current ? screenState(xtermRef.current) : null,
+      screen: () => xtermRef.current && drawnRef.current && !keptRef.current ? screenState(xtermRef.current) : null,
       opening: () => openingRef.current(),
       drawn: done => { xtermRef.current?.write("", done); },
       heldInput: setHeld,
@@ -336,6 +344,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
     return () => { hide(); openedRef.current = false; setHeld(null); setMissed(null); setLoading(false); };
   }, [liveTransport, sessionId, bridgeId]);
   const ended = !isRunning && !offlineNotice;
+  endedRef.current = ended;
   useEffect(() => { if (ended && sessionId) liveTransport?.discardHeld?.(sessionId); }, [ended, liveTransport, sessionId]);
   /** True while a wheel or touch movement is handled: whatever keys it is turned into, nobody typed them. */
   const scrollingRef = useRef(false);

@@ -5,6 +5,7 @@ import { existsSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { EventEmitter } from 'node:events';
 import { SessionStore } from './session-store.js';
+import { TerminalManager } from './terminal-manager.js';
 import { TerminalPump } from './terminal-pump.js';
 import { CentrifugoClient } from './centrifugo-client.js';
 import { SessionController } from './session-controller.js';
@@ -254,4 +255,15 @@ test('failed deletion does not latch retirement or poison later writes', async (
   await f.store.deleteSession(f.session.id);
   await f.store.saveSession(f.session);
   assert.equal(existsSync(f.store.sessionDir(f.session.id)), false);
+});
+
+test('a removed session leaves no last screen behind, and a session that stays keeps it', async t => {
+  const f = await fixture(t), terminals = new TerminalManager();
+  const remove = (onlyIfFinished: boolean) => removeFtownSession({ store: f.store, runner: f.runner as unknown as RemoveFtownSessionDeps['runner'],
+    centrifugo: { publishSessionUpdate: async () => {} } as unknown as CentrifugoClient, userId: 'scratch-user', terminals }, f.session.id, { onlyIfFinished });
+  terminals.write(f.session.id, 'last words'); terminals.end(f.session.id);
+  await new Promise<void>(resolve => terminals.whenParsed(f.session.id, resolve));
+  await f.store.saveSession({ ...f.session, status: 'running' });
+  assert.equal(await remove(true), null); assert.match(terminals.lastScreen(f.session.id), /last words/);
+  assert.ok(await remove(false)); assert.equal(terminals.lastScreen(f.session.id), '');
 });

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import xtermHeadless from '@xterm/headless';
 
-import { SCREEN_REDRAWN } from './protocol/terminal-screen.js';
+import { SCREEN_ENDED, SCREEN_REDRAWN } from './protocol/terminal-screen.js';
 import { SessionStore } from './session-store.js';
 import { TerminalManager } from './terminal-manager.js';
 import { createTerminalOutput, type TerminalOutput, type TerminalOutputDeps } from './terminal-output.js';
@@ -19,6 +19,8 @@ const RESET = '\x1bc';
 interface Harness {
   output: TerminalOutput;
   runner: EventEmitter & { stopAll(): void };
+  /** Sessions whose program runs. */
+  running: Set<string>;
   /** Sessions in tmux, and the redraws asked for. */
   tmux: Set<string>;
   redraws: string[];
@@ -35,11 +37,12 @@ interface Harness {
 }
 
 function makeHarness(overrides: Partial<Pick<TerminalOutputDeps, 'store' | 'terminalManager'>> = {}): Harness {
-  const runner = Object.assign(new EventEmitter(), { stopAll: () => { h.stopAllCalls++; },
+  const runner = Object.assign(new EventEmitter(), { stopAll: () => { h.stopAllCalls++; }, hasEnded: (sessionId: string) => !h.running.has(sessionId),
     redraws: (sessionId: string) => h.tmux.has(sessionId), redraw: (sessionId: string) => { h.redraws.push(sessionId); } });
   const h: Harness = {
     output: undefined as unknown as TerminalOutput,
     runner,
+    running: new Set(['s1']),
     tmux: new Set(),
     redraws: [],
     channel: [],
@@ -92,7 +95,9 @@ function instantEmulator(): TerminalOutputDeps['terminalManager'] {
   const screens = new Map<string, string>();
   return {
     write: (sessionId, data) => { screens.set(sessionId, (screens.get(sessionId) ?? '') + data); },
-    destroy: (sessionId) => { screens.delete(sessionId); },
+    end: (sessionId) => { screens.delete(sessionId); },
+    lastScreen: () => '',
+    forgetLast: () => {},
     serialize: (sessionId) => screens.get(sessionId) ?? '',
     catchUp: () => '',
     whenParsed: (_sessionId, done) => done(),
@@ -357,4 +362,30 @@ test('a program that stops inside a control sequence does not keep the page wait
   h.output.catchUp('s1', screen => { seen.push(screen); });
   await waitUntil(() => seen.length > 0);
   assert.deepEqual(await pageOf(t, seen), ['text ', '', '']);
+});
+
+test('a page that signs on after a program has ended with an error gets its last screen, also in the very moment of the end', async (t) => {
+  const h = makeHarness();
+  t.after(() => h.output.pump.drain());
+  h.emit('$ make\r\nfatal: disk full');
+  h.running.clear(); h.runner.emit('error', 's1', new Error('Process exited with code 1'));
+  h.attachPeer(); // the emulator has not read the last output yet
+  await waitUntil(() => h.peer.length > 0);
+  await waitUntil(() => h.output.pump.isIdle());
+  h.attachPeer();
+  await waitUntil(() => h.peer.length > 1);
+  for (const [kind, screen] of h.peer) { assert.equal(kind, 'screen'); assert.ok(screen.startsWith(RESET + '\x1b]7717;ended\x07')); assert.deepEqual((await pageOf(t, [screen])).slice(0, 2), ['$ make', 'fatal: disk full']); }
+});
+
+test('the last screen is never shown for the program that runs now', async (t) => {
+  const h = makeHarness();
+  t.after(() => h.output.pump.drain());
+  h.emit('old'); h.runner.emit('error', 's1', new Error('Process exited with code 1'));
+  await waitUntil(() => h.output.pump.isIdle());
+  h.attachPeer();
+  await waitUntil(() => h.peer.length > 0);
+  assert.deepEqual(h.peer, [['screen', RESET]]);
+  h.running.clear(); h.runner.emit('starting', 's1'); h.attachPeer(); // gone with the start, not with the first output
+  await waitUntil(() => h.peer.length > 1);
+  assert.deepEqual(h.peer[1], ['screen', `${RESET}\x1b]7717;ended\x07`]);
 });
