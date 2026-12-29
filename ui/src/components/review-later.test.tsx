@@ -49,6 +49,20 @@ it("says when the review could not be loaded: it can be tried again or closed", 
   expect(screen.getByText("The changes")).toBeTruthy();
 });
 
+it("keeps the keyboard on Try again while it loads, asks once, then gives it to the frame of the agent", async () => {
+  render(<div tabIndex={-1} data-testid="frame">{page(true)}</div>); await act(async () => net.asked[0].fail());
+  const again = screen.getByRole("button", { name: "Try again" }); again.focus(); fireEvent.click(again); fireEvent.click(again);
+  expect(net.asked).toHaveLength(2); expect(again.getAttribute("aria-disabled")).toBe("true"); expect(document.activeElement).toBe(again);
+  await act(async () => net.asked[1].come());
+  expect(screen.getByText("The changes")).toBeTruthy(); expect(document.activeElement).toBe(screen.getByTestId("frame"));
+});
+
+it("leaves the keyboard in the terminal when the review comes", async () => {
+  render(<div tabIndex={-1}>{page(true)}</div>); const terminal = screen.getByLabelText("Typed text"); terminal.focus();
+  await act(async () => net.asked[0].come());
+  expect(screen.getByText("The changes")).toBeTruthy(); expect(document.activeElement).toBe(terminal);
+});
+
 it("is the review at once when it came in the meantime", () => {
   const { rerender } = render(page(false)); net.here = net.parts; rerender(page(true));
   expect(screen.getByText("The changes")).toBeTruthy(); expect(screen.queryByText("Loading…")).toBeNull(); expect(net.asked).toHaveLength(0);
