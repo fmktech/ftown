@@ -118,7 +118,8 @@ export function MapPage({ model, actions, look, hidden = false, phone, menu, onA
     event.preventDefault();
   };
 
-  return <div ref={page} className="m2 relative min-h-0 min-w-0 flex-1" data-look={look} style={{ display: hidden ? "none" : "block" }} aria-hidden={hidden} onKeyDown={key}>
+  // Cut off at its edges: the ring of the map would show as a line where a phone's camera leaves room at the sides.
+  return <div ref={page} className="m2 relative overflow-clip min-h-0 min-w-0 flex-1" data-look={look} style={{ display: hidden ? "none" : "block" }} aria-hidden={hidden} onKeyDown={key}>
     {phone ? <PhoneList model={model} actions={actions} onOpenNote={onOpenNote} about={about && <div className="m2-about m2-today">{about}</div>} empty={empty} onShowHidden={() => showHidden()} />
       : <Surface ref={surface} model={model} actions={actions} onOpenNote={onOpenNote} Tile={Tile} ProjectHead={ProjectHead} camera={camera} onCamera={onCamera} last={last} />}
     {!phone && (about || !model.projects.length) && <div className="m2-about m2-today">{about}{!model.projects.length && <div className="m2-nothing">{empty ?? "No agents yet"}</div>}</div>}

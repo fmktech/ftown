@@ -30,10 +30,12 @@ export function TodayHeader({ c, onMap }: { c: DashboardController; onMap: () =>
       className="page-header shrink-0 flex items-center justify-between"
       style={{
         position: "relative", zIndex: 40,
-        height: "calc(44px + env(safe-area-inset-top))",
-        paddingTop: "env(safe-area-inset-top)",
-        paddingLeft: "max(var(--header-side), env(safe-area-inset-left))",
-        paddingRight: "max(var(--header-side), env(safe-area-inset-right))",
+        height: "calc(44px + var(--safe-top))",
+        paddingTop: "var(--safe-top)",
+        // Its ground reaches to both edges, beyond the room that the page leaves free there.
+        marginLeft: "calc(-1 * var(--safe-left))", marginRight: "calc(-1 * var(--safe-right))",
+        paddingLeft: "max(var(--header-side), var(--safe-left))",
+        paddingRight: "max(var(--header-side), var(--safe-right))",
         borderBottom: "1px solid var(--border-muted)",
         background: "linear-gradient(180deg, var(--bg-surface) 0%, var(--bg-base) 100%)",
       }}

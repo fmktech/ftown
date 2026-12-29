@@ -1,6 +1,9 @@
 @import "tailwindcss";
 
 :root {
+  /* What the clock, the camera and the round corners of a phone cover. All 0 in a browser with bars of its own. */
+  --safe-top: env(safe-area-inset-top, 0px); --safe-right: env(safe-area-inset-right, 0px); --safe-bottom: env(safe-area-inset-bottom, 0px); --safe-left: env(safe-area-inset-left, 0px);
+  --free-height: calc(100dvh - var(--safe-top) - var(--safe-bottom)); --free-width: calc(100vw - var(--safe-left) - var(--safe-right));
   color-scheme: dark;
 
   --bg-void: #060608;
@@ -911,7 +914,7 @@ body {
 
 /* Skills of every computer (SkillsPage) */
 /* Wider with many computers, as far as the window allows. */
-.skills-page { width:min(max(76rem,30rem + var(--computers,0) * 6rem),96vw); height:min(56rem,92dvh); max-width:none; max-height:none; margin:auto; padding:0; overflow:hidden; border:1px solid var(--border-muted); border-radius:14px; background:var(--bg-base); color:var(--text-primary); box-shadow:0 22px 76px #0005; }
+.skills-page { width:min(max(76rem,30rem + var(--computers,0) * 6rem),96vw,var(--free-width)); height:min(56rem,92dvh,var(--free-height)); max-width:none; max-height:none; margin:auto; padding:0; overflow:hidden; border:1px solid var(--border-muted); border-radius:14px; background:var(--bg-base); color:var(--text-primary); box-shadow:0 22px 76px #0005; }
 .skills-page[open] { display:flex; flex-direction:column; }
 .skills-page::backdrop { background:#0008; }
 .skills-heading { display:flex; align-items:center; gap:8px; padding:16px 20px 12px; }
@@ -1158,6 +1161,8 @@ body {
 }
 @media (max-width:760px) {
   .skills-page { width:100vw; height:100dvh; border:0; border-radius:0; }
+  /* It fills the screen, and its own heading and end keep free. */
+  dialog.skills-page:modal { inset:0; }
   .skills-heading { padding:max(12px,env(safe-area-inset-top)) 14px 10px; }
   .skills-body[data-details=true] { grid-template-columns:minmax(0,1fr); }
   .skills-body[data-details=true] .skills-main { display:none; }
@@ -1186,7 +1191,7 @@ body {
 }
 
 /* Jump to a session (SessionJump) */
-.jump-dialog { width:min(37rem,calc(100vw - 1.5rem)); max-height:min(34rem,80dvh); margin:12dvh auto auto; padding:0; overflow:hidden; border:1px solid var(--border-strong); border-radius:8px; background:var(--bg-elevated); color:var(--text-primary); box-shadow:var(--shadow-md); font-family:var(--font-mono); }
+.jump-dialog { width:min(37rem,calc(100vw - 1.5rem)); max-height:min(34rem,80dvh); margin:max(0px,12dvh - var(--safe-top)) auto auto; padding:0; overflow:hidden; border:1px solid var(--border-strong); border-radius:8px; background:var(--bg-elevated); color:var(--text-primary); box-shadow:var(--shadow-md); font-family:var(--font-mono); }
 .jump-dialog[open] { display:flex; flex-direction:column; }
 .jump-dialog::backdrop { background:#0008; }
 .jump-dialog kbd { flex-shrink:0; font:inherit; font-size:11px; color:var(--text-muted); }
@@ -1203,3 +1208,9 @@ body {
 .jump-note { padding:10px 16px 4px; font-size:11px; color:var(--text-muted); }
 .jump-notice { position:fixed; z-index:60; right:0; bottom:calc(24px + env(safe-area-inset-bottom)); left:0; display:flex; justify-content:center; pointer-events:none; }
 .jump-notice span { padding:8px 14px; border:1px solid var(--border-strong); border-radius:6px; background:var(--bg-elevated); color:var(--text-primary); font-family:var(--font-mono); font-size:12px; box-shadow:var(--shadow-md); }
+
+/* Nothing to read or to press lies below a phone's clock and camera. iOS writes the clock in white, so the page keeps its dark ground there.
+   Today's page has a header that reaches to the top; the map leaves the whole strip free. */
+.clear-edges { padding-right:var(--safe-right); padding-left:var(--safe-left); }
+.clear-edges[data-map] { padding-top:var(--safe-top); }
+dialog:modal { inset:var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left); }

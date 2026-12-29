@@ -1,5 +1,6 @@
 "use client";
 
+import { safeArea } from "@/lib/safe-area";
 import { useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { contextMenuPanelStyle, menuButtonStyle } from "./ContextMenu";
 import { HeaderTooltip } from "./HeaderTooltip";
@@ -78,11 +79,11 @@ export function SessionBarMenu({ details, ...props }: SessionHeaderActionsProps 
   const measure = () => {
     const rect = button.current!.getBoundingClientRect();
     const view = window.visualViewport;
-    const first = (view?.offsetTop ?? 0) + 8;
+    const safe = safeArea(), first = (view?.offsetTop ?? 0) + safe.top + 8;
     const last = (view ? view.offsetTop + view.height : window.innerHeight) - 8;
     // With an on-screen keyboard there may be no room under the button: move up then, to keep a few entries in view.
     const top = Math.max(first, Math.min(rect.bottom + 4, last - 160));
-    setPlace({ top, right: Math.max(8, window.innerWidth - rect.right + 8), maxHeight: Math.max(0, last - top) });
+    setPlace({ top, right: Math.max(safe.right + 8, window.innerWidth - rect.right + 8), maxHeight: Math.max(0, last - top) });
   };
   useEffect(() => {
     if (!open) return;

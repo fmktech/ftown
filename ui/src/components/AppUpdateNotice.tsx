@@ -89,7 +89,7 @@ export function AppUpdateNotice({ reload = () => window.location.reload(), build
       const rect = event.currentTarget.getBoundingClientRect();
       if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) later();
     }}
-    className="fixed inset-0 m-auto max-h-[90dvh] w-[calc(100%_-_24px)] max-w-sm overflow-y-auto rounded-xl border border-[var(--border-muted)] bg-[var(--bg-surface)] p-4 text-[var(--text-primary)] shadow-2xl backdrop:bg-black/70">
+    className="fixed inset-0 m-auto max-h-[min(90dvh,var(--free-height))] w-[calc(100%_-_24px)] max-w-sm overflow-y-auto rounded-xl border border-[var(--border-muted)] bg-[var(--bg-surface)] p-4 text-[var(--text-primary)] shadow-2xl backdrop:bg-black/70">
     <h2 id={titleId} className="text-base font-semibold">App update available</h2>
     <p id={descriptionId} className="mt-3 text-sm">A new version is ready. Reloading reconnects the terminal; unsent dialog input may be lost.</p>
     <div className="mt-4 flex flex-wrap justify-end gap-2">

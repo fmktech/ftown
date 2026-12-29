@@ -100,7 +100,7 @@ export function HandoffDialog({
     <div
       role="presentation"
       onMouseDown={onClose}
-      style={{ position: "fixed", inset: 0, zIndex: 80, background: "rgba(0,0,0,0.45)", display: "flex", alignItems: "center", justifyContent: "center", padding: 12 }}
+      style={{ position: "fixed", inset: 0, zIndex: 80, background: "rgba(0,0,0,0.45)", display: "flex", alignItems: "center", justifyContent: "center", padding: "max(12px, var(--safe-top)) max(12px, var(--safe-right)) max(12px, var(--safe-bottom)) max(12px, var(--safe-left))" }}
     >
       <form
         role="dialog"
@@ -108,7 +108,7 @@ export function HandoffDialog({
         aria-label="Hand off session"
         onMouseDown={(event) => event.stopPropagation()}
         onSubmit={(event) => { void submit(event); }}
-        style={{ width: "min(28rem, calc(100vw - 24px))", maxHeight: "calc(100vh - 24px)", overflow: "auto", background: "var(--bg-elevated, var(--bg-base))", color: "var(--text-primary)", border: "1px solid var(--border-subtle)", borderRadius: 10, padding: 16, display: "flex", flexDirection: "column", gap: 12 }}
+        style={{ width: "min(28rem, calc(100vw - 24px))", maxHeight: "min(100vh - 24px, var(--free-height))", overflow: "auto", background: "var(--bg-elevated, var(--bg-base))", color: "var(--text-primary)", border: "1px solid var(--border-subtle)", borderRadius: 10, padding: 16, display: "flex", flexDirection: "column", gap: 12 }}
       >
         <div style={{ fontSize: 14, fontWeight: 600 }}>Hand off {sessionName}</div>
         <p style={{ margin: 0, fontSize: 12, color: "var(--text-muted)" }}>

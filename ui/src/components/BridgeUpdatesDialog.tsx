@@ -77,7 +77,7 @@ export function BridgeUpdatesDialog({ open, name, view, onClose, onCheck, onUpda
     {status?.requiredNodeEngine && <div className="flex flex-wrap justify-between gap-x-4"><dt>Required Node</dt><dd className="break-all font-[family-name:var(--font-mono)] text-[var(--text-primary)]">{status.requiredNodeEngine}</dd></div>}
   </>;
   return <dialog ref={ref} aria-labelledby={title} onCancel={event => { event.preventDefault(); onClose(); }} onClick={event => { if (event.target === event.currentTarget) onClose(); }}
-    className="fixed inset-0 m-auto max-h-[calc(100dvh_-_32px)] w-[calc(100%_-_32px)] max-w-[480px] overflow-y-auto rounded-xl border border-[var(--border-muted)] bg-[var(--bg-surface)] p-0 font-[family-name:var(--font-sans)] text-[var(--text-primary)] shadow-2xl backdrop:bg-black/70">
+    className="fixed inset-0 m-auto max-h-[calc(var(--free-height)_-_32px)] w-[calc(var(--free-width)_-_32px)] max-w-[480px] overflow-y-auto rounded-xl border border-[var(--border-muted)] bg-[var(--bg-surface)] p-0 font-[family-name:var(--font-sans)] text-[var(--text-primary)] shadow-2xl backdrop:bg-black/70">
     <div className="p-5 text-sm leading-[1.5] sm:p-6">
       <header className="flex items-start justify-between gap-3">
         <div className="min-w-0"><h2 id={title} className="text-lg font-semibold leading-6">ftown updates</h2><p className="mt-1 break-words text-xs text-[var(--text-muted)]">{name}</p></div>
