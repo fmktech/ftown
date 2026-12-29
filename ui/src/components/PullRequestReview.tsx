@@ -1,5 +1,6 @@
 "use client";
 
+import { useOwnId } from "@/lib/own-id";
 import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
 import type { Session } from "@/types";
 import type { MessageClient } from "@/lib/message-client";
@@ -38,6 +39,7 @@ export function PullRequestReview({ session, computerName, client, userId, visib
   const pr = parsePullRequestUrl(session?.pullRequestUrl);
   const checks = usePullRequestStatus(pr?.url ?? "");
   const [now, setNow] = useState(() => Date.now());
+  const own = useOwnId();
   const [section, setSection] = useState<ReviewSection>("files");
   useEffect(() => {
     if (!visible) return;
@@ -53,9 +55,9 @@ export function PullRequestReview({ session, computerName, client, userId, visib
     event.preventDefault();
     const next: ReviewSection = section === "files" ? "description" : "files";
     setSection(next);
-    document.getElementById(TAB_IDS[next])?.focus();
+    document.getElementById(own(TAB_IDS[next]))?.focus();
   };
-  return <section id="session-review-panel" role="tabpanel" aria-label="PR review" hidden={!visible} className="session-review-pane pr-review-root">
+  return <section id={own("session-review-panel")} role="tabpanel" aria-label="PR review" hidden={!visible} className="session-review-pane pr-review-root">
     <ReviewHeader metadata={state.kind === "ready" ? state.metadata : null} pullRequest={pr} checks={checks} refreshing={state.kind === "ready" && state.refreshing} canRefresh={canRefresh} expanded={expanded} now={now} onRefresh={refresh} onToggleExpand={onExpand} onClose={onClose} />
     {state.kind === "ready" ? <>
       {state.refreshFailed && <div className="pr-review-banner" role="status">
@@ -63,10 +65,10 @@ export function PullRequestReview({ session, computerName, client, userId, visib
         <button type="button" className="btn-ghost pr-review-button" onClick={refresh}>Retry</button>
       </div>}
       <div className="pr-review-sections" role="tablist" aria-label={REVIEW_LABELS.sections}>
-        <button type="button" role="tab" id={TAB_IDS.files} className="pr-review-section-tab" aria-selected={section === "files"} aria-controls="pr-review-section-panel" tabIndex={section === "files" ? 0 : -1} onClick={() => setSection("files")} onKeyDown={onTabKeyDown}>{REVIEW_LABELS.filesTab} <span className="pr-review-count">{parsed ? parsed.files.length : state.metadata.changedFiles}</span></button>
-        <button type="button" role="tab" id={TAB_IDS.description} className="pr-review-section-tab" aria-selected={section === "description"} aria-controls="pr-review-section-panel" tabIndex={section === "description" ? 0 : -1} onClick={() => setSection("description")} onKeyDown={onTabKeyDown}>{REVIEW_LABELS.descriptionTab}</button>
+        <button type="button" role="tab" id={own(TAB_IDS.files)} className="pr-review-section-tab" aria-selected={section === "files"} aria-controls={own("pr-review-section-panel")} tabIndex={section === "files" ? 0 : -1} onClick={() => setSection("files")} onKeyDown={onTabKeyDown}>{REVIEW_LABELS.filesTab} <span className="pr-review-count">{parsed ? parsed.files.length : state.metadata.changedFiles}</span></button>
+        <button type="button" role="tab" id={own(TAB_IDS.description)} className="pr-review-section-tab" aria-selected={section === "description"} aria-controls={own("pr-review-section-panel")} tabIndex={section === "description" ? 0 : -1} onClick={() => setSection("description")} onKeyDown={onTabKeyDown}>{REVIEW_LABELS.descriptionTab}</button>
       </div>
-      <div className="pr-review-main" id="pr-review-section-panel" role="tabpanel" aria-labelledby={TAB_IDS[section]}>
+      <div className="pr-review-main" id={own("pr-review-section-panel")} role="tabpanel" aria-labelledby={own(TAB_IDS[section])}>
         {section === "files" ? (parsed ? <FilesView diff={parsed} viewedScopeKey={`${state.metadata.url}@${state.metadata.headOid}`} /> : <RawDiff diff={state.diff} />) : <div className="pr-review-description">
           {state.metadata.body.trim() ? <div className="pr-review-body">{state.metadata.body}</div> : <p className="pr-review-empty-note">No description provided.</p>}
         </div>}
