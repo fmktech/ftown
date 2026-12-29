@@ -103,6 +103,24 @@ test("a reload brings both back, and what is typed while the right one opens rea
   });
 });
 
+test("after Rerun the keyboard is in the new terminal of that side, on the map and on today's page", async ({ page }) => {
+  test.setTimeout(240_000);
+  const [fig, plum] = names("Fig", "Plum"), again = page.getByRole("button", { name: /^Rerun/ }).filter({ visible: true }).first();
+  await loginWorkspace(page, { bridge: "writer" });
+  await withShells([fig, plum], async () => {
+    await page.getByText(fig, { exact: true }).filter({ visible: true }).first().click();
+    await prompt(page, fig); await into(page, fig);
+    await page.keyboard.type("exit\n"); await again.click({ timeout: 45_000 });
+    await hasKeyboard(page, fig); await page.keyboard.type("echo list-$((40+2))\n");
+    await expect.poll(() => text(page, fig), { timeout: 45_000 }).toContain("list-42");
+    await pair(page, fig, plum);
+    await page.keyboard.type("exit\n"); await again.click({ timeout: 45_000 });
+    await hasKeyboard(page, plum); await page.keyboard.type("echo map-$((40+2))\n");
+    await expect.poll(() => text(page, plum), { timeout: 45_000 }).toContain("map-42");
+    expect(await text(page, fig)).not.toContain("map-");
+  });
+});
+
 test("without a line: each letter waits for its own agent, and closing asks first", async ({ page }) => {
   test.setTimeout(240_000);
   const broker = await controlBroker(page), direct = await controlDirect(page), [fig, plum] = names("Fig", "Plum");
