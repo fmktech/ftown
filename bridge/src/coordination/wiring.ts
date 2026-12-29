@@ -1,7 +1,7 @@
 import type { Activity, AttentionItem } from '../attention-events.js';
 import type { PullRequestState } from '../pull-request-status-protocol.js';
 import type { MailMessage, Session } from '../types.js';
-import { escalateOrphanedParentItems as sweepOrphanedParentItems, escalateParentChildren, managerKey, type EscalateParentChildrenDeps, type ManagerAnswer, type ManagerFailures } from './attention-routing.js';
+import { escalateOrphanedParentItems as sweepOrphanedParentItems, escalateParentChildren, managerKey, type EscalateOrphanedParentItemsDeps, type ManagerAnswer, type ManagerFailures } from './attention-routing.js';
 import { BoardService } from './board.js';
 import { CardStore } from './card-store.js';
 import type { AttentionRoute, AttentionRoutingFields } from './contract-b.js';
@@ -73,7 +73,7 @@ export interface CoordinationDeps {
   onAttentionEscalated?: (sessionId: string, item: AttentionItem) => void;
   /** Queues mail into a local parent's inbox. Without it children's card changes are not pushed. */
   mailParent?: (parent: Session, body: Record<string, unknown>) => Promise<{ ok: boolean; error?: string }>;
-  /** Extra parent liveness probe for child update mail (e.g. the runner still holds it). */
+  /** Whether the program of a manager on this computer runs or is being started. Its saved status alone can be out of date. */
   parentAlive?: (parent: Session) => boolean;
   /** Timer seams for the child update batch window (tests). */
   schedule?: (fn: () => void, ms: number) => unknown;
@@ -204,11 +204,12 @@ export function createCoordination(deps: CoordinationDeps): Coordination {
     now: deps.now,
   });
 
-  function routingDeps(): EscalateParentChildrenDeps | undefined {
+  function routingDeps(): EscalateOrphanedParentItemsDeps | undefined {
     if (!deps.attention.listRouted || !deps.attention.setRoute) return undefined;
     return {
       listSessions: () => deps.store.listSessions(),
       remoteParentRunning: deps.remoteParentRunning,
+      isParentRunning: deps.parentAlive,
       attention: {
         listRouted: (id) => deps.attention.listRouted!(id),
         setRoute: (id, eventId, fields, expectRoute) => deps.attention.setRoute!(id, eventId, fields, expectRoute),

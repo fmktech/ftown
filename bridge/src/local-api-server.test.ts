@@ -18,7 +18,7 @@ import { MailStore } from './mail-store.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { ProviderAuthMissingError, WorkingDirMissingError } from './create-ftown-session.js';
+import { createFtownSession, ProviderAuthMissingError, relaunchFtownSession, WorkingDirMissingError } from './create-ftown-session.js';
 import { buildSessionCommand } from './agent-commands.js';
 import {
   LocalApiServer as BaseLocalApiServer,
@@ -33,7 +33,7 @@ import { SessionController } from './session-controller.js';
 import { PreviewChatStore } from './preview-chat.js';
 import type { CentrifugoClient } from './centrifugo-client.js';
 import type { CreateFtownSessionDeps } from './create-ftown-session.js';
-import type { ProcessRunner } from './claude-runner.js';
+import { ProcessRunner, START_MAX_MS } from './claude-runner.js';
 import type { MailMessage, Session } from './types.js';
 import type { BridgeSecurityInfo, VerifiedApplication } from './security/protocol.js';
 import type { PortForwardReply } from './port-forward-protocol.js';
@@ -1400,6 +1400,7 @@ describe('LocalApiServer coordination routes and attention tree events (via disp
       onAttentionEscalated: (sessionId, item) => {
         server.publishHumanAttention(sessionId, item);
       },
+      parentAlive: (parent) => server.managerAlive(parent),
     });
     server.setCoordination(coordination);
     server.setSecurity(
@@ -2171,6 +2172,117 @@ describe('LocalApiServer coordination routes and attention tree events (via disp
     assert.equal(f.pushes.includes(`question:${event.id}`), true);
     const after = await f.call('GET', '/api/sessions/root-1/attention/routed', undefined, undefined, 'root-1');
     assert.deepEqual(after.body.items, []);
+  });
+
+  it('leaves a question with a manager whose program is still being started, and gives it to the human when the start fails', async (t) => {
+    const f = await coordFixture(t);
+    let started!: () => void, failed!: (error: Error) => void;
+    const runner = new ProcessRunner({
+      createTmuxSession: () => new Promise<void>((resolve, reject) => { started = resolve; failed = reject; }),
+      spawn: () => ({ pid: 1, onData: () => ({ dispose() {} }), onExit: () => ({ dispose() {} }), write() {}, kill() {} }) as never,
+    });
+    runner.getPreferredRuntime = () => 'tmux';
+    runner.on('error', () => {});
+    f.server.setDependencies(f.store, runner, {} as CentrifugoClient, 'user-1');
+    const ask = async (title: string) => ((await f.call('POST', '/api/sessions/child-a/attention', { title, message: title })).body.event as AttentionItem);
+    const check = async () => (await f.call('GET', '/api/sessions/root-1/running?for=manager-check')).body.running;
+    const settled = () => new Promise<void>(resolve => { setImmediate(resolve); });
+    assert.equal((await ask('Before')).route, undefined, 'without a program the question goes to the human');
+    assert.equal(await check(), false);
+
+    runner.run('root-1', 'manager');
+    assert.equal(runner.isRunning('root-1'), false, 'the program is not attached yet');
+    const early = await ask('Early');
+    assert.equal(early.route, 'parent');
+    assert.equal((await f.mail.listUndelivered('root-1')).length, 1, 'the mail waits for the manager');
+    assert.equal(await check(), true, 'another computer hears the same');
+    await f.coordination.escalateOrphanedParentItems({ remote: false });
+    assert.equal((await f.attention.waitForItem('child-a', early.id, 0)).route, 'parent', 'the periodic check leaves it there');
+    started();
+    await settled();
+    assert.equal(runner.isRunning('root-1'), true);
+    assert.equal((await ask('Attached')).route, 'parent');
+
+    runner.run('root-1', 'manager');
+    const lost = await ask('Lost');
+    assert.equal(lost.route, 'parent');
+    failed(new Error('no tmux'));
+    await settled();
+    await f.coordination.escalateOrphanedParentItems({ remote: false });
+    assert.equal((await f.attention.waitForItem('child-a', lost.id, 0)).route, 'human', 'a start that failed is not waited for');
+
+    runner.run('root-1', 'manager');
+    runner.stop('root-1');
+    assert.equal((await ask('Stopped')).route, undefined, 'a start that is being stopped is not waited for');
+    started();
+    await settled();
+  });
+
+  it('gives a question to the human when its manager was saved as running and never started, or its start hangs', async (t) => {
+    const f = await coordFixture(t);
+    let now = 0;
+    const runner = new ProcessRunner({ createTmuxSession: () => new Promise<void>(() => {}), now: () => now });
+    runner.getPreferredRuntime = () => 'tmux';
+    f.server.setDependencies(f.store, runner, {} as CentrifugoClient, 'user-1');
+    const ask = async (title: string) => ((await f.call('POST', '/api/sessions/child-a/attention', { title, message: title })).body.event as AttentionItem);
+    const sweep = () => f.coordination.escalateOrphanedParentItems({ remote: false });
+    const routeOf = async (item: AttentionItem) => (await f.attention.waitForItem('child-a', item.id, 0)).route;
+    const run = runner.run.bind(runner);
+    let asked: AttentionItem | undefined, questions = 0;
+    const factory = {
+      store: f.store, runner, userId: 'user-1', bridgeId: 'bridge-1', hookPort: 0, hookToken: '', notifyScriptPath: '', wireTerminalInput() {},
+      // Told between the save and the start: here a child asks.
+      centrifugo: { publishSessionUpdate: async (_user: string, manager: Session) => {
+        await f.store.saveSession({ ...(await f.store.loadSession('child-a'))!, parentSessionId: manager.id });
+        asked = await ask(`Question ${++questions}`);
+      } },
+    } as unknown as CreateFtownSessionDeps;
+    const start = {
+      new: () => createFtownSession(factory, { projectName: 'App', shellType: 'claude', command: 'manager', workingDir: tmpdir() }),
+      again: () => relaunchFtownSession(factory, { ...f.root, status: 'error', command: 'manager' }, 'retry'),
+    };
+    for (const how of ['new', 'again'] as const) {
+      runner.run = () => { throw new Error('refused'); };
+      await assert.rejects(start[how](), /refused/);
+      assert.equal(asked!.route, 'parent', `${how}: saved, and its start is under way`);
+      assert.equal((await f.store.loadSession(asked!.routedTo!))?.status, 'running', 'no exit event will come');
+      await sweep();
+      assert.equal(await routeOf(asked!), 'human', `${how}: a start that threw`);
+      assert.equal((await sweep()).length, 0, 'told once');
+
+      runner.run = run;
+      await start[how]();
+      now += START_MAX_MS - 1;
+      await sweep();
+      assert.equal(await routeOf(asked!), 'parent', `${how}: still starting`);
+      now += 1;
+      await sweep();
+      assert.equal(await routeOf(asked!), 'human', `${how}: a start that hangs`);
+    }
+    assert.equal((await ask('After')).route, undefined);
+  });
+
+  it('delivers the question to the manager once its program is there', { timeout: 60_000 }, async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    let now = 0;
+    t.mock.method(performance, 'now', () => now);
+    const f = await coordFixture(t);
+    let started!: () => void;
+    const written: string[] = [];
+    const runner = new ProcessRunner({
+      createTmuxSession: () => new Promise<void>(resolve => { started = resolve; }),
+      spawn: () => ({ pid: 1, onData: () => ({ dispose() {} }), onExit: () => ({ dispose() {} }), write: (data: string) => { written.push(data); }, kill() {} }) as never,
+    });
+    runner.getPreferredRuntime = () => 'tmux';
+    f.server.setDependencies(f.store, runner, {} as CentrifugoClient, 'user-1');
+    const later = async () => { now += 5000; t.mock.timers.tick(5000); await new Promise<void>(resolve => { setImmediate(resolve); }); };
+    runner.run('root-1', 'manager');
+    assert.equal((await f.call('POST', '/api/sessions/child-a/attention', { title: 'Early', message: 'Early' })).status, 200);
+    for (let i = 0; i < 40; i++) await later();
+    assert.deepEqual(written, [], 'nobody to tell yet');
+    started();
+    while (!written.length) await later();
+    assert.match(written.join(''), /mail/i);
   });
 
   it('answers a manager check 503 while a session may still be restored, and never after that', { timeout: 60_000 }, async (t) => {

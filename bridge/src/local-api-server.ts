@@ -1108,6 +1108,14 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
 
   private restoring?: symbol;
 
+  /** Its program runs, or is being started: mail to it waits in its inbox, and it is told when it is ready. */
+  canReceive(sessionId: string): boolean {
+    return !!this.runner && (this.runner.isRunning(sessionId) || !!this.runner.isStarting?.(sessionId));
+  }
+
+  /** Whether questions and news can stay with this manager on this computer. */
+  managerAlive(manager: Session): boolean { return this.canReceive(manager.id) || this.mayBeRestored(manager); }
+
   /** The session has no process yet, but this bridge may still bring it back after a restart. */
   mayBeRestored(session: Pick<Session, 'id' | 'status'>): boolean {
     return !!this.restoring && !this.runner?.isRunning(session.id) && (session.status === 'running' || session.status === 'pending');
@@ -1173,7 +1181,7 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
     let parentRunning = !!parent && parent.status === 'running';
     if (parent && (parentRunning || (parent.status === 'pending' && parent.bridgeId !== child.bridgeId))) {
       if (parent.bridgeId === child.bridgeId) {
-        if (typeof this.runner?.isRunning === 'function') parentRunning = this.runner.isRunning(parent.id);
+        if (typeof this.runner?.isRunning === 'function') parentRunning = this.canReceive(parent.id);
       } else {
         try {
           const reply = await this.peerControl!.http(parent.bridgeId, 'GET', '/api/sessions/' + encodeURIComponent(parent.id) + '/running?for=manager-check', undefined, 6_000);
@@ -2979,8 +2987,9 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
         return;
       }
 
-      const running = this.runner ? this.runner.isRunning(sessionId) : false;
-      if (url.searchParams.get('for') === 'manager-check' && this.mayBeRestored(session)) {
+      const managerCheck = url.searchParams.get('for') === 'manager-check';
+      const running = managerCheck ? this.canReceive(sessionId) : this.runner ? this.runner.isRunning(sessionId) : false;
+      if (managerCheck && this.mayBeRestored(session)) {
         jsonResponse(res, 503, { error: RESTORING });
         return;
       }

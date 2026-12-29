@@ -73,6 +73,9 @@ interface ProcessGeneration {
 export const NAME_LIMIT_MS = 5000;
 export const NAME_LIMIT_CHARS = 1024 * 1024;
 
+/** So long a program may take to start before nobody waits for it. */
+export const START_MAX_MS = 60_000;
+
 export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
   private readonly activeProcesses: Map<string, IPty> = new Map();
   private readonly faulty = new WeakSet<IPty>();
@@ -86,6 +89,8 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
   private readonly generations = new Map<string, ProcessGeneration>();
   /** How often a terminal was started under a session's id; attaching again to the same one does not count. */
   private readonly starts = new Map<string, number>();
+  /** Programs that are being started, and since when. */
+  private readonly startsBegun = new Map<string, { at: number }>();
   /** A tmux generation can attach multiple clients; track each PTY's exit. */
   private readonly exitedProcesses = new WeakSet<IPty>();
   /** Last client-requested size, so tmux reattach does not snap back to creation-time size. */
@@ -95,6 +100,7 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
     spawn?: typeof pty.spawn;
     createTmuxSession?: typeof createTmuxSession;
     tmuxRunName?: typeof tmuxRunName;
+    now?: () => number;
   } = {}) {
     super();
   }
@@ -117,6 +123,7 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
     const generation: ProcessGeneration = { stopping: false, detachOnly: false };
     this.generations.set(sessionId, generation);
     this.starts.set(sessionId, this.startOf(sessionId) + 1);
+    this.expectStart(sessionId);
     this.activeProcesses.delete(sessionId);
     this.lastSizes.delete(sessionId);
     const run = randomUUID();
@@ -211,6 +218,7 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
   }
 
   stop(sessionId: string): boolean {
+    this.startsBegun.delete(sessionId);
     const proc = this.activeProcesses.get(sessionId);
     const isTmux = this.runtimes.get(sessionId) === 'tmux';
     const generation = this.generations.get(sessionId);
@@ -334,6 +342,24 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
     return this.activeProcesses.has(sessionId);
   }
 
+  /**
+   * Its program is being started and is not attached yet: from `expectStart` or `run` until it is there, has failed or is stopped.
+   * After START_MAX_MS a start that hangs counts as failed.
+   */
+  isStarting(sessionId: string): boolean {
+    const start = this.startsBegun.get(sessionId);
+    return start !== undefined && !this.activeProcesses.has(sessionId) && this.now() - start.at < START_MAX_MS;
+  }
+
+  /** Call it before the session is saved as running. The returned function ends it, for a start that never gets to `run`. */
+  expectStart(sessionId: string): () => void {
+    const start = { at: this.now() };
+    this.startsBegun.set(sessionId, start);
+    return () => { if (this.startsBegun.get(sessionId) === start) this.startsBegun.delete(sessionId); };
+  }
+
+  private now(): number { return (this.dependencies.now ?? (() => performance.now()))(); }
+
   private killTmuxSessionLogged(sessionId: string): void {
     void killTmuxSession(sessionId).then((killed) => {
       if (!killed && hasTmuxSession(sessionId)) {
@@ -391,6 +417,7 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
     } catch (err) {
       if (this.generations.get(sessionId) !== generation) return;
       const wasStopping = generation.stopping;
+      this.startsBegun.delete(sessionId);
       this.generations.delete(sessionId);
       this.runtimes.delete(sessionId);
       this.lastSizes.delete(sessionId);
@@ -440,6 +467,7 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
       console.log(`[ProcessRunner] Attached to tmux session ${tmuxSessionName(sessionId)}, client pid: ${proc.pid}`);
     } catch (err) {
       if (this.generations.get(sessionId) !== generation) return;
+      this.startsBegun.delete(sessionId);
       this.generations.delete(sessionId);
       this.runtimes.delete(sessionId);
       this.lastSizes.delete(sessionId);
@@ -449,6 +477,7 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
     }
 
     this.activeProcesses.set(sessionId, proc);
+    this.startsBegun.delete(sessionId);
     this.runtimes.set(sessionId, 'tmux');
 
     const current = (): boolean => this.generations.get(sessionId) === generation && this.activeProcesses.get(sessionId) === proc;
@@ -532,6 +561,7 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
       console.log(`[ProcessRunner] Process spawned, pid: ${proc.pid}`);
     } catch (err) {
       if (this.generations.get(sessionId) !== generation) return;
+      this.startsBegun.delete(sessionId);
       this.generations.delete(sessionId);
       this.runtimes.delete(sessionId);
       console.error(`[ProcessRunner] Failed to spawn process:`, err);
@@ -540,6 +570,7 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
     }
 
     this.activeProcesses.set(sessionId, proc);
+    this.startsBegun.delete(sessionId);
     this.runtimes.set(sessionId, 'direct');
 
     proc.onData((data: string) => {

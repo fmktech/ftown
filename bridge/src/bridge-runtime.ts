@@ -902,7 +902,7 @@ program
         localApiServer.publishHumanAttention(sessionId, item);
       },
       mailParent: (parent, body) => localApiServer.acceptSessionMail(parent, body),
-      parentAlive: (parent) => runner.isRunning(parent.id) || localApiServer.mayBeRestored(parent),
+      parentAlive: (parent) => localApiServer.managerAlive(parent),
     });
     partialStartup.push(() => coordination.childUpdates?.stop());
     const sessionBoard: SessionBoardSource = {
