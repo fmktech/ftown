@@ -46,6 +46,11 @@ it("keeps the old screen while the computer is away, until the new one is drawn"
   await next.screen("$ test"); expect(s.text()).toContain("test"); expect(s.text()).not.toContain("make");
 });
 
+it("carries a sign while what is typed goes out at once", async () => {
+  const s = await open("$ "), sign = () => s.container.querySelectorAll("[data-takes-input]").length; expect(sign()).toBe(1);
+  s.cut(); expect(sign()).toBe(0); s.show(OFFLINE); const next = s.back(); expect(sign()).toBe(0); await next.screen("$ "); expect(sign()).toBe(1);
+});
+
 it("shows each line once after a reconnect, also those above the screen", async () => {
   const lines = Array.from({ length: 80 }, (_, i) => `line-${i};`).join("\r\n"), s = await open(lines);
   for (let i = 0; i < 3; i++) { s.cut(); if (i % 2) s.show(OFFLINE); await s.back().screen(lines + "\r\nmore;"); }

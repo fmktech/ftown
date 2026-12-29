@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, renderHook, screen } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { OwnIds } from "@/lib/own-id";
 import { useOpenAgent } from "@/hooks/dashboard/useOpenAgent";
 import { useSideState } from "@/hooks/dashboard/useSide";
@@ -104,4 +104,42 @@ it.each([["other", false], ["own", true]])("an item that opens by itself takes t
   await act(async () => { rerender(<>{side("Fig", "")}{side("Plum", "b-", "ask-Plum-worker")}</>); });
   const item = screen.getByTestId("Plum").querySelector("[data-child-item]"); expect(item?.hasAttribute("hidden")).toBe(false);
   expect(document.activeElement === place).toBe(!own); if (own) expect(document.activeElement).toBe(item);
+});
+
+describe("after Rerun", () => {
+  /** One side with a finished agent; `goes` tells the page what the computer says about it. */
+  function finished(id: string, isDesktop = true) {
+    const focus = vi.fn(), retrySession = vi.fn(), rows = (status: Session["status"]) => [agent("Fig", { status }), agent("Plum", { status })];
+    const input = { inbox: [], inboxRef: { current: [] }, inboxOpen: false, isDesktop, describeClosed: () => null, previewDismissal: { isDismissed: () => false, setPreviewDismissed: vi.fn() }, offlineBridges: new Map(), bridgeIdentities: new Map(),
+      workspaceById: undefined, transport: null, requestStop: vi.fn(), retrySession, markInterruptIdle: vi.fn() };
+    const { result, rerender } = renderHook(({ status, open }: { status: Session["status"]; open: string }) => {
+      const side = useSideState();
+      side.terminalRef.current = { focus, refit: vi.fn() } as unknown as typeof side.terminalRef.current;
+      return useOpenAgent({ ...input, sessions: rows(status), side, selectedSessionId: open });
+    }, { initialProps: { status: "completed" as Session["status"], open: id } });
+    return { focus, retrySession, goes: (status: Session["status"], open = id) => rerender({ status, open }), rerun: () => act(() => { fireEvent.click(document.body); result.current.sessionActionProps!.onRelaunch(); }) };
+  }
+
+  it("the terminal of that side gets the keyboard once, when the agent runs, and the other side never", () => {
+    const a = finished("Fig"), b = finished("Plum");
+    b.rerun(); expect(b.retrySession).toHaveBeenCalledExactlyOnceWith("Plum");
+    b.goes("completed"); b.goes("pending"); expect(b.focus).not.toHaveBeenCalled();
+    a.goes("running"); b.goes("running"); expect(b.focus).toHaveBeenCalledOnce();
+    b.goes("completed"); b.goes("running"); expect(b.focus).toHaveBeenCalledOnce(); expect(a.focus).not.toHaveBeenCalled();
+  });
+  it("also when the first try fails and it runs later", () => {
+    const a = finished("Fig"); a.rerun(); a.goes("error"); expect(a.focus).not.toHaveBeenCalled(); a.goes("running"); expect(a.focus).toHaveBeenCalledOnce();
+  });
+  it.each([["typed", () => fireEvent.keyDown(document.body, { key: "a" })], ["clicked", () => fireEvent.click(document.body)], ["touched", () => fireEvent.pointerDown(document.body)]])("not when the person has %s since", (_, does) => {
+    const a = finished("Fig"); a.rerun(); does(); a.goes("running"); expect(a.focus).not.toHaveBeenCalled();
+  });
+  it("not when another agent stands there by then, nor when the first one comes back", () => {
+    const a = finished("Fig"); a.rerun(); a.goes("completed", "Plum"); a.goes("running", "Plum"); a.goes("running"); expect(a.focus).not.toHaveBeenCalled();
+  });
+  it.each(["iframe", "dialog", "div"])("not when the focus is in an open %s", kind => {
+    const a = finished("Fig"), other = document.body.appendChild(document.createElement(kind)); a.rerun();
+    if (kind !== "iframe") { other.setAttribute(...(kind === "dialog" ? ["open", ""] : ["role", "dialog"]) as [string, string]); other.append(document.createElement("button")); (other.firstElementChild as HTMLElement).focus(); } else { other.tabIndex = 0; other.focus(); }
+    expect(document.activeElement).not.toBe(document.body); a.goes("running"); expect(a.focus).not.toHaveBeenCalled(); other.remove();
+  });
+  it("not on a phone: no keys come up", () => { const a = finished("Fig", false); a.rerun(); a.goes("running"); expect(a.focus).not.toHaveBeenCalled(); });
 });
