@@ -10,7 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import jwt from 'jsonwebtoken';
 import { cleanup as cleanupRtc, PeerConnection } from 'node-datachannel';
 import { freePort } from '../free-port.test.js';
-import { listenForLibraryFault, openDespiteLibraryFault } from '../library-fault.test.js';
+import { connectInOrder, listenForLibraryFault, openDespiteLibraryFault } from '../library-fault.test.js';
 import { waitUntil } from '../wait-until.test.js';
 import { BROWSER_SESSION_CHANNEL, createBrowserRtcAnswerer } from './browser-rtc.js';
 import type { ByteCarrier } from './pq/carrier.js';
@@ -228,8 +228,7 @@ test('writer approval, replica sessions and independent live revocation over a r
       if (state === 'complete') resolve(pc.localDescription()!.sdp);
     }));
     const dc = pc.createDataChannel(BROWSER_SESSION_CHANNEL, {});
-    const sdp = await two.offerDirect(await gathered, true);
-    pc.setRemoteDescription(sdp, 'answer');
+    await connectInOrder(pc, await gathered, async sdp => ({ sdp: await two.offerDirect(sdp, true) }));
     await waitUntil(() => dc.isOpen() || ['failed', 'closed'].includes(pc.state()));
     if (!dc.isOpen()) {
       // Until then the failed one takes one of the places of this device.

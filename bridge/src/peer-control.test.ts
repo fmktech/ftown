@@ -45,6 +45,7 @@ import { parseMailInput } from './mail-delivery.js';
 import { SessionStore } from './session-store.js';
 import type { ProcessRunner } from './process-runner.js';
 import type { CentrifugoClient } from './centrifugo-client.js';
+import { applyAnswer, withoutAddresses } from './library-fault.test.js';
 import { append, bridge, NOW, T0, world, type Chain, type World } from './peer-fixtures.test.js';
 import { PeerLinkError, PeerLinks, peerLinkChannel, type ExchangeWait, type LinkDataChannel, type LinkPeerConnection, type PeerDialResult } from './peer-link.js';
 
@@ -747,7 +748,7 @@ for (const path of ['WebRTC', 'LAN cold restart'] as const) test(`two paired bri
         // IPv4 loopback only: on macOS a default dual-stack bind can share a port with another process (see browser-rtc.test.ts).
         const pc = new PeerConnection(name, { iceServers: [], bindAddress: '127.0.0.1' });
         return {
-          setRemoteDescription: (sdp, type) => pc.setRemoteDescription(sdp, type as 'offer' | 'answer'),
+          setRemoteDescription: (sdp, type) => type === 'answer' ? applyAnswer(pc, sdp) : pc.setRemoteDescription(withoutAddresses(sdp), 'offer'),
           localDescription: () => pc.localDescription(),
           createDataChannel: label => {
             const channel = pc.createDataChannel(label);
