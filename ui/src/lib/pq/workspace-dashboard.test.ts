@@ -9,6 +9,7 @@ import { CHECKING_AFTER_MS, WorkspaceDashboard } from './workspace-dashboard';
 import { LocalBrowserClient } from '../local-browser-client';
 import { SecureEndpointRuntime } from '../secure-endpoint-runtime';
 import { openDirectCarrier } from './direct-carrier';
+import { STILL_MS } from './dashboard-transport';
 import { forgetLocalWays, rememberLocalWay } from './local-dial';
 
 vi.mock('./direct-carrier', () => ({ openDirectCarrier: vi.fn(() => new Promise(() => {})) }));
@@ -123,7 +124,7 @@ it('uses the terminal connection that was opened over the direct one, and change
     await vi.advanceTimersByTimeAsync(1);
     const first = vi.spyOn(dashboard.terminals, 'terminalFirst'), client = vi.mocked(LocalBrowserClient.prototype.start).mock.contexts[0] as unknown as { terminalFirst(question: string, since: number): Promise<void> };
     void client.terminalFirst('list', 7); expect(first.mock.calls[0].slice(0, 2)).toEqual(['list', 7]);
-    carrier.resolve({ onInterrupted() {} } as never); await vi.advanceTimersByTimeAsync(1_000);
+    carrier.resolve({ onInterrupted() {}, traffic: async () => ({ received: 0 }) } as never); await vi.advanceTimersByTimeAsync(1_000);
     expect(direct.openSocket).toHaveBeenCalledOnce(); expect(dashboard.snapshot()[0]).toMatchObject({ path: 'Encrypted relay', nearby: false });
     opened.resolve(); await vi.advanceTimersByTimeAsync(1);
     expect(dashboard.snapshot()[0]).toMatchObject({ path: 'Direct connection', nearby: true });
@@ -135,6 +136,10 @@ it('uses the terminal connection that was opened over the direct one, and change
     await vi.advanceTimersByTimeAsync(CHECKING_AFTER_MS - 1); expect(path()).toBe('Direct connection'); pongs.splice(0).forEach(pong => pong()); await vi.advanceTimersByTimeAsync(CHECKING_AFTER_MS);
     expect(silent.mock.calls.at(-1)).toEqual(['air', false, undefined]); expect(path()).toBe('Direct connection');
     await vi.advanceTimersByTimeAsync(1_000); window.dispatchEvent(new Event('pageshow')); await vi.advanceTimersByTimeAsync(CHECKING_AFTER_MS); expect(path()).toBe('Checking connection');
+    pongs.splice(0).forEach(pong => pong()); await vi.advanceTimersByTimeAsync(0); expect(path()).toBe('Direct connection');
+    // Typed input gets no answer: the connection is asked too, and shown as checked while it owes the answer.
+    dashboard.terminals.unanswered!('air', true); await vi.advanceTimersByTimeAsync(STILL_MS); expect(silent.mock.calls.at(-1)).toEqual(['air', true, false]);
+    await vi.advanceTimersByTimeAsync(CHECKING_AFTER_MS); expect(path()).toBe('Checking connection');
     pongs.splice(0).forEach(pong => pong()); await vi.advanceTimersByTimeAsync(0); expect(path()).toBe('Direct connection');
     // It ends unproven: the relay is shown, and checked in its turn.
     await vi.advanceTimersByTimeAsync(1_000); window.dispatchEvent(new Event('pageshow')); await vi.advanceTimersByTimeAsync(CHECKING_AFTER_MS); endDirect(); expect(path()).toBe('Encrypted relay');
