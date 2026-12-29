@@ -471,6 +471,7 @@ it('two tabs wait: the one that was slower for the first place tries again for t
 
 it('loads the QR reader quietly once the workspace is open and its line is free, and stops asking when it is left', async () => {
   vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(true);
+  const asked = new Promise<void>(resolve => { line.reader.mockImplementationOnce(async () => { resolve(); return () => null; }); });
   let free!: (end: string) => void; line.quiet.mockReset().mockImplementation(() => new Promise<string>(resolve => { free = resolve; }));
   vi.mocked(refreshDeviceRoster).mockReset().mockImplementation(async (_device, _signal, publish, enter) => { publish(roster(['Laptop'], 2), 'Laptop'); enter?.('Laptop'); return true; });
   try {
@@ -478,7 +479,7 @@ it('loads the QR reader quietly once the workspace is open and its line is free,
     const connected = await screen.findByRole('button', { name: 'Connected' }); expect(line.quiet).not.toHaveBeenCalled();
     fireEvent.click(connected); await screen.findByRole('button', { name: 'Disconnect' });
     expect(line.quiet).toHaveBeenCalledTimes(1); await act(async () => { free('busy'); }); expect(line.quiet).toHaveBeenCalledTimes(2); expect(line.reader).not.toHaveBeenCalled();
-    await act(async () => { free('quiet'); }); await vi.waitFor(() => expect(line.reader).toHaveBeenCalledTimes(1)); expect(line.quiet).toHaveBeenCalledTimes(2);
+    await act(async () => { free('quiet'); }); await asked; expect(line.reader).toHaveBeenCalledTimes(1); expect(line.quiet).toHaveBeenCalledTimes(2);
     const signal = line.quiet.mock.calls[0][0]; expect(signal.aborted).toBe(false); view.unmount(); expect(signal.aborted).toBe(true);
   } finally { line.quiet.mockReset().mockResolvedValue('ended'); }
 });
