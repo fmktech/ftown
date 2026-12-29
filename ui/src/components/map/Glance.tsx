@@ -1,5 +1,5 @@
 import { memo } from "react";
-import { clock, columnsOf } from "./glance";
+import { clock, columnsOf } from "./digest-lines";
 import { Icon } from "./icons";
 import { BOARD } from "./layout";
 import { same } from "./pieces";
