@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import xterm from '@xterm/headless';
-import { ProcessRunner } from './claude-runner.js';
+import { NAME_LIMIT_CHARS, NAME_LIMIT_MS, ProcessRunner } from './claude-runner.js';
 import { readScreen, runMark, SCREEN_ENDED, SCREEN_RESET } from './protocol/terminal-screen.js';
 import { TerminalManager } from './terminal-manager.js';
 import { createTerminalOutput } from './terminal-output.js';
@@ -37,7 +37,7 @@ test('a run keeps its name over a restart of the bridge, and the next run has an
   one.runner.stopAll(); // the program goes on in tmux
   const two = bridge(); assert.equal(two.runner.reattach(id), true); assert.equal(two.runner.runOf(id), undefined, 'not known yet is not a run');
   await waitUntil(() => two.runner.runOf(id) !== undefined);
-  assert.equal(two.runner.runOf(id), first); assert.ok(two.seen.includes(runMark(first)));
+  assert.equal(two.runner.runOf(id), first); await waitUntil(() => two.seen.length > 0); assert.ok(two.seen[0]!.startsWith(runMark(first)), 'before the first output');
 
   const ready = new Promise<void>(resolve => two.runner.once('ready', () => resolve()));
   run(two.runner); const second = two.runner.runOf(id)!; assert.notEqual(second, first);
@@ -63,13 +63,70 @@ test('a name that comes when another program was started already is not taken, a
   runner.reattach('t'); answers[1]!(undefined); await new Promise(resolve => setImmediate(resolve)); assert.equal(runner.runOf('t'), undefined);
 });
 
+/** Programs that run in tmux already, each attached client with an answer of tmux that the test gives. */
+function attached() {
+  const clients: Array<{ data: (text: string) => void; exit: () => void; answer: (name?: string) => void }> = [], waiting: Array<(name?: string) => void> = [];
+  const runner = new ProcessRunner({
+    spawn: () => {
+      const client = { data: (_: string) => {}, exit: () => {}, answer: (name?: string) => waiting[clients.indexOf(client)]!(name) }; clients.push(client);
+      return { pid: clients.length, onData: (take: typeof client.data) => { client.data = take; return { dispose() {} }; }, onExit: (take: (end: object) => void) => { client.exit = () => take({ exitCode: 0 }); return { dispose() {} }; }, write() {}, resize() {}, kill() {} } as never;
+    },
+    createTmuxSession: async () => {}, tmuxRunName: () => new Promise(resolve => { waiting.push(resolve); }),
+  });
+  runner.hasTmuxSession = () => true; runner.getPreferredRuntime = () => 'tmux';
+  const seen: string[] = []; runner.on('data', (_id, data) => seen.push(data)); runner.on('error', () => { seen.push('<end>'); });
+  return { runner, clients, waiting, seen, settle: () => new Promise<void>(resolve => { setImmediate(resolve); }) };
+}
+
+test('a program that is attached again says its name before its first output, never inside a sequence', async () => {
+  const { runner, clients, seen, settle } = attached();
+  runner.reattach('s'); clients[0]!.data('red \x1b[3'); clients[0]!.data('1mtext');
+  assert.deepEqual(seen, [], 'kept until the name is known');
+  clients[0]!.answer('one'); await settle(); clients[0]!.data(' more');
+  assert.equal(seen.join(''), `${runMark('one')}red \x1b[31mtext more`);
+});
+
+test('tmux is asked after each attach: another process can have started the program again', async () => {
+  const { runner, clients, waiting, seen, settle } = attached();
+  runner.reattach('s'); clients[0]!.answer('one'); clients[0]!.data('first'); await settle();
+  runner.stopAll(); clients[0]!.exit(); assert.equal(runner.isRunning('s'), false);
+  runner.reattach('s'); assert.equal(waiting.length, 2);
+  assert.equal(runner.runOf('s'), undefined, 'not known yet is not the run before');
+  clients[1]!.data('second'); clients[1]!.answer('two'); await settle();
+  assert.equal(runner.runOf('s'), 'two'); assert.equal(seen.join(''), `${runMark('one')}first${runMark('two')}second`);
+});
+
+test('tmux is asked too when the client is lost and the runner attaches again by itself', async () => {
+  const { runner, clients, seen, settle } = attached();
+  runner.reattach('s'); clients[0]!.answer('one'); clients[0]!.data('first'); await settle();
+  clients[0]!.exit(); assert.equal(clients.length, 2); clients[1]!.data('second'); clients[1]!.answer('two'); await settle();
+  assert.equal(seen.join(''), `${runMark('one')}first${runMark('two')}second`);
+});
+
+test('without an answer the output goes on without a name, and a late name does not go into it', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { runner, clients, seen, settle } = attached();
+  runner.reattach('s'); clients[0]!.data('a\x1b[3'); t.mock.timers.tick(NAME_LIMIT_MS - 1); assert.deepEqual(seen, []);
+  t.mock.timers.tick(1); assert.deepEqual(seen, ['a\x1b[3']);
+  clients[0]!.answer('late'); await settle(); clients[0]!.data('1mb');
+  assert.equal(seen.join(''), 'a\x1b[31mb'); assert.equal(runner.runOf('s'), 'late', 'the next screen says it');
+});
+
+test('what a program wrote before its name was known is not lost when it ends, and is not kept without limit', () => {
+  const { runner, clients, seen } = attached();
+  runner.reattach('s'); clients[0]!.data('last words'); clients[0]!.exit();
+  assert.equal(seen[0], 'last words');
+  runner.reattach('t'); const much = 'x'.repeat(NAME_LIMIT_CHARS + 1), before = seen.length; clients.at(-1)!.data(much);
+  assert.equal(seen[before], much);
+});
+
 test('the name does not hide that a screen is empty, or that its program has ended', () => {
   assert.deepEqual(readScreen(SCREEN_RESET + runMark('a')), { ended: false, empty: true });
   assert.deepEqual(readScreen(SCREEN_RESET + SCREEN_ENDED + runMark('a')), { ended: true, empty: true });
   assert.deepEqual(readScreen(`${SCREEN_RESET}${runMark('a')}$ `), { ended: false, empty: false });
 });
 
-for (const end of ['exit 3', 'exit 0']) test(`without tmux, a page that saw the last program end (${end}) shows the same as the computer when the next one has begun`, { timeout: 60_000 }, async t => {
+for (const settled of [true, false]) for (const end of ['exit 3', 'exit 0']) test(`without tmux, a page that saw the last program end (${end}, ${settled ? 'recorded as a running computer does' : 'nobody records it'}) shows the same as the computer when the next one has begun`, { timeout: 60_000 }, async t => {
   t.mock.method(console, 'error', () => {});
   const runner = new ProcessRunner(), manager = new TerminalManager(), page = new xterm.Terminal({ cols: 120, rows: 40, allowProposedApi: true });
   runner.getPreferredRuntime = () => 'direct'; let raw = '';
@@ -79,13 +136,14 @@ for (const end of ['exit 3', 'exit 0']) test(`without tmux, a page that saw the 
     store: { appendTerminalData: async () => {}, loadSession: async () => null, saveSession: async () => {}, loadTerminalTail: async () => '', setPendingTerminalFlush: () => {} },
     terminalManager: manager, runner, watchRegistry: { hasWatchers: () => false },
     router: { hasAttachedPeers: () => true, publishTerminalData: toPage, publishTerminalScreen: toPage },
-    lifecycle: { publishSessionUpdate: async () => {}, publishHookEvent: async () => {}, unregisterSession: () => {} },
+    lifecycle: { publishSessionUpdate: async () => {}, publishHookEvent: async () => {}, unregisterSession: () => {}, ...(settled && { onLifecycle: () => new Promise<void>(resolve => { setImmediate(resolve); }) }) },
   });
   t.after(async () => { await output.stop(); page.dispose(); });
   const shown = () => Array.from({ length: page.buffer.active.length }, (_, y) => page.buffer.active.getLine(y)!.translateToString(true)).join('\n').trim();
   const signOn = () => new Promise<void>(resolve => output.attachScreen('s', screen => page.write(screen, resolve)));
   const over = new Promise<void>(resolve => { runner.once('complete', () => resolve()); runner.once('error', () => resolve()); });
   runner.run('s', `echo last words; ${end}`); await over; await waitUntil(() => output.pump.isIdle());
+  assert.equal(manager.has('s'), end === 'exit 0', 'an error lets go of the terminal');
   await signOn(); assert.match(shown(), /last words/);
 
   runner.run('s', "echo READY; exec cat"); await waitUntil(() => raw.includes('READY')); output.pump.flush('s');
