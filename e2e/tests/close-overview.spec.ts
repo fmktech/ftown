@@ -56,12 +56,19 @@ for (const map of [false, true]) {
       if (!map) await open();
       await expect(offer()).toBeVisible({ timeout: 45_000 }); await terminalRoundTrip(page); await expect(overview).toHaveCount(0);
       const wide = await width(), room = async (words = "") => (await offer(words).boundingBox())!.width, plain = await room();
+      // The same in a narrow header (about 820 px), where the button is its symbol only.
+      const narrowHigh = async () => {
+        await page.setViewportSize({ width: 1080, height: 900 }); await expect.poll(async () => (await bar(page).boundingBox())!.width).toBeLessThan(860);
+        await expect(bar(page).getByText("Overview", { exact: true })).toBeHidden(); const now = await high();
+        await page.setViewportSize({ width: 1440, height: 900 }); await expect.poll(width).toBe(wide); return now;
+      };
+      const narrowBefore = map ? 0 : await narrowHigh(); if (!map) expect(narrowBefore).toBe(asBefore);
 
       await ask(child);
       await expect(offer(", 1 open request")).toBeVisible({ timeout: 30_000 });
       await expect(overview).toHaveCount(0); expect(await width()).toBe(wide); expect(await high()).toBe(asBefore);
       // On today's page the header could break into two lines when the button grew.
-      if (!map) expect(await room(", 1 open request")).toBe(plain);
+      if (!map) { expect(await narrowHigh()).toBe(narrowBefore); await expect.poll(() => room(", 1 open request")).toBe(plain); }
       await expect(page.locator(".xterm:visible textarea")).toBeFocused();
       // The button stands in the header: it covers no text of the terminal.
       const [button, terminal] = await Promise.all([offer(", 1 open request").boundingBox(), page.locator(".xterm:visible").boundingBox()]);

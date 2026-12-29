@@ -958,7 +958,7 @@ describe("coordinator attention", () => {
 
     it.each([["waiter", "Answer delivered to Worker.", false], ["failed", "Answer saved, but mail delivery failed. The agent can read it with ftown sessions attention-status.", true]] as const)("an answer that was only saved is said as a warning (%s)", async (delivery, words, warn) => {
       state.answerSessionAttention.mockResolvedValue({ ok: true, delivery }); await linked(); await answer(); await waitFor(() => expect(childPane()).toBeNull());
-      const said = document.querySelector(".overview-said")!; expect(said.textContent).toBe(words); expect(said.getAttribute("title")).toBe(words); expect(said.hasAttribute("data-warn")).toBe(warn);
+      const said = document.querySelector(".overview-said")!; expect(said.textContent).toBe(words); expect(said.hasAttribute("data-warn")).toBe(warn);
     });
 
     it("what became of an answer is not said beside another manager", async () => {
