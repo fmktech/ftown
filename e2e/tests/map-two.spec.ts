@@ -110,13 +110,15 @@ const exit = async (page: Page, name: string) => {
   await page.keyboard.type("echo last-$((40+2)); exit\n");
   await expect(again(page)).toBeVisible({ timeout: 45_000 }); await expect.poll(() => text(page, name), { timeout: 45_000 }).toContain("last-42");
 };
+/** The screen of the program before is gone, and the new one has its prompt. The old one has a "$" too. */
+const newPrompt = async (page: Page, name: string) => { await expect.poll(() => text(page, name), { timeout: 45_000 }).not.toContain("last-42"); await prompt(page, name); };
 const waiting = (page: Page, name: string) => side(page, name).getByTestId("held-input");
 
 test("after Rerun the keyboard is in the new terminal of that side, on the map and on today's page", async ({ page }) => {
   test.setTimeout(240_000);
   const [fig, plum] = names("Fig", "Plum");
   /** The new program has its prompt there, and the page has signed on to it. */
-  const runs = async (name: string) => { await prompt(page, name); await expect(side(page, name).locator("[data-takes-input]")).toHaveCount(1, { timeout: 45_000 }); await hasKeyboard(page, name); };
+  const runs = async (name: string) => { await newPrompt(page, name); await expect(side(page, name).locator("[data-takes-input]")).toHaveCount(1, { timeout: 45_000 }); await hasKeyboard(page, name); };
   await loginWorkspace(page, { bridge: "writer" });
   await withShells([fig, plum], async () => {
     await page.getByText(fig, { exact: true }).filter({ visible: true }).first().click();
@@ -144,7 +146,7 @@ test("typed after Rerun before the page has signed on to the new program: it wai
     await expect.poll(screen, { timeout: 45_000 }).toMatch(/\$$/); expect(await text(page, plum)).toContain("last-42");
     await into(page, plum); await hasKeyboard(page, plum); await page.keyboard.type("echo kept-$((40+2))\n");
     await line.release();
-    await expect(waiting(page, plum)).toContainText("20 characters not sent", { timeout: 45_000 }); await prompt(page, plum);
+    await expect(waiting(page, plum)).toContainText("20 characters not sent", { timeout: 45_000 }); await newPrompt(page, plum);
     expect(await text(page, plum)).not.toContain("kept"); expect(await screen()).not.toContain("kept"); await expect(waiting(page, fig)).toHaveCount(0);
     await waiting(page, plum).getByRole("button", { name: "Send", exact: true }).click({ timeout: 45_000 });
     await expect.poll(() => text(page, plum), { timeout: 45_000 }).toContain("kept-42"); await expect(waiting(page, plum)).toHaveCount(0);
