@@ -3,6 +3,8 @@
 import { Component, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { DashboardController } from "@/hooks/dashboard/useDashboardController";
 import type { MapFaceProps } from "@/hooks/dashboard/useMapView";
+import { otherPlace, type Place } from "@/hooks/dashboard/sides";
+import { acts } from "@/lib/person";
 import { stringSetCodec, usePersistentState } from "@/lib/use-persistent-state";
 import type { Session } from "@/types";
 import { isFinishedNotice } from "../../../../bridge/src/finished-notice";
@@ -10,20 +12,24 @@ import { inboxItemKey, isWithParent } from "../SessionInbox";
 import { CloudConnectionNotice } from "../CloudConnectionNotice";
 import { ListsNotThere, nothingYet } from "../MissingLists";
 import { openSessionJump } from "../SessionJump";
-import { useProjectDialogs, useSessionMenu } from "../SessionMenus";
+import { ProjectMenu, useProjectDialogs, useSessionMenu } from "../SessionMenus";
 import { CopyStartDetails } from "../StartGuard";
 import { CopyModeSetting } from "../TerminalClipboardNotices";
 import { AnswerBand, type AnswerBandProps } from "./AnswerBand";
 import { elsewhere } from "./elsewhere";
+import { HiddenNow } from "./HiddenLines";
 import { Icon } from "./icons";
 import { InboxPanel } from "./InboxPanel";
 import { MapPage } from "./MapPage";
 import { NoStart } from "./NewAgent";
+import { AskFirst, isSideKey, WaitPlace } from "./Beside";
 import { StageBar, type StageBarProps } from "./StageBar";
 import type { SurfaceHandle } from "./Surface";
 import type { Camera, MapActions } from "./types";
 import { useMapModel } from "./useMapModel";
 
+/** The other one of two may come so much later and still take its place. */
+const PARTNER_WAIT_MS = 9_000;
 const NONE: ReadonlySet<string> = new Set();
 const nameOf = ({ name, prompt }: Session) => name || prompt?.slice(0, 36) || "The open agent";
 
@@ -49,32 +55,52 @@ function WholeMap({ c, view, hidden, inbox }: MapFaceProps) {
   const [seen, setSeen] = usePersistentState<Set<string>>(`${store}:seen`, NONE as Set<string>, stringSetCodec);
   const { model, colors, tileOf } = useMapModel(c, unfolded, seen, () => surface.current?.isMoving() ?? false, hidden, `${store}:colors`);
   // Finished news was seen once its agent or the inbox was open. What left the inbox is forgotten.
-  const { inbox: entries, inboxOpen } = c, looked = inboxOpen ? "all" : hidden ? selectedSessionId : null;
+  const { inbox: entries, inboxOpen } = c, besideId = c.pair ? c.sides.ids[otherPlace(c.sides.active)] : null, looked = inboxOpen ? "all" : hidden ? selectedSessionId : null;
   useEffect(() => {
     if (!looked) return;
     const open = entries.map(entry => [inboxItemKey(entry), entry.session.id] as const);
     setSeen(before => {
-      const next = new Set(open.filter(([key, id]) => before.has(key) || looked === "all" || id === looked).map(([key]) => key));
+      const next = new Set(open.filter(([key, id]) => before.has(key) || looked === "all" || id === looked || id === besideId).map(([key]) => key));
       return next.size === before.size && [...next].every(key => before.has(key)) ? before : next;
     });
-  }, [looked, entries, setSeen]);
+  }, [looked, besideId, entries, setSeen]);
   const { setCount } = view, count = model.waiting.question.length + model.waiting.review.length + model.waiting.stuck.length;
   useEffect(() => setCount(count), [count, setCount]);
 
+  const now = useRef({ c, dialogs: undefined as unknown as ReturnType<typeof useProjectDialogs>, addSession: (() => {}) as (project: string, parent?: Session) => void, leave: view.turnOff });
+  now.current.c = c;
   // Back, forward and a reload name an agent; it opens as soon as it is in the list.
-  const { wanted, arrived } = view, there = !!wanted && c.sessions.some(session => session.id === wanted);
+  const { wanted, wantedPair, arrived, standing, offerIt } = view, listed = (id: string | null | undefined) => !!id && c.sessions.some(session => session.id === id), there = listed(wanted);
+  /** The other one of two that stood beside each other. It takes its place without the keyboard, or is offered to somebody who went on. */
+  const [late, setLate] = useState<{ id: string; asked: number } | null>(null), partner = wantedPair?.find(id => id !== wanted) ?? null, partnerThere = listed(partner);
+  const { restoreSides, besideLater } = c;
   useEffect(() => {
-    if (!there || !wanted) return;
-    if (selectedSessionId !== wanted) handleSelectSession(wanted);
-    arrived();
-  }, [there, wanted, selectedSessionId, handleSelectSession, arrived]);
+    if (!wanted) return;
+    const open = (first: string, second: string | null) => {
+      const place = wantedPair?.indexOf(first) as Place | undefined;
+      const other = first === wanted ? partner : wanted;
+      if (wantedPair && place !== undefined && other) restoreSides(first, other, place); else if (selectedSessionId !== first) handleSelectSession(first);
+      setLate(second && !now.current.c.sides.ids.includes(second) ? { id: second, asked: acts() } : null);
+      arrived();
+    };
+    if (there) { open(wanted, partner); return; }
+    // The other one is there: it does not wait for ever.
+    if (!partner || !partnerThere) return;
+    const timer = window.setTimeout(() => open(partner, wanted), PARTNER_WAIT_MS);
+    return () => window.clearTimeout(timer);
+  }, [there, wanted, wantedPair, partner, partnerThere, selectedSessionId, handleSelectSession, restoreSides, arrived]);
+  const lateThere = listed(late?.id), lateSince = useRef(0);
+  useEffect(() => { lateSince.current = performance.now(); }, [late]);
+  useEffect(() => {
+    if (!late || !lateThere) return;
+    setLate(null);
+    if (acts() === late.asked && performance.now() - lateSince.current < PARTNER_WAIT_MS && !now.current.c.sides.ids[otherPlace(now.current.c.sides.active)]) besideLater(late.id); else offerIt(late.id);
+  }, [late, lateThere, besideLater, offerIt]);
+  useEffect(() => { if (hidden && selectedSessionId) standing(selectedSessionId, c.pair ? c.sides.ids as readonly [string, string] : null); }, [hidden, selectedSessionId, c.pair, c.sides.ids, standing]);
   const { atMap, toMap, offer, dismissOffer } = view, offered = offer && c.sessions.find(session => session.id === offer);
   // The open agent was removed or left its list: without one there is no bar, so no way back.
   const lost = !atMap && !wanted && !selectedSessionId && !c.openBoard;
-  const openName = useRef<string | null>(null), [gone, setGone] = useState<string | null>(null);
-  if (c.selectedSession) openName.current = nameOf(c.selectedSession);
-  useEffect(() => { if (lost) { setGone(openName.current); toMap(); } }, [lost, toMap]);
-  useEffect(() => { if (selectedSessionId) setGone(null); }, [selectedSessionId]);
+  useEffect(() => { if (lost) toMap(); }, [lost, toMap]);
   // Coming back: the focus leaves the hidden terminal, or the map's letters would go to its program.
   const before = useRef(hidden);
   useEffect(() => {
@@ -83,15 +109,59 @@ function WholeMap({ c, view, hidden, inbox }: MapFaceProps) {
   }, [hidden, selectedSessionId]);
   // An opened agent gets the keyboard, unless something else has taken it (a review, a dialog). On a phone that would raise the keys.
   // One frame later: the Enter that opened it must not reach its program.
-  const { terminalRef } = c;
+  // Not when the other of two has gone: letters meant for it may still follow.
+  const { asked: askedFor, active } = c.sides;
+  /** The frame of a side that has the keyboard only until its terminal is there. A review puts it on the frame too, and there it stays. */
+  const held = useRef<HTMLElement | null>(null);
+  const keyboardTo = useCallback((place: Place) => {
+    const side = now.current.c.both[place], stage = side.workspaceFocusRef.current, before = side.keyboardAt.current;
+    const inside = () => !!stage?.contains(document.activeElement) && document.activeElement !== stage;
+    if (before?.isConnected) before.focus({ preventScroll: true });
+    if (!inside()) side.terminalRef.current?.focus();
+    if (!inside()) stage?.querySelector<HTMLElement>("[data-wait], [role=tab][aria-selected=true]")?.focus();
+    // Whatever happens, it is not in the other terminal.
+    if (!inside() && now.current.c.both[otherPlace(place)].workspaceFocusRef.current?.contains(document.activeElement)) { stage?.focus(); held.current = stage; }
+  }, []);
+  // At once: the next letter is meant for the agent that was asked for.
+  useLayoutEffect(() => {
+    if (hidden && askedFor && now.current.c.both[otherPlace(active)].workspaceFocusRef.current?.contains(document.activeElement)) keyboardTo(active);
+  }, [hidden, askedFor, active, keyboardTo]);
   useEffect(() => {
-    if (!hidden || !selectedSessionId || !isDesktop) return;
+    if (!hidden || !askedFor || !isDesktop) return;
     const frame = requestAnimationFrame(() => {
-      const active = document.activeElement;
-      if (!active || active === document.body || (active.closest(".m2") && !active.closest('input, textarea, [role="dialog"]'))) terminalRef.current?.focus();
+      const at = document.activeElement;
+      // In the other side it is only left over: Safari puts it on the frame around a clicked button, and a closed dialog gives it back there.
+      const leftOver = now.current.c.both[otherPlace(now.current.c.sides.active)].workspaceFocusRef.current?.contains(at);
+      if (!at || leftOver || at === document.body || at === held.current || (at.closest(".m2") && !at.closest('input, textarea, [role="dialog"], [data-wait]'))) keyboardTo(now.current.c.sides.active);
+      held.current = null;
     });
     return () => cancelAnimationFrame(frame);
-  }, [hidden, selectedSessionId, isDesktop, terminalRef]);
+  }, [hidden, askedFor, isDesktop, keyboardTo]);
+  // The right terminal takes the keyboard from the place that waited for it.
+  const waited = useRef(false);
+  useEffect(() => {
+    if (!c.rightStarted || !waited.current) return;
+    waited.current = false;
+    // One frame later its terminal is made.
+    requestAnimationFrame(() => { if (now.current.c.sides.active === 1 && (!document.activeElement || document.activeElement === document.body)) now.current.c.both[1].terminalRef.current?.focus(); });
+  }, [c.rightStarted]);
+  useEffect(() => {
+    if (!hidden) return;
+    const press = (event: KeyboardEvent) => {
+      const { c } = now.current;
+      if (!isSideKey(event) || document.querySelector('dialog[open], [aria-modal="true"], [role="menu"]')) return;
+      // Before the terminal: it is no key for its program.
+      event.preventDefault(); event.stopPropagation();
+      if (!event.repeat) { c.setGone(null); c.goToSide(c.pair ? otherPlace(c.sides.active) : c.sides.active); }
+    };
+    // A click into an agent's page moves the keyboard there, and the browser tells only that this page has lost it.
+    const away = () => requestAnimationFrame(() => {
+      const at = document.activeElement, { c } = now.current;
+      if (at instanceof HTMLIFrameElement) for (const place of [0, 1] as const) if (c.both[place].workspaceFocusRef.current?.contains(at)) c.focusSide(place, at);
+    });
+    window.addEventListener("keydown", press, true); window.addEventListener("blur", away);
+    return () => { window.removeEventListener("keydown", press, true); window.removeEventListener("blur", away); };
+  }, [hidden]);
 
   const keepCamera = useCallback((next: Camera) => {
     setCamera(next);
@@ -106,12 +176,15 @@ function WholeMap({ c, view, hidden, inbox }: MapFaceProps) {
     onRemoveSession: c.requestRemove, onCloneSession: c.handleCloneSession, onHandoff: c.handleHandoff, onDismissBlock: c.dismissSessionBlock, offlineBridges: c.offlineBridges });
   const dialogs = useProjectDialogs({ groups: projectGroups, boards: c.boards, upgradedBridges: c.upgradedBridges, projectBridges: c.projectBridges, onProjectBridgesChange: c.changeProjectBridges,
     projectComputers: c.securityBridges.filter(b => c.workspaceById?.has(b.bridgeId) || b.security.status !== "revoked").map(b => ({ id: b.bridgeId, label: b.label || b.bridgeId })) });
+  const [projectMenu, setProjectMenu] = useState<{ project: string; anchor: HTMLButtonElement } | null>(null), closeProjectMenu = useCallback(() => setProjectMenu(null), []);
+  // Shown again by whatever way, there is nothing to undo.
+  const [justHidden, setJustHidden] = useState<string | null>(null), stillHidden = justHidden !== null && projectGroups.hiddenProjects.has(justHidden);
+  useEffect(() => { if (justHidden !== null && !stillHidden) setJustHidden(null); }, [justHidden, stillHidden]);
   // One set of actions for the whole life of the map: a new one would draw every tile again with each piece of news.
-  const now = useRef({ c, dialogs, addSession, leave: view.turnOff });
   now.current = { c, dialogs, addSession, leave: view.turnOff };
   const actions = useMemo<MapActions>(() => ({
     openAgent: id => now.current.c.handleSelectSession(id),
-    openPreview: id => { now.current.c.handleSelectSession(id); now.current.c.setPreviewOpen(true); },
+    openPreview: id => { const agent = now.current.c.sessions.find(session => session.id === id); now.current.c.handleSelectSession(id, false, side => { if (agent) side.showPreviewOf(agent); }); },
     openReview: id => now.current.c.handleReviewPullRequest(id),
     openAgentMenu: openMenu,
     toggleWorkers: id => setUnfolded(before => { const next = new Set(before); if (!next.delete(id)) next.add(id); return next; }),
@@ -120,47 +193,52 @@ function WholeMap({ c, view, hidden, inbox }: MapFaceProps) {
       const { boards, setOpenBoard } = now.current.c, board = boards?.projects.find(project => project.name === name);
       if (board) setOpenBoard(board); else now.current.dialogs.openCreate(name);
     },
-    openProjectSettings: name => now.current.dialogs.toggleSettings(name),
+    openProjectMenu: (project, anchor) => setProjectMenu({ project, anchor }),
+    showProjects: names => now.current.c.projectGroups.setProjectsHidden(names, false),
     openComputers: () => now.current.c.setShowBridges(true),
     openInbox: () => { now.current.c.setOpenBoard(null); now.current.c.setInboxOpen(true); },
   }), [openMenu, setUnfolded]);
   const menuActions = useMemo(() => ({
     openComputers: () => now.current.c.setShowBridges(true), openSkills: () => now.current.c.setShowSkills(true), openSecurity: () => now.current.c.openSecurity(),
-    connectComputer: () => now.current.c.setShowToken(true), reconnect: reload, newProject: () => now.current.dialogs.openCreate(), showProject: (name: string) => now.current.c.projectGroups.toggleProject(name),
+    connectComputer: () => now.current.c.setShowToken(true), reconnect: reload, newProject: () => now.current.dialogs.openCreate(), showProject: (name: string) => now.current.c.projectGroups.setProjectsHidden([name], false),
     openList: () => now.current.leave(), leave: () => now.current.c.onDisconnect?.(),
   }), []);
   const allWorkers = useCallback((shown: boolean) => setUnfolded(shown ? new Set(now.current.c.sessions.flatMap(session => session.parentSessionId ?? [])) : new Set()), [setUnfolded]);
 
-  const look = useDark() ? "dark" : "light", tile = selectedSessionId ? tileOf(selectedSessionId) : undefined, own = c.sessionActionProps;
-  const bar = useState(createLive<BarProps>)[0], band = useState(createLive<AnswerBandProps>)[0], { setFrame } = view;
+  const look = useDark() ? "dark" : "light", bars = useState(() => [createLive<BarProps>(), createLive<BarProps>()])[0], bands = useState(() => [createLive<AnswerBandProps>(), createLive<AnswerBandProps>()])[0], { setFrame } = view;
   const { turnOff } = view;
   useLayoutEffect(() => {
     const net = (part: ReactNode) => <Net onError={() => turnOff("stopped")}>{part}</Net>;
-    setFrame({ bar: now => net(<LiveBar live={bar} now={now} />), band: net(<LiveBand live={band} />) });
+    setFrame({ bar: bars.map(live => now => net(<LiveBar live={live} now={now} />)), band: bands.map(live => net(<LiveBand live={live} />)), wait: net(<WaitPlace live={bars[1]} left={waited} />) });
     return () => setFrame(undefined);
-  }, [bar, band, setFrame, turnOff]);
-  const others = (["question", "review", "stuck"] as const).reduce((sum, kind) => sum + model.waiting[kind].filter(id => id !== selectedSessionId).length, 0);
-  // Finished news is no question: it stays in the inbox.
-  const asked = entries.filter(entry => entry.session.id === selectedSessionId && !isFinishedNotice(entry.notice)).sort((a, b) => Number(isWithParent(a.notice)) - Number(isWithParent(b.notice)));
+  }, [bars, bands, setFrame, turnOff]);
+  const others = (["question", "review", "stuck"] as const).reduce((sum, kind) => sum + model.waiting[kind].filter(id => id !== selectedSessionId && id !== besideId).length, 0);
   useLayoutEffect(() => {
-    bar.set(tile && { tile, look, actions, color: colors.get(tile.project) ?? 0, onBack: toMap, others: { count: others, onOpen: actions.openInbox }, elsewhere: elsewhere(c, tile.session.bridgeId), relaunch: own?.relaunchLabel ? { label: own.relaunchLabel, run: own.onRelaunch, disabled: own.offline } : undefined });
-    band.set(selectedSessionId ? { sessionId: selectedSessionId, entries: asked, look, describeClosed: c.describeClosed, onDismiss: inbox.onDismiss, onReply: inbox.onReply, onAnswer: inbox.onAnswer,
-      onTerminal: () => { if (isDesktop) c.terminalRef.current?.focus(); /* On a phone that would raise the keyboard. */ } } : undefined);
+    for (const place of [0, 1] as const) {
+      const id = c.sides.ids[place], side = c.both[place], tile = id ? tileOf(id) : undefined, own = side.sessionActionProps, first = c.pair ? place === 0 : place === active;
+      bars[place].set(tile && { tile, look, actions, color: colors.get(tile.project) ?? 0, ...(first && { onBack: toMap, others: { count: others, onOpen: actions.openInbox }, elsewhere: elsewhere(c, tile.session.bridgeId) }),
+        relaunch: own?.relaunchLabel ? { label: own.relaunchLabel, run: own.onRelaunch, disabled: own.offline } : undefined, ...(c.pair && { keys: place === active, onClose: () => c.closeSide(place) }), ...(c.canBeside && { onSplit: () => openSessionJump(true) }) });
+      // Finished news is no question: it stays in the inbox.
+      const asked = entries.filter(entry => entry.session.id === id && !isFinishedNotice(entry.notice)).sort((a, b) => Number(isWithParent(a.notice)) - Number(isWithParent(b.notice)));
+      bands[place].set(id ? { sessionId: id, entries: asked, look, describeClosed: c.describeClosed, onDismiss: inbox.onDismiss, onReply: inbox.onReply, onAnswer: inbox.onAnswer,
+        onTerminal: () => { if (isDesktop) side.terminalRef.current?.focus(); /* On a phone that would raise the keyboard. */ } } : undefined);
+    }
   });
 
   const hiddenProjects = [...projectGroups.hiddenProjects].filter(name => projectGroups.projects.has(name)), missing = nothingYet(c);
   const empty = missing ? <>{missing}{!c.connecting && <button type="button" className="m2-way" onClick={reload}>Reconnect</button>}</>
-    : hiddenProjects.length ? <>All projects are hidden.<button type="button" className="m2-way" onClick={() => { for (const name of hiddenProjects) projectGroups.toggleProject(name); }}>Show them</button></> : undefined;
+    : hiddenProjects.length ? <>All projects are hidden.<button type="button" className="m2-way" onClick={() => projectGroups.setProjectsHidden(hiddenProjects, false)}>Show them</button></> : undefined;
 
   const offerLine = offer && <div className="m2-gone"><p role="status">{offered ? `${nameOf(offered)} is there now.` : "The agent that was asked for is not in the list yet."}</p>
     {offered && <button type="button" className="m2-way" onClick={() => handleSelectSession(offered.id)}>Open it</button>}<CloseLine onClose={dismissOffer} /></div>;
 
+  const { gone, setGone } = c, goneLine = gone && <Gone names={gone.names} keyboard={gone.keyboard} onClose={() => { setGone(null); if (hidden && isDesktop) requestAnimationFrame(() => keyboardTo(active)); }} />;
   /** The keyboard goes back to the terminal; on a phone that would open the keys. */
-  const closeInbox = () => { inbox.onClose(); if (isDesktop) requestAnimationFrame(() => c.terminalRef.current?.focus()); };
+  const closeInbox = () => { inbox.onClose(); if (isDesktop) requestAnimationFrame(() => keyboardTo(active)); };
 
   return <>
     <NoStart.Provider value={c.hasBridges ? null : c.connecting ? "Still connecting to your computers." : "No computer is connected. Start ftown on one first."}>
-    <MapPage model={model} actions={actions} look={look} hidden={hidden} phone={!isDesktop} surface={surface} camera={camera} onCamera={keepCamera} last={selectedSessionId ?? undefined} about={<>{!c.workspaceComputers && <Line c={c} />}{wanted && <p role="status" className="m2-nothing">Opening the agent that was open…</p>}<ListsNotThere c={c} />{!hidden && offerLine}{gone && <Gone name={gone} onClose={() => setGone(null)} />}</>} empty={empty}
+    <MapPage model={model} actions={actions} look={look} hidden={hidden} phone={!isDesktop} surface={surface} camera={camera} onCamera={keepCamera} last={selectedSessionId ?? undefined} about={<>{!c.workspaceComputers && <Line c={c} />}{wanted && <p role="status" className="m2-nothing">Opening the agent that was open…</p>}<ListsNotThere c={c} />{!hidden && offerLine}{!hidden && goneLine}{!hidden && justHidden !== null && <HiddenNow name={justHidden} onUndo={() => projectGroups.setProjectsHidden([justHidden], false)} onClose={() => setJustHidden(null)} />}</>} empty={empty}
       notes={inbox} onSearch={openSessionJump} onAllWorkers={allWorkers} inboxOpen={c.inboxOpen}
       menu={{ computers: c.computerCount, offline: Math.max(0, c.computerCount - (c.workspaceComputers || c.connectionStatus === "connected" ? c.onlineComputers : c.directlyReachableBridgeIds.size)), updates: c.updateIds.filter(id => c.updates.get(id).status?.availability === "available").length,
         hiddenProjects, leaveLabel: c.workspaceComputers ? "Return to computers" : c.localMode ? "Forget this browser" : "Disconnect",
@@ -168,7 +246,14 @@ function WholeMap({ c, view, hidden, inbox }: MapFaceProps) {
     </NoStart.Provider>
     {/* In one place over map and terminal: when the open agent goes, the map comes, and a field in the inbox stays the same field. */}
     {c.inboxOpen && <div className="m2 m2-over-terminal" data-look={look}><InboxPanel {...inbox} onClose={hidden ? closeInbox : inbox.onClose} /></div>}
-    {hidden && offerLine && <div className="m2 m2-over-terminal" data-look={look}><div className="m2-about m2-today">{offerLine}</div></div>}
+    {hidden && (offerLine || goneLine) && <div className="m2 m2-over-terminal" data-look={look}><div className="m2-about m2-today">{offerLine}{goneLine}</div></div>}
+    {c.replacing && <AskFirst key={c.replacing.standing} c={c} asked={c.replacing} look={look} onKeep={() => { c.setReplacing(null); requestAnimationFrame(() => keyboardTo(active)); }} />}
+    {projectMenu && (() => {
+      const { project, anchor } = projectMenu, { visibleProjects, reorderProject, setProjectsHidden } = projectGroups, at = visibleProjects.indexOf(project), before = visibleProjects[at - 1], after = visibleProjects[at + 1];
+      return <ProjectMenu anchor={anchor} onClose={closeProjectMenu} onSettings={project ? () => dialogs.toggleSettings(project) : undefined}
+        moveUp={before === undefined ? undefined : () => reorderProject(project, before)} moveDown={after === undefined ? undefined : () => reorderProject(project, after)}
+        onHide={() => { setProjectsHidden([project], true); setJustHidden(project); }} />;
+    })()}
     {sessionMenu}{dialogs.settings}{dialogs.create}
   </>;
 }
@@ -193,10 +278,10 @@ function Line({ c: { connectionError, connectionStatus, centrifugoUrl, directlyR
 const reload = () => window.location.reload();
 const CloseLine = ({ onClose }: { onClose: () => void }) => <button type="button" className="m2-button" aria-label="Close" title="Close" onClick={onClose}><Icon name="close" /></button>;
 /** Somebody may still be typing for the agent that is gone. This line takes the keyboard, and letters do nothing here: on the map they are commands. */
-function Gone({ name, onClose }: { name: string; onClose: () => void }) {
+function Gone({ names, keyboard, onClose }: { names: readonly string[]; keyboard: boolean; onClose: () => void }) {
   const line = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => { if (!document.activeElement?.closest('dialog, [role="dialog"], [role="menu"]')) line.current?.focus({ preventScroll: true }); }, []);
-  return <div ref={line} tabIndex={-1} className="m2-gone" data-quiet="" onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); onClose(); } }}><p role="status">{name} is no longer in the list.</p><CloseLine onClose={onClose} /></div>;
+  useLayoutEffect(() => { if (keyboard && !document.activeElement?.closest('dialog, [role="dialog"], [role="menu"]')) line.current?.focus({ preventScroll: true }); }, [keyboard, names]);
+  return <div ref={line} tabIndex={-1} className="m2-gone" data-quiet="" onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); onClose(); } }}><p role="status">{names.join(" and ")} {names.length > 1 ? "are" : "is"} no longer in the list.</p><CloseLine onClose={onClose} /></div>;
 }
 
 type BarProps = Omit<StageBarProps, "now">;

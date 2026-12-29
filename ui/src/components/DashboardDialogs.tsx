@@ -16,9 +16,9 @@ import { computerName } from "@/lib/computer-name";
 export function DashboardDialogs({ c }: { c: DashboardController }) {
   const {
     accountId, activeBridgeIds, bridgeIdentities, bridges, canReply, commandReadyIds, confirmLive, confirmOpen, confirmTarget, confirming, connectionStatus,
-    currentComputerIds, directlyReachableBridgeIds, executeSecurity, focusAfterMove, handleCreateSession, handleCreateSessionOnBridge, handleRemoveSession,
+    currentComputerIds, directlyReachableBridgeIds, executeSecurity, handleCreateSession, handleCreateSessionOnBridge, handleRemoveSession,
     handleSelectSession, hasBridges, inboxOpen, instructionBridge, jumpIds, modelRoutingBridgeId, offlineBridges, onConnectWorkspaceBridge, openBoard, openSecurity,
-    peerLastSeen, peerRoutes, projectBridges, projectDirectory, projectOf, projectSessions, readyBridges, resourcesByBridge, rpc, scheduleTerminalRenderAdjustment,
+    peerLastSeen, peerRoutes, projectBridges, projectDirectory, projectOf, projectSessions, readyBridges, resourcesByBridge, rpc, 
     securityBridgeId, securityBridges, securityRuntime, selectedSessionId, sessionActivity, sessionDefaults, sessions, setConfirming, setInboxOpen, setInstructionBridge,
     setLaunchTicket, setModelRoutingBridgeId, setOpenBoard, setSessionDefaults, setShowBridges, setShowNewSession, setShowSecurity, setShowSkills, setUpdateBridgeId,
     showBridges, showNewSession, showSecurity, showSkills, stopSession, updateBridgeId, updates, upgradedBridges, workspaceById, workspaceComputers,
@@ -64,7 +64,7 @@ export function DashboardDialogs({ c }: { c: DashboardController }) {
     <SessionJump sessions={projectSessions} activity={sessionActivity} offlineBridges={offlineBridges} selectedSessionId={openBoard || inboxOpen ? null : selectedSessionId}
       waitingIds={jumpIds}
       projects={projectDirectory.projects} projectOf={projectOf} computerOf={session => bridgeIdentities.get(session.bridgeId)?.name || session.bridgeId}
-      onSelect={id => { focusAfterMove(); handleSelectSession(id); scheduleTerminalRenderAdjustment(); }}
+      canBeside={c.canBeside} onSelect={(id, beside) => handleSelectSession(id, beside, side => { side.focusAfterMove(); side.scheduleTerminalRenderAdjustment(); })}
       onNewSession={hasBridges ? () => setShowNewSession(true) : undefined}
       onOpenInbox={() => { setOpenBoard(null); setInboxOpen(true); }}
       onOpenBoard={id => { setInboxOpen(false); setOpenBoard(projectDirectory.projects.find(project => project.id === id) ?? null); }} />

@@ -4,6 +4,7 @@ import { Icon, Mark, type IconName } from "./icons";
 import type { MapActions, MapComputer, MapTile } from "./types";
 import "./stage.css";
 
+const LINE = { checking: "Checking connection", reconnecting: "Reconnecting" } as const;
 const PATH: Record<MapComputer["path"], { icon: IconName; words: string }> = {
   local: { icon: "home", words: "This computer" }, direct: { icon: "direct", words: "Direct connection" },
   relay: { icon: "relay", words: "Encrypted relay" }, offline: { icon: "off", words: "Offline" },
@@ -26,11 +27,19 @@ export interface StageBarProps {
   relaunch?: { label: string; run: () => void; disabled?: boolean };
   /** Missing while there is no room for a second side. */
   onSplit?: () => void;
+  /** One of two terminals: whether it has the keyboard. */
+  keys?: boolean;
+  onClose?: () => void;
 }
+/** `data-page`: a button for the whole page. It stands in the left bar, but pressing it does not make the left side the active one. */
 
 /** The thin bar over an open terminal. */
-export function StageBar({ tile, color, look, now, actions, onBack, others, elsewhere, relaunch, onSplit }: StageBarProps) {
-  const { session, computer } = tile, path = PATH[computer.path], connection = now.connection ?? path.words;
+export function StageBar({ tile, color, look, now, actions, onBack, others, elsewhere, relaunch, onSplit, keys, onClose }: StageBarProps) {
+  const { session, computer } = tile, path = PATH[computer.path], unsure = computer.path !== "offline" && computer.line ? LINE[computer.line] : null;
+  // What the terminal knows of its own line comes first.
+  const connection = now.connection ?? unsure ?? path.words, problem = now.problem ?? unsure;
+  // Safari gives a clicked button no focus, but the frame around it: the left side would become the active one. So the focus stays where it is.
+  const forPage = { "data-page": "", ...(keys !== undefined && { onMouseDown: (event: React.MouseEvent) => event.preventDefault() }) };
   const button = (icon: IconName, label: string, onClick: (event: React.MouseEvent<HTMLButtonElement>) => void, className = "", disabled = false) =>
     <button type="button" className={`m2-button ${className}`} aria-label={label} title={label} disabled={disabled} onClick={onClick}><Icon name={icon} /></button>;
   const details = [`${computer.name} · ${connection}`, now.tokens, session.account && session.account !== "default" && `Account: ${session.account}`].filter(line => !!line) as string[];
@@ -39,29 +48,31 @@ export function StageBar({ tile, color, look, now, actions, onBack, others, else
   const steps = tile.progress && tile.progress.total > 1 ? tile.progress : undefined;
   return (
     <header className="m2 m2-stage-host" data-look={look} data-testid="terminal-header">
-      <div className="m2-stage-bar" data-color={color}>
-        {onBack && <button type="button" className="m2-button m2-stage-back" aria-label={waiting ? `Back to the map. ${waiting}` : "Back to the map"} title="Back to the map" onClick={onBack}>
+      <div className="m2-stage-bar" data-color={color} data-other={keys === false || undefined}>
+        {onBack && <button type="button" {...forPage} className="m2-button m2-stage-back" aria-label={waiting ? `Back to the map. ${waiting}` : "Back to the map"} title="Back to the map" onClick={onBack}>
           <Icon name="map" />{waiting && <b aria-hidden="true">{count}</b>}
         </button>}
         <div className="m2-stage-title">
           <Mark state={away ? "offline" : tile.state} />
           <h2 title={tile.name}>{tile.name}</h2>
+          {keys && <span className="m2-stage-keys" role="img" aria-label="Has the keyboard" title="Has the keyboard. Ctrl ; goes to the other terminal"><Icon name="keyboard" small /></span>}
           {/* A line that does not carry typed text comes before what the agent does. */}
           {away ? <span className="m2-stage-problem" title={`${computer.name} is offline`}><span className="m2-stage-who">{computer.name} is </span>offline</span>
-            : now.problem ? <span className="m2-stage-problem" role="status">{now.problem}</span> : <span className="m2-stage-state" title={tile.sentence || undefined}>{tile.stateText}</span>}
+            : problem ? <span className="m2-stage-problem" role="status">{problem}</span> : <span className="m2-stage-state" title={tile.sentence || undefined}>{tile.stateText}</span>}
           {steps && !away && <span className="m2-stage-steps" role="img" aria-label={`${steps.done} of ${steps.total} steps`} title={`${steps.done} of ${steps.total} steps`}><i style={{ width: `${Math.min(100, Math.max(0, steps.done / steps.total * 100))}%` }} /></span>}
-          {elsewhere && onBack && <button type="button" className="m2-stage-elsewhere" aria-label={`${elsewhere.detail} Back to the map`} title={`${elsewhere.detail} Back to the map`} onClick={onBack}><Icon name="off" small /><span>{elsewhere.text}</span></button>}
+          {elsewhere && onBack && <button type="button" {...forPage} className="m2-stage-elsewhere" aria-label={`${elsewhere.detail} Back to the map`} title={`${elsewhere.detail} Back to the map`} onClick={onBack}><Icon name="off" small /><span>{elsewhere.text}</span></button>}
         </div>
         <button type="button" className="m2-button m2-stage-computer" data-off={away || undefined} aria-label={`${computer.name}, ${connection}`}
           title={[`${computer.name}, ${connection}`, now.tokens].filter(Boolean).join("\n")} onClick={actions.openComputers}>
-          <Icon name={path.icon} small /><span>{computer.name}</span>
+          <Icon name={unsure ? "test" : path.icon} small /><span>{computer.name}</span>
         </button>
-        {waiting && <button type="button" className="m2-button m2-stage-others" aria-label={waiting} title={`${waiting}. Open the inbox`} onClick={others.onOpen}><Icon name="inbox" /><b>{count}</b></button>}
+        {waiting && <button type="button" {...forPage} className="m2-button m2-stage-others" aria-label={waiting} title={`${waiting}. Open the inbox`} onClick={others.onOpen}><Icon name="inbox" /><b>{count}</b></button>}
         {relaunch && button("revive", relaunch.label, relaunch.run, "", relaunch.disabled)}
         {session.preview && button("preview", "Preview", () => actions.openPreview(session.id))}
         {session.pullRequestUrl && button("pr", "Pull request", () => actions.openReview(session.id))}
         {onSplit && button("split", "Put something beside it", onSplit, "m2-stage-split")}
         {button("more", `More about ${tile.name}`, event => { const box = event.currentTarget.getBoundingClientRect(); actions.openAgentMenu(session, box.right, box.bottom, details); }, "m2-stage-more")}
+        {onClose && button("close", `Close the terminal of ${tile.name}`, onClose)}
       </div>
     </header>
   );

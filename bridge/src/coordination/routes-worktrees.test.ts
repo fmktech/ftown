@@ -50,6 +50,7 @@ function makeStatus(wt: SessionWorktree, overrides: Partial<WorktreeStatus> = {}
     ahead: 0,
     unpushed: 0,
     mergedIntoBase: true,
+    notInBranch: 0,
     ...overrides,
   };
 }

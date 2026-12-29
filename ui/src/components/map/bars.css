@@ -12,6 +12,8 @@
 .m2 .m2-count.m2-question { background: var(--m2-ask); color: var(--m2-on-ask); }
 .m2 .m2-count.m2-review { background: var(--m2-review); color: var(--m2-on-review); }
 .m2 .m2-count.m2-stuck { background: var(--m2-stuck); color: var(--m2-on-stuck); }
+/* Without a colour of its own: those who wait in hidden projects. */
+.m2 .m2-count.m2-wide { box-shadow: inset 0 0 0 2px var(--m2-line); font-size: 15px; }
 .m2 .m2-count:hover { box-shadow: inset 0 0 0 2px currentColor; }
 /* Computers whose agents are not known, below the bars; on the phone it is the first thing in the list. */
 /* With `div`: `.m2-today` below sets its own room. */
@@ -27,7 +29,13 @@
 .m2 .m2-nothing { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0; padding: 8px 12px; }
 .m2 .m2-phone > .m2-about { position: static; margin: 0; width: auto; max-width: none; margin-bottom: 10px; }
 /* The words first, both buttons below them. */
-.m2 .m2-phone .m2-gone:has(.m2-way) p { flex-basis: 100%; }
+.m2 .m2-phone .m2-gone:has(.m2-way):not(:has(> .m2-button)) p { flex-basis: 100%; }
+.m2 .m2-gone > .m2-button { flex: none; width: 44px; height: 44px; justify-content: center; }
+/* A cross stays beside the words, what can be done goes below: in the phone's list and over its terminal. */
+@media (max-width: 500px) {
+  .m2 .m2-gone:has(> .m2-button) p { flex-basis: calc(100% - 52px); }
+  .m2 .m2-gone > :not(p, .m2-button) { order: 1; }
+}
 .m2 .m2-tools { position: absolute; z-index: 30; left: 50%; bottom: calc(18px + env(safe-area-inset-bottom)); transform: translateX(-50%); }
 .m2 .m2-bar .m2-new { gap: 0; background: var(--m2-ink); color: var(--m2-card); padding: 0 8px; }
 .m2 .m2-bar .m2-new:hover { background: var(--m2-muted); }

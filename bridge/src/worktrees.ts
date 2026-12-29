@@ -70,6 +70,46 @@ function errorMessage(err: unknown): string {
   return String(err);
 }
 
+/** Whether the name leads to a commit here. Any other trouble with git is thrown. */
+async function hasCommit(cwd: string, ref: string): Promise<boolean> {
+  try {
+    await runGit(cwd, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]);
+    return true;
+  } catch (err) {
+    if ((err as { code?: unknown })?.code === 1) return false;
+    throw err;
+  }
+}
+
+/** HEAD, @, HEAD~2, ORIG_HEAD, @{u} and the like mean something else in every folder: in a worktree, its own branch. */
+const ownToFolder = /^(?:@|(?:[A-Z]+_)?HEAD)(?![\w./-])|@\{/;
+
+/** What such a name means in this folder now: the branch, or the commit when it names none. */
+async function lastingName(cwd: string, base: string): Promise<string> {
+  if (!ownToFolder.test(base)) return base;
+  const fullName = (await runGit(cwd, ['rev-parse', '--symbolic-full-name', base])).stdout.trim();
+  const args = fullName.startsWith('refs/') ? ['--abbrev-ref', base] : ['--verify', `${base}^{commit}`];
+  return (await runGit(cwd, ['rev-parse', ...args])).stdout.trim();
+}
+
+/**
+ * What the branch is compared with: its base or, once that is gone, the default branch of origin as last fetched.
+ * Never another local branch: only a commit that origin has proves that the work is merged. Asks no network.
+ */
+async function comparisonBase(cwd: string, base: string): Promise<string> {
+  // Older versions noted a base like HEAD as it was typed. It says nothing about where the branch came from.
+  const lost = ownToFolder.test(base);
+  if (!lost && await hasCommit(cwd, base)) return base;
+  let originDefault = '';
+  try {
+    originDefault = (await runGit(cwd, ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD'])).stdout.trim();
+  } catch (err) {
+    if ((err as { code?: unknown })?.code !== 1) throw err;
+  }
+  if (originDefault.startsWith('refs/remotes/origin/') && await hasCommit(cwd, originDefault)) return originDefault;
+  throw new Error(`${lost ? `The base was noted as '${base}', which names no branch,` : `The base branch '${base}' is gone,`} and the default branch of origin is not known here`);
+}
+
 export class GitWorktrees implements WorktreeApi {
   constructor(_options: GitWorktreesOptions = {}) {}
 
@@ -104,6 +144,7 @@ export class GitWorktrees implements WorktreeApi {
       }
       try {
         await runGit(fromDir, ['rev-parse', '--verify', `${base}^{commit}`]);
+        base = await lastingName(fromDir, base);
       } catch (err) {
         throw new WorktreeError('git_failed', `Unknown base ref '${base}': ${errorMessage(err)}`);
       }
@@ -180,6 +221,7 @@ export class GitWorktrees implements WorktreeApi {
         ahead: 0,
         unpushed: null,
         mergedIntoBase: false,
+        notInBranch: 0,
       };
     }
 
@@ -208,9 +250,29 @@ export class GitWorktrees implements WorktreeApi {
       throw new WorktreeError('git_failed', `Failed to read worktree status: ${errorMessage(err)}`);
     }
 
+    // The folder can have something else checked out than its branch. Commits made on a detached HEAD go with the folder.
+    let notInBranch: number;
+    try {
+      const countRaw = (await runGit(realWtPath, ['rev-list', '--count', 'HEAD', '--not', '--branches', '--tags', '--remotes'])).stdout.trim();
+      const parsed = Number.parseInt(countRaw, 10);
+      if (!Number.isFinite(parsed) || parsed < 0) {
+        throw new Error(`Unexpected rev-list count: ${countRaw}`);
+      }
+      notInBranch = parsed;
+    } catch (err) {
+      throw new WorktreeError('git_failed', `Failed to look for commits outside of branches: ${errorMessage(err)}`);
+    }
+
+    let base: string;
+    try {
+      base = await comparisonBase(realWtPath, wt.base);
+    } catch (err) {
+      throw new WorktreeError('git_failed', errorMessage(err));
+    }
+
     let ahead: number;
     try {
-      const countRaw = (await runGit(realWtPath, ['rev-list', '--count', `${wt.base}..${wt.branch}`])).stdout.trim();
+      const countRaw = (await runGit(realWtPath, ['rev-list', '--count', `${base}..${wt.branch}`])).stdout.trim();
       const parsed = Number.parseInt(countRaw, 10);
       if (!Number.isFinite(parsed) || parsed < 0) {
         throw new Error(`Unexpected rev-list count: ${countRaw}`);
@@ -224,15 +286,17 @@ export class GitWorktrees implements WorktreeApi {
     let upstreamRef: string;
     try {
       upstreamRef = (
-        await runGit(realWtPath, ['for-each-ref', '--format=%(upstream:short)', `refs/heads/${wt.branch}`])
+        await runGit(realWtPath, ['for-each-ref', '--format=%(upstream)', `refs/heads/${wt.branch}`])
       ).stdout.trim();
+      // Git keeps the name after the branch on origin was deleted. Then nothing says any more what was pushed.
+      if (upstreamRef && !(await hasCommit(realWtPath, upstreamRef))) upstreamRef = '';
     } catch (err) {
       throw new WorktreeError('git_failed', `Failed to inspect branch upstream: ${errorMessage(err)}`);
     }
 
     if (upstreamRef.length > 0) {
       try {
-        const countRaw = (await runGit(realWtPath, ['rev-list', '--count', `${wt.branch}@{u}..${wt.branch}`])).stdout.trim();
+        const countRaw = (await runGit(realWtPath, ['rev-list', '--count', `${upstreamRef}..${wt.branch}`])).stdout.trim();
         const parsed = Number.parseInt(countRaw, 10);
         if (!Number.isFinite(parsed) || parsed < 0) {
           throw new Error(`Unexpected unpushed count: ${countRaw}`);
@@ -245,7 +309,7 @@ export class GitWorktrees implements WorktreeApi {
 
     let mergedIntoBase = false;
     try {
-      await runGit(realWtPath, ['merge-base', '--is-ancestor', wt.branch, wt.base]);
+      await runGit(realWtPath, ['merge-base', '--is-ancestor', wt.branch, base]);
       mergedIntoBase = true;
     } catch (err) {
       const code = (err as { code?: unknown })?.code;
@@ -259,12 +323,13 @@ export class GitWorktrees implements WorktreeApi {
     return {
       path: wt.path,
       branch: wt.branch,
-      base: wt.base,
+      base,
       exists: true,
       dirty,
       ahead,
       unpushed,
       mergedIntoBase,
+      notInBranch,
     };
   }
 
@@ -274,6 +339,12 @@ export class GitWorktrees implements WorktreeApi {
     }
     if (status.dirty) {
       return { action: 'retain', reason: 'uncommitted changes' };
+    }
+    if (status.notInBranch > 0) {
+      return {
+        action: 'retain',
+        reason: status.notInBranch === 1 ? '1 commit that is in no branch' : `${status.notInBranch} commits that are in no branch`,
+      };
     }
     if (status.mergedIntoBase) {
       return { action: 'remove', deleteBranch: true };
@@ -307,7 +378,7 @@ export class GitWorktrees implements WorktreeApi {
     if (opts.deleteBranch) {
       let merged = false;
       try {
-        await runGit(wt.repoRoot, ['merge-base', '--is-ancestor', wt.branch, wt.base]);
+        await runGit(wt.repoRoot, ['merge-base', '--is-ancestor', wt.branch, await comparisonBase(wt.repoRoot, wt.base)]);
         merged = true;
       } catch (err) {
         const code = (err as { code?: unknown })?.code;

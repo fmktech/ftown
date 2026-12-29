@@ -714,8 +714,10 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
   }, []);
   useEffect(() => {
     const left = keyboardLeftAt;
+    // Two may be made anew at the same moment: the other one leaves it alone.
+    if (!left || left.sessionId !== sessionIdRef.current) return;
     keyboardLeftAt = null;
-    if (left && left.sessionId === sessionIdRef.current && Date.now() - left.at < 1_000 && document.activeElement === document.body) xtermRef.current?.focus();
+    if (Date.now() - left.at < 1_000 && document.activeElement === document.body) xtermRef.current?.focus();
   }, []);
 
   // Use of one session, and what it asked to copy, never count for the next one.

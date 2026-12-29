@@ -5,7 +5,7 @@ import { ProjectPicture, isBad, same, stateWord } from "./pieces";
 import type { ProjectHeadProps } from "./types";
 import "./tiles.css";
 
-/** The name over the agents of a project, what they do, and the ways to its board and settings. */
+/** The name over the agents of a project, what they do, and the ways to its board and its menu. */
 export const ProjectHead = memo(function ProjectHead({ project, actions }: ProjectHeadProps) {
   const { name, counts, roots, boards } = project, shown = name || "No project";
   return <>
@@ -19,7 +19,7 @@ export const ProjectHead = memo(function ProjectHead({ project, actions }: Proje
       <div className="m2-project-tools">
         {boards > 0 && <button type="button" className="m2-button" aria-label={`Board of ${name}`} title="Board" onClick={() => actions.openBoard(name)}><Icon name="board" /></button>}
         <NewAgent name={name ? `New agent in ${name}` : "New agent without a project"} title="New agent here" project={name} actions={actions}><Icon name="plus" /></NewAgent>
-        {name && <button type="button" className="m2-button" aria-label={`Settings of ${name}`} title="Project settings" onClick={() => actions.openProjectSettings(name)}><Icon name="gear" /></button>}
+        <button type="button" className="m2-button m2-project-more" aria-haspopup="menu" aria-label={`More about ${shown}`} title="More" onClick={event => actions.openProjectMenu(name, event.currentTarget)}><Icon name="more" /></button>
       </div>
     </header>
     {!roots.length && <p className="m2-empty">No agents yet</p>}

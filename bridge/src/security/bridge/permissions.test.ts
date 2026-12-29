@@ -86,6 +86,8 @@ test('attention item routes classify ask, single-item read and keep ack/resolve 
   assert.deepEqual(classifyHttp('POST', '/api/sessions/session/attention/ask'), { permission: 'control', mutating: true, operation: 'attention_ask', sessionId: 'session' });
   assert.deepEqual(classifyHttp('GET', '/api/sessions/session/attention/event-1_2?waitSeconds=25'), { permission: 'read', mutating: false, operation: 'attention_get', sessionId: 'session' });
   assert.equal(classifyHttp('POST', '/api/sessions/session/attention/ack').operation, 'attention_ack');
+  assert.deepEqual(classifyHttp('POST', '/api/sessions/session/attention/event-1/received'), { ...classifyHttp('POST', '/api/sessions/session/attention/event-1/answer'), operation: 'attention_received' });
+  assert.throws(() => classifyHttp('GET', '/api/sessions/session/attention/event-1/received'));
   assert.equal(classifyHttp('POST', '/api/sessions/session/attention/resolve').operation, 'attention_resolve');
   assert.equal(classifyHttp('POST', '/api/sessions/session/attention/ack').permission, 'control');
   assert.equal(classifyHttp('POST', '/api/sessions/session/attention/resolve').permission, 'control');

@@ -9,6 +9,7 @@ import { ProjectBoardPanel } from "./ProjectBoardPanel";
 import { PullRequestStatusProvider } from "./PullRequestStatusProvider";
 import { type InboxEntry, SessionInboxPage } from "./SessionInbox";
 import { SessionStage } from "./SessionStage";
+import { OwnIds } from "@/lib/own-id";
 import { TerminalCopySheet } from "./TerminalCopySheet";
 import { TodayHeader } from "./TodayHeader";
 import { TodaySidebar } from "./TodaySidebar";
@@ -28,7 +29,7 @@ export function Dashboard(props: DashboardProps) {
     accountId, activeBridgeIds, answerInbox, boardLinkError, bridgeIdentities, clearSessionAttention, commandReadyIds, connectionStatus, connections, copySheetText,
     describeClosed, focusOpenedSessionRef, handleCopySheetClose, handleSelectSession, inbox, inboxOpen, isDesktop, lockedComputer, mobileTab, notice,
     onConnectWorkspaceBridge, openAttentionBySession, openBoard, openInboxFromNotification, projectSessions, readyBridges, replyToInbox, restoreInboxFocusRef, rootRef,
-    rpc, scheduleTerminalRenderAdjustment, securityBridges, sessions, setBoardLinkError, setInboxOpen, setLaunchTicket, setMobileTab, setOpenBoard, setSessionDefaults,
+    rpc, scheduleTerminalRenderAdjustment, securityBridges, sessions, shownInbox, setBoardLinkError, setInboxOpen, setLaunchTicket, setMobileTab, setOpenBoard, setSessionDefaults,
     setShowNewSession, setUpdateBridgeId, updateIds, userId, waitingCount, workspaceById, workspaceComputers,
   } = c;
   /** The map is the page. Header, tabs and list are left out at their place, so that the terminal keeps its own. */
@@ -36,7 +37,7 @@ export function Dashboard(props: DashboardProps) {
   const covered = map && view.atMap && !openBoard;
   const inboxPage = { entries: inbox, describeClosed, onReply: replyToInbox, onAnswer: answerInbox,
     notificationSettings: workspaceComputers && <WorkspaceNotifications key={userId} workspaceId={userId}
-      entries={inbox} waitingCount={view.count ?? waitingCount} openInbox={openInboxFromNotification} />,
+      entries={shownInbox} waitingCount={view.count ?? waitingCount} openInbox={openInboxFromNotification} />,
     onClose: () => { restoreInboxFocusRef.current = true; setInboxOpen(false); scheduleTerminalRenderAdjustment(); },
     onOpenSession: (id: string) => { focusOpenedSessionRef.current = true; handleSelectSession(id); scheduleTerminalRenderAdjustment(); },
     onDismiss: (entry: InboxEntry) => clearSessionAttention(entry.session.id, entry.notice) };
@@ -70,7 +71,7 @@ export function Dashboard(props: DashboardProps) {
         {map ? view.Face && <view.Face c={c} view={view} hidden={!covered} inbox={inboxPage} /> : <TodaySidebar c={c} />}
 
         {/* Terminal area */}
-        <main aria-hidden={map ? covered || view.waiting : !isDesktop && mobileTab === "sessions" && !inboxOpen && !openBoard} className={`flex-1 flex-col min-h-0 min-w-0 ${map ? covered || view.waiting ? "hidden" : "flex" : `${mobileTab !== "sessions" || inboxOpen || openBoard ? "flex" : "hidden"} md:flex`}`}>
+        <main aria-hidden={map ? covered || view.waiting : !isDesktop && mobileTab === "sessions" && !inboxOpen && !openBoard} className={`flex-1 ${c.pair && !openBoard ? "" : "flex-col "}min-h-0 min-w-0 ${map ? covered || view.waiting ? "hidden" : "flex" : `${mobileTab !== "sessions" || inboxOpen || openBoard ? "flex" : "hidden"} md:flex`}`}>
           {openBoard && <ProjectBoardPanel key={`${openBoard.id}:${openBoard.bridgeId}`} project={openBoard} onOpenUpdates={() => setUpdateBridgeId(openBoard.bridgeId)}
             unavailableMessage={connectionStatus !== "connected" ? "Dashboard disconnected" : activeBridgeIds.has(openBoard.bridgeId) ? (accountId ? "Home computer online · no data connection" : "Waiting for a secure connection to the home computer") : "Home computer offline"}
             online={updateIds.includes(openBoard.bridgeId)} connection={connections.get(openBoard.bridgeId)}
@@ -92,6 +93,7 @@ export function Dashboard(props: DashboardProps) {
           {/* The settings also send the notifications and set the badge: they are on the page once, here or in the panel of the map. */}
           <SessionInboxPage {...inboxPage} notificationSettings={map && inboxOpen ? undefined : inboxPage.notificationSettings} open={inboxOpen && !map} />
           <SessionStage c={c} hidden={covered} frame={view.frame} />
+          {c.sides.ids[1] && <OwnIds.Provider value="b-"><SessionStage c={c} hidden={covered} frame={view.frame} place={1} /></OwnIds.Provider>}
         </main>
 
       </div>

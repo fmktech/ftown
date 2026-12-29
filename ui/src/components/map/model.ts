@@ -54,13 +54,13 @@ function count(states: readonly TileState[]) {
 }
 
 /** Everything the map shows, from what the page knows already. */
-export function buildMapModel({ sessions, activity, inbox, projects, computerOf, unfolded, seen }: MapInput): MapModel {
+export function buildMapModel({ sessions, activity, inbox, projects, hidden, lastActive, computerOf, unfolded, seen }: MapInput): MapModel {
   const byId = new Map(sessions.map(session => [session.id, session]));
   const parentOf = (session: Session): Session | undefined => {
     const parent = session.parentSessionId && session.parentSessionId !== session.id ? byId.get(session.parentSessionId) : undefined;
     return parent && (!session.parentBridgeId || session.parentBridgeId === parent.bridgeId) ? parent : undefined;
   };
-  const roots = new Set(projects.flatMap(project => project.roots));
+  const roots = new Set([...projects, ...hidden].flatMap(project => project.roots));
   const childrenOf = new Map<string, string[]>();
   for (const session of sessions) {
     const parent = roots.has(session.id) ? undefined : parentOf(session);
@@ -100,10 +100,10 @@ export function buildMapModel({ sessions, activity, inbox, projects, computerOf,
     const notes = [id, ...(open ? [] : below)].flatMap(from => ownNotes.get(from)!);
     const progress = session.card?.progress && session.card.progress.total > 0 ? session.card.progress : undefined;
     const reset = state === "stuck" && session.block ? blockResetClock(session.block) : undefined;
-    const doing = activity.get(id);
+    const doing = activity.get(id), ago = lastActive.get(id);
     return { session, project: projectOf.get(id) ?? session.projectName ?? "", name: agentName(session), state, computer: computers.get(id)!, children, below: count(below.map(from => states.get(from)!)), unfolded: open, ...(progress && { progress }),
       stateText: reset ? `stuck until ${reset}` : state === "working" && progress && progress.total > 1 ? `working, ${progress.done} of ${progress.total}`
-        : state === "idle" && !doing ? "running" : WORDS[state], // Nothing is known of what it does, a plain shell for example.
+        : state === "idle" && !doing ? "running" : (state === "idle" || state === "done") && ago ? `${WORDS[state]}, ${ago}` : WORDS[state], // Nothing is known of what it does, a plain shell for example.
       sentence: oneLine(session.card?.headline || (state === "blocked" ? session.card?.blockedOn?.text : undefined) || (state === "working" ? doing?.statusText ?? "" : "")),
       // News may not push away what waits: one is enough, the others are in the inbox.
       notes: NOTES.flatMap(kind => notes.filter(item => item.kind === kind).slice(0, kind === "finished" ? 1 : undefined)) };
@@ -113,16 +113,22 @@ export function buildMapModel({ sessions, activity, inbox, projects, computerOf,
     tiles.set(id, tile); place.set(id, id);
     if (tile.unfolded) tile.children.forEach(put); else for (const child of under(id)) place.set(child, id);
   }
+  /** Everybody in a project, each read once. */
+  function readAll({ name, roots }: { name: string; roots: string[] }) {
+    const own = roots.filter(id => byId.has(id)), all = own.flatMap(id => [id, ...under(id)]);
+    for (const id of all) { projectOf.set(id, name); read(byId.get(id)!); }
+    return { own, all };
+  }
   const shown: MapProject[] = projects.map(project => {
-    const own = project.roots.filter(id => byId.has(id)), all = own.flatMap(id => [id, ...under(id)]);
-    for (const id of all) { projectOf.set(id, project.name); read(byId.get(id)!); }
+    const { own, all } = readAll(project);
     own.forEach(put);
     return { name: project.name, color: project.color, roots: own, counts: count(all.map(id => states.get(id)!)), boards: project.boards };
   });
+  const away = hidden.map(project => ({ name: project.name, sessions: readAll(project).all })), news = [...ownNotes.values()].some(notes => notes.some(note => note.kind === "finished"));
   function tileOf(id: string): MapTile | undefined {
     if (tiles.has(id) || !byId.has(id)) return tiles.get(id);
     for (const one of [id, ...under(id)]) if (!states.has(one)) read(byId.get(one)!, false);
     return make(id);
   }
-  return { projects: shown, tiles, seenAt: id => place.get(id), tileOf, waiting };
+  return { projects: shown, hidden: away, news, tiles, seenAt: id => place.get(id), tileOf, waiting };
 }

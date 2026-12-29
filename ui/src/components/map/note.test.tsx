@@ -8,7 +8,7 @@ import { buildMapModel } from "./model";
 import { NotePanel, placeBeside } from "./NotePanel";
 import type { MapActions, MapNote } from "./types";
 
-const actions = Object.fromEntries(["openAgent", "openPreview", "openReview", "openAgentMenu", "toggleWorkers", "newAgent", "openBoard", "openProjectSettings", "openComputers", "openInbox"].map(name => [name, vi.fn()])) as unknown as MapActions;
+const actions = Object.fromEntries(["openAgent", "openPreview", "openReview", "openAgentMenu", "toggleWorkers", "newAgent", "openBoard", "openProjectMenu", "showProjects", "openComputers", "openInbox"].map(name => [name, vi.fn()])) as unknown as MapActions;
 const onClose = vi.fn(), onDismiss = vi.fn(async () => {}), onReply = vi.fn(async () => {}), onAnswer = vi.fn(async () => ({ ok: true, message: "Answer delivered to Receipt printer." }));
 type Demo = ReturnType<typeof smallDemo>;
 let opener: HTMLButtonElement;

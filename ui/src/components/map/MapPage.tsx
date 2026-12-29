@@ -1,7 +1,9 @@
 "use client";
 
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { acts } from "@/lib/person";
 import { Bars } from "./Bars";
+import { hiddenWaiting } from "./hidden";
 import { Menu, type MenuActions, type MenuProps } from "./Menu";
 import { NoStart } from "./NewAgent";
 import { NotePanel, type NotePanelProps } from "./NotePanel";
@@ -12,6 +14,7 @@ import { Tile } from "./Tile";
 import type { Camera, MapActions, MapModel, MapNote } from "./types";
 import "./map.css";
 
+type Kind = keyof MapModel["waiting"];
 export interface MapPageProps {
   model: MapModel;
   actions: MapActions;
@@ -42,22 +45,41 @@ export interface MapPageProps {
 export function MapPage({ model, actions, look, hidden = false, phone, menu, onAllWorkers, inboxOpen, inbox, onSearch, notes, surface, camera, onCamera, last, about, empty }: MapPageProps) {
   const [menuOpen, setMenuOpen] = useState(false), [open, setOpen] = useState<{ note: MapNote; opener: HTMLElement }>();
   const onOpenNote = useCallback((note: MapNote, opener: HTMLElement) => setOpen({ note, opener }), []), closeNote = useCallback(() => setOpen(undefined), []);
-  const noStart = useContext(NoStart), page = useRef<HTMLDivElement>(null), turn = useRef<Partial<Record<keyof MapModel["waiting"], string>>>({});
+  const noStart = useContext(NoStart), page = useRef<HTMLDivElement>(null), turn = useRef<Partial<Record<Kind, string>>>({});
   const tiles = [...model.tiles.values()], managers = tiles.filter(tile => tile.children.length > 0);
   const workers = managers.some(tile => tile.unfolded) ? "shown" as const : "folded" as const;
-  const news = tiles.some(tile => tile.notes.some(note => note.kind === "finished"));
+  /** In a hidden project, and on the way to its place on the map. `asked`: somebody who does something else meanwhile keeps the front. */
+  const coming = useRef<{ id: string; kind?: Kind; asked: number } | null>(null);
+  const goTo = useCallback((id: string, kind?: Kind) => {
+    if (surface.current) { surface.current.goTo(id); return; }
+    // The phone's list has them all at its top.
+    const notes = [...page.current?.querySelectorAll<HTMLElement>(".m2-waiting .m2-note") ?? []];
+    (notes.find(note => note.dataset.of === id && (!kind || note.classList.contains(`m2-note-${kind}`))))?.focus();
+  }, [surface]);
+  const showHidden = useCallback((kind?: Kind) => {
+    const { projects, sessions } = hiddenWaiting(model.waiting, model.hidden, kind);
+    if (!sessions.length) return;
+    coming.current = { id: sessions[0], kind, asked: acts() };
+    actions.showProjects(projects);
+  }, [model, actions]);
+  useEffect(() => {
+    const next = coming.current;
+    if (!next || !model.seenAt(next.id)) return;
+    coming.current = null;
+    if (!hidden && acts() === next.asked) goTo(next.id, next.kind);
+  }, [model, hidden, goTo]);
 
   /** Each press goes one further, in the order of the map. */
-  const next = useCallback((kind: keyof MapModel["waiting"]) => {
-    const ids = model.waiting[kind], id = ids[(ids.indexOf(turn.current[kind] ?? "") + 1) % ids.length];
+  const next = useCallback((kind: Kind) => {
+    const ids = model.waiting[kind].filter(id => model.seenAt(id)), id = ids[(ids.indexOf(turn.current[kind] ?? "") + 1) % ids.length];
     turn.current[kind] = id;
-    if (id && surface.current) surface.current.goTo(id);
+    if (!id) showHidden(kind);
+    else if (surface.current) goTo(id);
     else {
-      // The phone's list has them all at its top.
       const notes = [...page.current?.querySelectorAll<HTMLElement>(`.m2-waiting .m2-note-${kind}`) ?? []];
       notes[(notes.findIndex(note => note === document.activeElement) + 1) % notes.length]?.focus();
     }
-  }, [model, surface]);
+  }, [model, surface, goTo, showHidden]);
   // Behind a terminal a panel would wait for a person who is no longer looking for it.
   useEffect(() => { if (hidden) { setMenuOpen(false); setOpen(undefined); } }, [hidden]);
   const menuActions = useMemo<MenuActions>(() => ({ ...menu.actions, toggleWorkers: () => onAllWorkers(workers === "folded") }), [menu.actions, onAllWorkers, workers]);
@@ -96,10 +118,10 @@ export function MapPage({ model, actions, look, hidden = false, phone, menu, onA
   };
 
   return <div ref={page} className="m2 relative min-h-0 min-w-0 flex-1" data-look={look} style={{ display: hidden ? "none" : "block" }} aria-hidden={hidden} onKeyDown={key}>
-    {phone ? <PhoneList model={model} actions={actions} onOpenNote={onOpenNote} about={about && <div className="m2-about m2-today">{about}</div>} empty={empty} />
+    {phone ? <PhoneList model={model} actions={actions} onOpenNote={onOpenNote} about={about && <div className="m2-about m2-today">{about}</div>} empty={empty} onShowHidden={() => showHidden()} />
       : <Surface ref={surface} model={model} actions={actions} onOpenNote={onOpenNote} Tile={Tile} ProjectHead={ProjectHead} camera={camera} onCamera={onCamera} last={last} />}
     {!phone && (about || !model.projects.length) && <div className="m2-about m2-today">{about}{!model.projects.length && <div className="m2-nothing">{empty ?? "No agents yet"}</div>}</div>}
-    <Bars waiting={model.waiting} news={news} online={menu.computers - menu.offline} computers={menu.computers} actions={actions} onNext={next} onFit={() => surface.current?.fit()} onZoom={factor => surface.current?.zoom(factor)}
+    <Bars waiting={model.waiting} news={model.news} hidden={hiddenWaiting(model.waiting, model.hidden)} onShowHidden={() => showHidden()} online={menu.computers - menu.offline} computers={menu.computers} actions={actions} onNext={next} onFit={() => surface.current?.fit()} onZoom={factor => surface.current?.zoom(factor)}
       onSearch={onSearch} onMenu={() => setMenuOpen(open => !open)} workers={managers.length ? workers : undefined} onWorkers={() => onAllWorkers(workers === "folded")} />
     {menuOpen && !inboxOpen && <Menu {...menu} workers={workers} actions={menuActions} onClose={() => setMenuOpen(false)} />}
     {open && !hidden && !inboxOpen && <NotePanel key={open.note.key} {...open} model={model} actions={actions} inbox={notes} phone={phone} onClose={closeNote} />}

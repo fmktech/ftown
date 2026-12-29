@@ -14,16 +14,19 @@ type Events = ReturnType<typeof useAllSessionEvents>;
 type Computers = ReturnType<typeof useComputers>;
 
 /** What waits for the person, and every way to answer it. */
-export function useAttentionActions({ account, sendCommand, securityRuntime, commandReadyIds, bridges, peerRoutes, bridgeIdentities, sessions, projectSessions, sessionActivity,
+export function useAttentionActions({ account, sendCommand, securityRuntime, commandReadyIds, bridges, peerRoutes, bridgeIdentities, sessions, kept, projectSessions, sessionActivity,
   answerSessionAttention, answerAttentionItem, clearSessionAttention, dismissAttentionItem, refreshSessionAttention }: {
   account: string; sendCommand: ReturnType<typeof useBridgeRpc>["sendCommand"]; bridgeIdentities: ReadonlyMap<string, BridgeIdentity>;
-  sessions: Session[]; projectSessions: Session[];
+  sessions: Session[]; /** Whose questions are in the inbox: on the map also those of hidden projects. */ kept: Session[]; projectSessions: Session[];
 } & Pick<Computers, "securityRuntime" | "commandReadyIds" | "bridges" | "peerRoutes">
   & Pick<Events, "sessionActivity" | "answerSessionAttention" | "answerAttentionItem" | "clearSessionAttention" | "dismissAttentionItem" | "refreshSessionAttention">) {
   const canReply = (bridgeId: string) => !!securityRuntime?.bridge(bridgeId)?.permissions.includes("control");
-  const inbox = inboxEntries(projectSessions, sessionActivity, bridges, new Set(), new Set(), commandReadyIds, canReply, peerRoutes, bridgeIdentities);
+  const inbox = inboxEntries(kept, sessionActivity, bridges, new Set(), new Set(), commandReadyIds, canReply, peerRoutes, bridgeIdentities);
   // Parent-routed non-escalated items wait "with parent": they never count toward needs-you counts or pushes.
-  const waitingCount = waitingInboxCount(inbox);
+  const shownIds = new Set(projectSessions.map(session => session.id));
+  /** Without hidden projects: for today's number, the jump key and notifications. */
+  const shownInbox = kept === projectSessions ? inbox : inbox.filter(entry => shownIds.has(entry.session.id));
+  const waitingCount = waitingInboxCount(shownInbox);
   const inboxRef = useRef(inbox);
   inboxRef.current = inbox;
   // Open attention per session for the overview's children table, from the same entries the inbox renders.
@@ -38,7 +41,7 @@ export function useAttentionActions({ account, sendCommand, securityRuntime, com
     return counts;
   }, [inbox]);
   // The jump key follows the Inbox page. Finished work only counts once no question is left: the key goes on from the selected session, so it would come before an older question.
-  const inboxGroups = inboxSections(inbox);
+  const inboxGroups = inboxSections(shownInbox);
   const jumpIds = (inboxGroups.waiting.length ? inboxGroups.waiting : inboxGroups.finished).map(entry => entry.session.id);
   /** An item with typed text after it closed, with what is known of its session now; null while it is still open. */
   const describeClosed = (entry: InboxEntry): InboxEntry | null => {
@@ -112,5 +115,5 @@ export function useAttentionActions({ account, sendCommand, securityRuntime, com
     await refreshSessionAttention(current.id);
   });
 
-  return { canReply, inbox, inboxRef, waitingCount, openAttentionBySession, jumpIds, describeClosed, replyToInbox, answerInbox, answerChildAttention, dismissChildAttention, replyChildAttention };
+  return { canReply, inbox, shownInbox, inboxRef, waitingCount, openAttentionBySession, jumpIds, describeClosed, replyToInbox, answerInbox, answerChildAttention, dismissChildAttention, replyChildAttention };
 }

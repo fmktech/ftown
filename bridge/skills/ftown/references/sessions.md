@@ -215,7 +215,8 @@ error (exit 1), never truncated.
 Children that write code can get a bridge-created git worktree. The default
 branch is `ftown/<slug(name)>` at `<repoRoot>/.claude/worktrees/<slug(name)>`;
 the base defaults to the current branch of the working directory (a detached
-HEAD needs `--base`). Only bridge-created worktrees are ever removed.
+HEAD needs `--base`). `--base HEAD` means the branch checked out there, or the
+commit on a detached HEAD. Only bridge-created worktrees are ever removed.
 
 ```bash
 ftown sessions create --parent --worktree [--branch <b>] [--base <ref>] [--workdir <dir>]
@@ -228,7 +229,10 @@ On remove, a clean worktree whose branch is merged or fully pushed is
 retired (worktree removed; the branch is deleted only when merged);
 otherwise it is retained and the command prints why (for example
 `worktree retained: 2 unpushed commits`). `--keep-worktree` always retains,
-`--force-worktree` forces removal. `prune` applies the same rule to archived
+`--force-worktree` forces removal. A worktree with commits that are in no
+branch (made on a detached HEAD) is always retained without it. If the base branch is gone, the branch is
+compared with the default branch of `origin` as last fetched. If that is not
+known either, the worktree is retained. `prune` applies the same rule to archived
 sessions only.
 
 ## Preview session files

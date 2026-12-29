@@ -143,12 +143,14 @@ export interface WorktreeCreateRequest {
 }
 
 export interface WorktreeStatus {
-  path: string; branch: string; base: string;
+  path: string; branch: string;
+  base: string;             // what the branch was compared with: its base or, once that is gone, the default branch of origin
   exists: boolean;
   dirty: boolean;           // uncommitted or untracked (excluding ignored) files
   ahead: number;            // commits on branch not in base
-  unpushed: number | null;  // commits not on the branch's upstream; null if no upstream
+  unpushed: number | null;  // commits not on the branch's upstream; null if it has none or that is gone
   mergedIntoBase: boolean;  // branch tip is ancestor of base
+  notInBranch: number;      // commits checked out here that no branch or tag has; they would be lost with the folder
 }
 
 export type WorktreeRetireDecision =
@@ -159,7 +161,7 @@ export type WorktreeRetireDecision =
 export interface WorktreeApi {
   create(req: WorktreeCreateRequest): Promise<SessionWorktree>; // throws WorktreeError
   status(wt: SessionWorktree): Promise<WorktreeStatus>;
-  /** pure: retire iff exists && !dirty && (mergedIntoBase || (unpushed === 0)); else retain with reason */
+  /** pure: retire iff exists && !dirty && notInBranch === 0 && (mergedIntoBase || (unpushed === 0)); else retain with reason */
   decide(status: WorktreeStatus): WorktreeRetireDecision;
   /** git worktree remove (no --force unless force) + optional `git branch -d` (never -D) */
   remove(wt: SessionWorktree, opts: { force: boolean; deleteBranch: boolean }): Promise<void>;

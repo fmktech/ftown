@@ -34,7 +34,7 @@ function runFixture(t, scenario, { commits = { start: { version: '1.2.2' }, head
   }
   if (main) git('update-ref', 'refs/remotes/origin/main', ids[main]);
   git('checkout', '-q', '--detach', ids[head]);
-  for (const path of ['scripts/ci/run-job.sh', 'scripts/release/package-changes.mjs', 'scripts/release/publish-packages.mjs']) copyFileSync(join(root, path), join(dir, path));
+  for (const path of ['scripts/ci/run-job.sh', 'scripts/ci/again.sh', 'scripts/release/package-changes.mjs', 'scripts/release/publish-packages.mjs']) copyFileSync(join(root, path), join(dir, path));
   writeFileSync(join(dir, 'scripts/ci/setup-runtime.sh'), '#!/bin/sh\n');
   const logged = `#!/bin/sh\nprintf 'git %s\\n' "$*" >> "$FIXTURE_LOG"\nexec '${realGit}' "$@"\n`;
   const npm = `#!/bin/sh\nprintf 'npm %s\\n' "$*" >> "$FIXTURE_LOG"\ncase "$FIXTURE_CASE:$2" in\n  collision-ftown:ftown@1.2.3|collision-bridge:ftown-bridge@1.2.3) name="\${2%@*}"; printf '{"name":"%s","version":"1.2.3","gitHead":"same"}\\n' "$name";;\n  network:*) printf '{"error":{"code":"ENETUNREACH"}}\\n'; exit 1;;\n  *) printf '{"error":{"code":"E404"}}\\n'; exit 1;;\nesac\n`;
@@ -60,7 +60,7 @@ test('bridge-version rejects either collision and registry failures', t => {
   for (const scenario of ['collision-ftown', 'collision-bridge', 'network']) {
     const result = runFixture(t, scenario);
     assert.notEqual(result.status, 0, scenario);
-    assert.match(result.stderr, /already published|Cannot inspect/);
+    assert.match(result.stdout + result.stderr, /already published|Cannot inspect/);
   }
 });
 
@@ -90,5 +90,5 @@ for (const [name, graph, refusal] of [
 test('bridge-version: a layer above the bump is refused when npm has its version', t => {
   const result = runFixture(t, 'collision-bridge', { commits: { start: { version: '1.2.2' }, below: { on: 'start', version: '1.2.3' }, head: { on: 'below', version: '1.2.3' } }, base: 'below' });
   assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /already published/);
+  assert.match(result.stdout + result.stderr, /already published/);
 });

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { Session } from "@/types";
 import type { SessionActivity } from "@/hooks/useAllSessionEvents";
 import { Dashboard, trackIdleSince } from "./Dashboard";
@@ -2453,6 +2453,9 @@ it("asks a computer for its load at once over a new connection, and keeps the la
 });
 
 describe("the map as the page", () => {
+  // The page loads the map late. Without this the first test would wait for its files too, on a busy machine longer than its limit.
+  beforeAll(async () => { await import("@/components/map"); }, 60_000);
+
   const start = async () => {
     localStorage.setItem("ftown:map2:user", "true");
     state.sessions = [session("boss", "Boss", { projectName: "Lantern" }), session("child", "Worker", { parentSessionId: "boss", projectName: "Lantern" })];
@@ -2733,6 +2736,99 @@ describe("the map as the page: nobody loses the way", () => {
     useLayout(layout); state.sessions = [session("boss", "Boss", { projectName: "Lantern" })]; localStorage.setItem("ftown:hiddenProjects", JSON.stringify(["Lantern"]));
     dashboard(); expect(await screen.findByText("All projects are hidden.", {}, { timeout: 10_000 })).toBeTruthy(); expect(screen.queryByText("No agents yet")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Show them" })); expect(await screen.findByRole("button", { name: /^Boss, / })).toBeTruthy();
+  });
+  describe("a hidden project", () => {
+    const hide = () => { localStorage.setItem("ftown:hiddenProjects", JSON.stringify(["Lantern"])); state.sessions = [...state.sessions, session("other", "Other", { projectName: "Harbour" })]; };
+    const mapThere = () => screen.findByRole("button", { name: /^Other, / }, { timeout: 10_000 });
+    const notify = (item = {}) => act(async () => { for (const run of [...listeners]) run({ data: { type: "ftown-open-session", sessionId: "boss", ...item } } as MessageEvent); });
+    const redraw = (view: ReturnType<typeof dashboard>) => act(async () => { view.rerender(cloneElement(view.shown)); });
+
+    it.each([["wide", {}], ["mobile", {}], ["wide", { attentionId: "att-1" }], ["mobile", { attentionId: "att-1" }]] as const)("%s: its agent opened from a notification stays open, %o", async (layout, item) => {
+      useLayout(layout); ask(); hide(); const view = dashboard(); await mapThere(); fireEvent.keyDown(document.body, { key: "Shift" });
+      await notify(item); await opened(); await redraw(view); await opened();
+      expect(screen.queryByText("Boss is no longer in the list.")).toBeNull();
+    });
+    it.each(["wide", "mobile"] as const)("%s: its agent is still open after a reload, and goes when it is really gone", async layout => {
+      useLayout(layout); hide(); window.history.replaceState({ ftownMap: { at: "boss", above: true } }, ""); const view = dashboard(); await opened();
+      state.sessions = state.sessions.filter(row => row.id === "other"); await redraw(view);
+      await waitFor(() => expect(covered()).toBe(true)); expect(screen.getByTestId("terminal").textContent).toBe("");
+    });
+    it.each(["wide", "mobile"] as const)("%s: its agent opened by a link before the map's code is there stays open", async layout => {
+      useLayout(layout); hide(); window.history.replaceState(null, "", "/dashboard?session=boss"); dashboard(); await opened();
+    });
+    it("its question is in the inbox of the map", async () => {
+      useLayout("wide"); ask(); hide(); dashboard(); await mapThere();
+      fireEvent.click(screen.getByRole("button", { name: /^Inbox, / }));
+      expect(within(await screen.findByRole("dialog", { name: "Inbox" })).getByText("Which port?")).toBeTruthy();
+    });
+    it.each([true, false])("the jump key goes only to agents of shown projects, map on: %s", async on => {
+      useLayout("wide"); ask(); hide(); if (!on) localStorage.removeItem(ON); dashboard(); if (on) await mapThere();
+      const jump = () => fireEvent.keyDown(window, { key: "J", code: "KeyJ", ctrlKey: true, shiftKey: true });
+      jump(); expect(screen.getByTestId("terminal").textContent).toBe("");
+      state.activity = new Map([...state.activity, ["other", { activity: "idle", attention: { type: "agent_needs_input", title: "And here?", message: "", receivedAt: 2, attentionId: "att-2" } }]]);
+      cleanup(); dashboard(); if (on) await mapThere(); jump(); expect(screen.getByTestId("terminal").textContent).toBe("other");
+    });
+    it.each([[true, "Lantern", 0], [false, "Lantern", 0], [true, "Moon", 1], [false, "Moon", 1]] as const)("sends no notification, map on: %s, hidden: %s", async (on, hidden, times) => {
+      useLayout("wide"); hide(); localStorage.setItem("ftown:hiddenProjects", JSON.stringify([hidden])); if (!on) localStorage.removeItem(ON);
+      const sent = vi.fn(); vi.stubGlobal("Notification", Object.assign(function Notification(...all: unknown[]) { sent(...all); }, { permission: "granted" }));
+      localStorage.setItem("ftown.workspace.notifications.v1.user", "1");
+      Object.assign(navigator.serviceWorker, { getRegistration: async () => undefined });
+      const away = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+      try {
+        const view = dashboard(false, null, []); if (on) await mapThere();
+        state.activity = new Map([["boss", { activity: "idle", attention: { type: "agent_needs_input", title: "Which port?", message: "", receivedAt: Date.now() + 60_000, attentionId: "att-1" } }]]);
+        await redraw(view); await act(async () => {}); expect(sent).toHaveBeenCalledTimes(times);
+      } finally { away.mockRestore(); }
+    });
+    const pickHide = async (project: string) => { fireEvent.click(screen.getByRole("button", { name: `More about ${project}` })); fireEvent.click(await screen.findByRole("menuitem", { name: "Hide project" })); };
+    const shownRow = (name: string) => screen.queryByRole("button", { name: new RegExp(`^${name}, `) });
+    const stored = () => JSON.parse(localStorage.getItem("ftown:hiddenProjects") ?? "[]");
+    it.each(["wide", "mobile"] as const)("%s: is hidden from its menu, with its open agent still open, and comes back with Undo", async layout => {
+      useLayout(layout); ask(); hide(); localStorage.removeItem("ftown:hiddenProjects"); await start();
+      fireEvent.click(shownRow("Boss")!); await opened(); fireEvent.click(within(screen.getByTestId("terminal-header")).getByRole("button", { name: "Back to the map" })); await waitFor(() => expect(covered()).toBe(true));
+      await pickHide("Lantern"); await waitFor(() => expect(shownRow("Boss")).toBeNull()); expect(stored()).toEqual(["Lantern"]);
+      expect(screen.getByTestId("terminal").textContent).toBe("boss"); expect(screen.queryByText("Boss is no longer in the list.")).toBeNull();
+      const line = screen.getByText("Lantern is hidden on the map and in the list.").parentElement!; expect(line.contains(document.activeElement)).toBe(false);
+      expect(screen.getAllByRole("button", { name: "1 waiting agent is in a hidden project. Show it" }).length).toBeGreaterThan(0);
+      fireEvent.click(within(line).getByRole("button", { name: "Undo" })); await waitFor(() => expect(shownRow("Boss")).toBeTruthy());
+      expect(stored()).toEqual([]); expect(screen.queryByText(/is hidden on the map/)).toBeNull(); expect(screen.getByTestId("terminal").textContent).toBe("boss");
+    });
+    it("has one line for the project hidden last, which goes when it is shown by another way", async () => {
+      useLayout("wide"); hide(); localStorage.removeItem("ftown:hiddenProjects"); await start();
+      await pickHide("Lantern"); await waitFor(() => expect(shownRow("Boss")).toBeNull()); await pickHide("Harbour");
+      expect(await screen.findByText("Harbour is hidden on the map and in the list.")).toBeTruthy(); expect(screen.queryByText(/^Lantern is hidden/)).toBeNull();
+      fireEvent.click(await screen.findByRole("button", { name: "Show them" })); await waitFor(() => expect(shownRow("Boss")).toBeTruthy());
+      expect(screen.queryByText(/is hidden on the map/)).toBeNull(); expect(stored()).toEqual([]);
+    });
+    it("moves up and down from its menu, in the same order as in the list", async () => {
+      useLayout("mobile"); hide(); localStorage.removeItem("ftown:hiddenProjects"); await start();
+      const order = () => screen.getAllByRole("heading", { level: 2 }).map(item => item.textContent).filter(text => text === "Lantern" || text === "Harbour");
+      const choose = async (project: string, name: string) => { fireEvent.click(screen.getByRole("button", { name: `More about ${project}` })); return screen.findByRole<HTMLButtonElement>("menuitem", { name }); };
+      expect(order()).toEqual(["Lantern", "Harbour"]); expect((await choose("Lantern", "Move up")).disabled).toBe(true); fireEvent.click(screen.getByRole("menuitem", { name: "Move down" }));
+      await waitFor(() => expect(order()).toEqual(["Harbour", "Lantern"])); fireEvent.click(await choose("Lantern", "Move up")); await waitFor(() => expect(order()).toEqual(["Lantern", "Harbour"]));
+    });
+    it("counts in the title of the page, and \"Show it\" brings the project and goes there", async () => {
+      useLayout("wide"); document.title = "ftown"; ask(); hide(); dashboard(); await mapThere(); await waitFor(() => expect(document.title).toBe("(1) ftown"));
+      fireEvent.click(screen.getByRole("button", { name: "1 waiting agent is in a hidden project. Show it" })); await waitFor(() => expect(shownRow("Boss")).toBeTruthy());
+      await waitFor(() => expect(document.activeElement?.closest<HTMLElement>("[data-tile]")?.dataset.tile).toBe("boss")); expect(document.title).toBe("(1) ftown"); expect(stored()).toEqual([]);
+    });
+    it("keeps a half answer to its question while the map is off and on again", async () => {
+      useLayout("wide"); ask(); hide(); dashboard(); await mapThere();
+      const field = async () => { fireEvent.click(screen.getByRole("button", { name: /^Inbox, / })); const panel = await screen.findByRole("dialog", { name: "Inbox" }), reply = within(panel).queryByRole("button", { name: "Reply" }); if (reply) fireEvent.click(reply); return within(panel).getByRole<HTMLTextAreaElement>("textbox"); };
+      fireEvent.change(await field(), { target: { value: "half a sen" } }); fireEvent.click(within(screen.getByRole("dialog", { name: "Inbox" })).getByRole("button", { name: /^Close/ }));
+      fireEvent.click(screen.getByRole("button", { name: "Menu" })); fireEvent.click(await screen.findByRole("button", { name: "Back to the list view" }));
+      expect(screen.queryByText("Which port?")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Account: user" })); fireEvent.click(screen.getAllByRole("button", { name: "Map view (new)" }).at(-1)!); await mapThere();
+      expect((await field()).value).toBe("half a sen");
+    });
+    it("today's page is as before: hiding closes the open agent, and its question is not counted", async () => {
+      useLayout("wide"); localStorage.removeItem(ON); document.title = "ftown"; ask(); hide(); localStorage.removeItem("ftown:hiddenProjects"); dashboard();
+      fireEvent.click((await screen.findAllByRole("button", { name: /Boss/ }))[0]);
+      expect(screen.getByTestId("terminal").textContent).toBe("boss"); await waitFor(() => expect(document.title).toBe("(1) ftown"));
+      fireEvent.click(screen.getByRole("button", { name: "More actions for Lantern" })); fireEvent.click(await screen.findByRole("menuitem", { name: "Hide project" }));
+      await waitFor(() => expect(screen.getByTestId("terminal").textContent).toBe("")); expect(document.title).toBe("ftown");
+      fireEvent.click(screen.getByRole("button", { name: /^Inbox/ })); expect(screen.queryByText("Which port?")).toBeNull();
+    });
   });
   const late = async (layout: "wide" | "mobile", props = {}) => {
     useLayout(layout); vi.mocked(window.requestAnimationFrame).mockImplementation(run => { queueMicrotask(() => run(0)); return 1; });

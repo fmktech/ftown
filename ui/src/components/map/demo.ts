@@ -77,6 +77,6 @@ export function largeDemo(): Demo {
 export function demoInput(demo: Demo, unfolded: readonly string[] = []): MapInput {
   const { colors } = keepColors(demo.names.map(name => ({ name })), {});
   const ids = new Set(demo.sessions.map(session => session.id));
-  return { sessions: demo.sessions, activity: demo.activity, inbox: demo.inbox, unfolded: new Set(unfolded), seen: new Set(), computerOf: session => COMPUTERS[session.bridgeId],
+  return { sessions: demo.sessions, activity: demo.activity, inbox: demo.inbox, unfolded: new Set(unfolded), seen: new Set(), hidden: [], lastActive: new Map(), computerOf: session => COMPUTERS[session.bridgeId],
     projects: demo.names.map(name => ({ name, boards: 1, color: colors.get(name)!, roots: demo.sessions.filter(session => session.projectName === name && !ids.has(session.parentSessionId ?? "")).map(session => session.id) })) };
 }
