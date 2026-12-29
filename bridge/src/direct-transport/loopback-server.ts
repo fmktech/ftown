@@ -87,6 +87,8 @@ export interface LoopbackPeerServerOptions {
   /** Test seams. */
   now?: () => number;
   later?: (ms: number, run: () => void) => () => void;
+  /** The stops of this computer so far, see own-stop.ts. */
+  stops?: () => number;
 }
 
 /** What a LoopbackPeer needs from its socket: a `ws` WebSocket, or a stream of an authenticated browser-device session. */
@@ -181,7 +183,7 @@ class LoopbackPeer {
       if (authenticatedEndpointId !== undefined) route.authenticatedEndpointId = authenticatedEndpointId;
       this.secure = new EncryptedPeerChannel(server.security, route,
         json => socket.send(json), (frame, device) => this.handleFrame(JSON.stringify(frame), device),
-        () => { this.helloOk = true; }, () => server.remove(this), server.onCommand, undefined, !!server.writers, !!server.onCatchUp);
+        () => { this.helloOk = true; }, () => server.remove(this), server.onCommand, server.stops, !!server.writers, !!server.onCatchUp);
     }
     this.startKeepalive();
   }
@@ -483,6 +485,7 @@ export class LoopbackPeerServer {
   readonly onCatchUp?: LoopbackPeerServerOptions['onCatchUp'];
   readonly now?: () => number;
   readonly later?: LoopbackPeerServerOptions['later'];
+  readonly stops?: LoopbackPeerServerOptions['stops'];
   private readonly nonce: string;
   private readonly authorize?: (token: string, origin: string) => boolean;
   private readonly allowedOrigins: string[];
@@ -502,6 +505,7 @@ export class LoopbackPeerServer {
     this.onCatchUp = options.onCatchUp;
     this.now = options.now;
     this.later = options.later;
+    this.stops = options.stops;
     this.nonce = options.nonce;
     this.authorize = options.authorize;
     this.allowedOrigins = options.allowedOrigins;

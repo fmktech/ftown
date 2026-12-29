@@ -20,7 +20,7 @@
  * convention as other bridge integration tests (e.g. local-api-server.test.ts uses a real
  * http server + fetch).
  */
-import { describe, it, before, after, beforeEach, afterEach } from 'node:test';
+import { describe, it, before, after, beforeEach, afterEach, mock } from 'node:test';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -71,6 +71,7 @@ async function startHarness(overrides?: {
   onCatchUp?: (sessionId: string, deliver: (screen: string) => void) => void;
   now?: () => number;
   later?: (ms: number, run: () => void) => () => void;
+  stops?: () => number;
 }): Promise<Harness> {
   const httpServer = createServer();
   const directory = await mkdtemp(join(tmpdir(), 'ftown-loopback-unit-'));
@@ -90,6 +91,8 @@ async function startHarness(overrides?: {
     writers: overrides?.writers,
     onAttach: overrides?.onAttach ?? ((sessionId: string) => attachScreens.get(sessionId) ?? ''),
     onCatchUp: overrides?.onCatchUp, now: overrides?.now, later: overrides?.later,
+    // On a busy machine this process can stand still itself. The question that follows would come into any test.
+    stops: overrides?.stops ?? (() => 0),
   });
   loopback.attach(httpServer);
 
@@ -869,7 +872,8 @@ describe('LoopbackPeerServer joins small pieces of output', () => {
     const text = got.map(m => m.data).join(''); assert.ok(pieces.join('').startsWith(text) && got.length < 100);
   });
   it('a letter goes before what waits in other terminals, and nothing goes after the page has left or the connection has ended', async t => {
-    const h = await startHarness({ onAttach: () => 'screen' });
+    // Its clock stands still: a letter is taken for typed just now for a moment only.
+    const h = await startHarness({ onAttach: () => 'screen', now: () => 0 });
     try {
       const socket = await handshake(h.port);
       for (const sessionId of ['s', 'other']) { socket.send(JSON.stringify({ kind: 'attach', sessionId })); await waitForMessage(socket); }
@@ -889,16 +893,19 @@ describe('LoopbackPeerServer joins small pieces of output', () => {
   });
 });
 
-// Keepalive-death coverage gap (reviewed, intentionally not tested here):
-// the implementation pings on the imported PING_INTERVAL_MS constant (15_000 ms,
-// contract.ts) with MAX_MISSED_PINGS = 2, so a socket that never answers is only
-// torn down after ~30-45 s of real time — far over this suite's budget — and
-// LoopbackPeerServerOptions exposes no timer/interval injection point (unlike
-// WatchRegistry's injectable clock). Making this testable requires the
-// implementation to accept an injectable `pingIntervalMs` (or scheduler/clock)
-// in its options. Until then, only the ping/pong protocol conformance (server
-// answers `ping` with `pong`; `pong` resets the miss counter) is reachable from
-// contract tests; the death path runs only in production.
+describe('LoopbackPeerServer after a standstill of the computer', () => {
+  it('holds input until the page has answered a question', async () => {
+    let stops = 0; const h = await startHarness({ stops: () => stops });
+    try {
+      const socket = await handshake(h.port), queue = queueFor(socket), before = queue.pings, input = (data: string) => socket.send(JSON.stringify({ kind: 'input', sessionId: 's', data }));
+      input('a'); await waitUntil(() => h.onInputCalls.length === 1); assert.equal(queue.pings, before);
+      stops++; input('b'); await waitUntil(() => queue.pings === before + 1); assert.equal(h.onInputCalls.length, 1);
+      for (let i = 0; i < queue.pings; i++) socket.send(JSON.stringify({ kind: 'pong' }));
+      await waitUntil(() => h.onInputCalls.length === 2); assert.deepEqual(h.onInputCalls.map(([, data]) => data), ['a', 'b']);
+      socket.terminate();
+    } finally { await stopHarness(h); }
+  });
+});
 
 describe('LoopbackPeerServer and a page that reads too slowly', () => {
   const PORTION = 'x'.repeat(32_000);
@@ -916,12 +923,13 @@ describe('LoopbackPeerServer and a page that reads too slowly', () => {
     now = end;
   }
   beforeEach(async () => {
+    mock.timers.enable({ apis: ['setInterval'] }); // the regular ping: a slow machine would get more of them into a test
     now = 0; timers = []; catchUps = [];
     h = await startHarness({ ...clock, onAttach: () => 'screen', onCatchUp: (sessionId, deliver) => { catchUps.push([sessionId, deliver]); } });
     socket = await connect(); await today();
     await attach('s');
   });
-  afterEach(async () => { socket.terminate(); await stopHarness(h); });
+  afterEach(async () => { socket.terminate(); await stopHarness(h); mock.timers.reset(); });
   async function connect() { const next = await handshake(h.port), said = await waitForMessage(next) as { kind: string; settles?: boolean }; assert.deepEqual([said.kind, said.settles], ['capabilities', true]); return next; }
   /** A page of today: from now on its pings are answered at once. */
   async function today(page = socket) { page.send(JSON.stringify({ kind: 'settle', id: 0 })); assert.deepEqual(await waitForMessage(page), { kind: 'settled', id: 0 }); }
@@ -1067,8 +1075,9 @@ describe('LoopbackPeerServer and a page that reads too slowly', () => {
   });
 
   it('leaves no timer behind when the connection ends', async () => {
+    await fallBehind(); // first: two pages would share the questions
     const old = await connect(); old.send(JSON.stringify({ kind: 'attach', sessionId: 's' })); await waitForMessage(old); // an older page, whose ping waits
-    await fallBehind(); for (let i = 0; i < 3; i++) h.loopback.sendOutput('s', PORTION); pass(4_000);
+    for (let i = 0; i < 3; i++) h.loopback.sendOutput('s', PORTION); pass(4_000);
     old.send(JSON.stringify({ kind: 'ping' })); await waitUntil(() => [...open()].some(peer => (peer as unknown as { unanswered: unknown[] }).unanswered.length > 0));
     (([...open()][0]) as unknown as { waitForRoom(): void }).waitForRoom();
     assert.ok(timers.length > 0); h.loopback.closeAll(); assert.deepEqual(timers, []); old.terminate();
