@@ -86,12 +86,12 @@ export async function terminalRoundTrip(page: Page) {
   return marker;
 }
 
-export async function withShells<T>(names: string[], run: () => Promise<T>) {
+export async function withShells<T>(names: string[], run: () => Promise<T>, projectName = "E2E") {
   const ids: string[] = [];
   try {
     for (const name of names) {
       const created = await bridgeApiFetch("POST", "/api/sessions", {
-        body: { projectName: "E2E", name, shellType: "shell", command: "exec /bin/bash --norc -i" },
+        body: { projectName, name, shellType: "shell", command: "exec /bin/bash --norc -i" },
       });
       expect(created.status).toBe(201);
       ids.push((created.body as { session: { id: string } }).session.id);
