@@ -1,4 +1,5 @@
 import * as pty from 'node-pty';
+import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 
 import type { IPty } from 'node-pty';
@@ -11,8 +12,10 @@ import {
   isTmuxAvailable,
   killTmuxSession,
   readAndClearExitCode,
+  tmuxRunName,
   tmuxSessionName,
 } from './tmux.js';
+import { runMark } from './protocol/terminal-screen.js';
 import { shellEnvironment } from './update-options.js';
 import { applyTerminalColorEnv } from './xterm-theme.js';
 import { directShellCommand } from './direct-shell.js';
@@ -69,6 +72,9 @@ interface ProcessGeneration {
 export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
   private readonly activeProcesses: Map<string, IPty> = new Map();
   private readonly faulty = new WeakSet<IPty>();
+  /** Per session the name of the last run of its program, and until its first output the name that this output has to carry. */
+  private readonly runNames = new Map<string, string>();
+  private readonly unnamed = new Map<string, string>();
   private readonly runtimes: Map<string, SessionRuntime> = new Map();
   /** stop/detach intent must not transfer to a later launch with the same ID. */
   private readonly generations = new Map<string, ProcessGeneration>();
@@ -82,6 +88,7 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
   constructor(private readonly dependencies: {
     spawn?: typeof pty.spawn;
     createTmuxSession?: typeof createTmuxSession;
+    tmuxRunName?: typeof tmuxRunName;
   } = {}) {
     super();
   }
@@ -106,6 +113,9 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
     this.starts.set(sessionId, this.startOf(sessionId) + 1);
     this.activeProcesses.delete(sessionId);
     this.lastSizes.delete(sessionId);
+    const run = randomUUID();
+    this.runNames.set(sessionId, run);
+    this.unnamed.set(sessionId, run);
     this.emit('starting', sessionId);
 
     console.log(`[ProcessRunner] Spawning command in ${cwd} (${this.getPreferredRuntime()}): ${command}`);
@@ -146,6 +156,7 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
       cols: options.cols ?? 120,
       rows: options.rows ?? 40,
     });
+    if (!this.runNames.has(sessionId)) void this.learnRun(sessionId, generation);
     return true;
   }
 
@@ -267,6 +278,24 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
     }
   }
 
+  /** Undefined: not known, or not yet. */
+  runOf(sessionId: string): string | undefined { return this.runNames.get(sessionId); }
+
+  /** A page whose line stays learns of the new run with its first output. */
+  private output(sessionId: string, data: string): void {
+    const run = this.unnamed.get(sessionId);
+    this.unnamed.delete(sessionId);
+    this.emit('data', sessionId, run ? runMark(run) + data : data);
+  }
+
+  private async learnRun(sessionId: string, generation: ProcessGeneration): Promise<void> {
+    const run = await (this.dependencies.tmuxRunName ?? tmuxRunName)(sessionId, randomUUID());
+    if (this.generations.get(sessionId) !== generation) return;
+    if (!run) { console.error(`[ProcessRunner] tmux does not name the run of ${sessionId}`); return; }
+    this.runNames.set(sessionId, run);
+    this.emit('data', sessionId, runMark(run));
+  }
+
   /** No program, and none is being started. */
   hasEnded(sessionId: string): boolean { return !this.activeProcesses.has(sessionId) && !this.generations.has(sessionId); }
 
@@ -325,6 +354,7 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
         cwd: params.cwd,
         cols: params.cols,
         rows: params.rows,
+        run: this.runNames.get(sessionId),
         env,
       });
     } catch (err) {
@@ -390,7 +420,7 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
     this.runtimes.set(sessionId, 'tmux');
 
     proc.onData((data: string) => {
-      if (this.generations.get(sessionId) === generation && this.activeProcesses.get(sessionId) === proc) this.emit('data', sessionId, data);
+      if (this.generations.get(sessionId) === generation && this.activeProcesses.get(sessionId) === proc) this.output(sessionId, data);
     });
 
     proc.onExit(({ exitCode, signal }) => {
@@ -478,7 +508,7 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
     this.runtimes.set(sessionId, 'direct');
 
     proc.onData((data: string) => {
-      if (this.generations.get(sessionId) === generation && this.activeProcesses.get(sessionId) === proc) this.emit('data', sessionId, data);
+      if (this.generations.get(sessionId) === generation && this.activeProcesses.get(sessionId) === proc) this.output(sessionId, data);
     });
 
     proc.onExit(({ exitCode, signal }) => {
