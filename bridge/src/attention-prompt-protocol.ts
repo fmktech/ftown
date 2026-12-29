@@ -16,6 +16,15 @@ export const ATTENTION_PROMPT_LIMITS = {
 
 /** Longest single long-poll on one attention item, in seconds. */
 export const ATTENTION_ITEM_WAIT_MAX_SECONDS = 25;
+/** Where the mail with an answer is, told to a session that reads its own answer (`receipt=1`). An older bridge does not say it. */
+export type AnswerMailState = 'unread' | 'handed_over';
+/**
+ * Who reads an item, by the query `receipt`. `receipt=1`: the session that asked; it says when it has the answer. `receipt=0`: somebody else
+ * looks on, so the answer still has to reach the session. Without the query: an older command, which gets the answer without a mail.
+ */
+export type AttentionReader = 'session' | 'onlooker' | 'older';
+/** How long a command waits for the reply to "I have the answer". Without one the mail simply stays. */
+export const ANSWER_RECEIVED_TIMEOUT_MS = 2_000;
 /** Claude Code `timeout` for the AskUserQuestion hook, in seconds. */
 export const ASK_HOOK_TIMEOUT_SECONDS = 3600;
 /** The hook gives up before Claude Code kills it, so the terminal picker can take over. */

@@ -133,7 +133,7 @@ export function classifyHttp(method: string, path: string): OperationPermission 
   if (inboxAck) return method === 'POST' && !url.search ? result('control', 'messages_ack', inboxAck[1]) : deny();
   const inboxChunk = /^\/api\/sessions\/([A-Za-z0-9_-]+)\/inbox\/([A-Za-z0-9_-]+)\/chunk$/.exec(url.pathname);
   if (inboxChunk) return method === 'GET' && queryAllows(url, ['cursor']) ? result('read', 'messages_peek', inboxChunk[1]) : deny();
-  const match = /^\/api\/sessions\/([A-Za-z0-9_-]+)(?:\/(screen|grep|keys|message|inbox|resize|usage|running|revive|stop|retry|handoff|attention)(?:\/(ack|resolve|ask)|\/([A-Za-z0-9_-]{1,100})(?:\/(answer|escalate))?)?)?$/.exec(url.pathname);
+  const match = /^\/api\/sessions\/([A-Za-z0-9_-]+)(?:\/(screen|grep|keys|message|inbox|resize|usage|running|revive|stop|retry|handoff|attention)(?:\/(ack|resolve|ask)|\/([A-Za-z0-9_-]{1,100})(?:\/(answer|escalate|received))?)?)?$/.exec(url.pathname);
   if (!match) return deny();
   const [, id, suffix, attentionAction, eventId, attentionVerb] = match;
   if ((attentionAction || eventId || attentionVerb) && suffix !== 'attention') return deny();
@@ -150,7 +150,7 @@ export function classifyHttp(method: string, path: string): OperationPermission 
   }
   if (suffix === 'attention' && eventId === 'routed')
     return method === 'GET' && !url.search ? result('read', 'attention_routed', id) : deny();
-  // Parent answer/escalate act on an open item; only the parent-facing POST is allowed.
+  // Parent answer/escalate act on an open item, received on an answered one; only POST is allowed.
   if (attentionVerb)
     return method === 'POST' && !url.search ? result('control', `attention_${attentionVerb}`, id) : deny();
   // Single attention item read (long-poll). ack/resolve/ask are matched above and never reach here.
