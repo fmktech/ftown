@@ -2437,6 +2437,22 @@ describe("room for the terminal on a phone", () => {
     expect(overview.getByRole("status").textContent).toBe("Encrypted relay");
     expect(overview.getByRole("status").className).toContain("text-[11px]");
   });
+
+  it("has what changes with the connection left of everything that can be pressed", () => {
+    const before = (first: Element, second: Element) => !!(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING);
+    const parts = () => { const overview = within(screen.getByRole("group", { name: "Connection overview" })); return { overview, button: overview.getByRole("button", { name: "Computers" }) }; };
+    layout(true); dashboard(true, null, computers);
+    const status = parts().overview.getByRole("status");
+    expect(before(status, parts().button)).toBe(true);
+    // The words give way when there is little room, not the button; then the title has them.
+    expect(status.className).toContain("truncate"); expect(status.title).toBe("Encrypted relay");
+    expect(parts().button.parentElement!.className).toContain("md:shrink-0");
+    cleanup(); dashboard();
+    const { overview, button } = parts();
+    for (const sign of ["No selected Local terminal", "No selected P2P terminal"]) expect(before(overview.getByRole("img", { name: sign }), button)).toBe(true);
+    // The button has a number in it and changes its own width.
+    expect(before(button, overview.getByRole("group", { name: /^Cloud/ }))).toBe(true);
+  });
 });
 
 const computer = (bridgeId: string, label: string, path: "Direct connection" | "Encrypted relay", terminalGeneration = 1) => ({ bridgeId, label, path, privateOnly: false, online: true, terminalGeneration });

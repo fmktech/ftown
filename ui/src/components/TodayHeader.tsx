@@ -116,27 +116,28 @@ export function TodayHeader({ c, onMap }: { c: DashboardController; onMap: () =>
 
       <div className="ml-auto flex min-w-0 items-center gap-1.5 md:gap-2">
         <div role="group" aria-label="Connection overview" className={`flex items-center gap-1.5 text-[var(--text-muted)] min-w-0`}>
-          <HeaderTooltip label={workspaceComputers ? `Computers: ${onlineComputers} online · ${computerCount} total` : `Computers: ${computerCount} connected`} className="flex min-w-0 items-center">
-            <button type="button" className="btn-ghost min-h-11 min-w-11" aria-label="Computers" aria-haspopup="dialog" onClick={() => setShowBridges(true)}><span role="img" aria-label={`${computerCount} computers; ${readyBridges.length} encrypted connections ready`} className="flex min-w-0 items-center gap-1 text-[11px]">
-              <span className="hidden items-center gap-1 md:flex"><NavigationIcon kind="bridge" /><span>{computerCount}</span></span>
-              <span className="flex min-w-0 items-center gap-1.5 whitespace-nowrap md:hidden"><StatusDot kind={onlineComputers > 0 ? "running" : "disconnected"} pulse={false} />
-                <span className="header-count"><span>{workspaceComputers ? `${onlineComputers} of ${computerCount}` : computerCount}</span><span className="max-[374px]:hidden">{" "}computer{computerCount === 1 ? "" : "s"}</span></span></span>
-            </span></button>
-          </HeaderTooltip>
-          {workspaceStatus ? <span role="status" className="min-w-0 truncate text-[11px] max-md:sr-only">{workspaceStatus}</span> : <>
+          {/* The row ends at the right: what changes stands left of everything that can be pressed, else it moves it under the finger. */}
+          {workspaceStatus ? <span role="status" title={workspaceStatus} className="min-w-0 truncate text-[11px] max-md:sr-only">{workspaceStatus}</span> : <>
           <HeaderTooltip label={selectedTransportMode === "local" ? "Local: this computer" : localMode && connectionStatus === "connected" ? "Local: controller connected" : "Local: not in use"} focusable className={`${selectedTransportMode === "local" || localMode ? "flex" : "hidden md:flex"} items-center`}>
             <span role="img" aria-label={selectedTransportMode === "local" ? "Selected terminal: Local" : localMode && connectionStatus === "connected" ? "Local controller connected" : "No selected Local terminal"} style={{ color: selectedTransportMode === "local" || localMode && connectionStatus === "connected" ? "var(--status-running)" : "var(--text-faint)" }}><NavigationIcon kind="local" /></span>
           </HeaderTooltip>
           <HeaderTooltip label={selectedTransportMode === "direct" ? "Peer-to-peer: direct connection" : "Peer-to-peer: not in use"} focusable className={`${selectedTransportMode === "direct" ? "flex" : "hidden md:flex"} items-center`}>
             <span role="img" aria-label={selectedTransportMode === "direct" ? "Selected terminal: P2P" : "No selected P2P terminal"} style={{ color: selectedTransportMode === "direct" ? "var(--status-running)" : "var(--text-faint)" }}><NavigationIcon kind="p2p" /></span>
           </HeaderTooltip>
-          {localMode ? <HeaderTooltip label="Cloud: not in use" focusable className="flex items-center text-[var(--text-faint)]"><span role="img" aria-label="Cloud not in use"><NavigationIcon kind="cloud" /></span></HeaderTooltip>
+          </>}
+          <HeaderTooltip label={workspaceComputers ? `Computers: ${onlineComputers} online · ${computerCount} total` : `Computers: ${computerCount} connected`} className="flex min-w-0 items-center md:shrink-0">
+            <button type="button" className="btn-ghost min-h-11 min-w-11" aria-label="Computers" aria-haspopup="dialog" onClick={() => setShowBridges(true)}><span role="img" aria-label={`${computerCount} computers; ${readyBridges.length} encrypted connections ready`} className="flex min-w-0 items-center gap-1 text-[11px]">
+              <span className="hidden items-center gap-1 md:flex"><NavigationIcon kind="bridge" /><span>{computerCount}</span></span>
+              <span className="flex min-w-0 items-center gap-1.5 whitespace-nowrap md:hidden"><StatusDot kind={onlineComputers > 0 ? "running" : "disconnected"} pulse={false} />
+                <span className="header-count"><span>{workspaceComputers ? `${onlineComputers} of ${computerCount}` : computerCount}</span><span className="max-[374px]:hidden">{" "}computer{computerCount === 1 ? "" : "s"}</span></span></span>
+            </span></button>
+          </HeaderTooltip>
+          {!workspaceStatus && (localMode ? <HeaderTooltip label="Cloud: not in use" focusable className="flex items-center text-[var(--text-faint)]"><span role="img" aria-label="Cloud not in use"><NavigationIcon kind="cloud" /></span></HeaderTooltip>
             : <div role="group" aria-label={`Cloud ${connectionStatus}`} className="[&>div>button]:min-h-11 [&>div>button]:min-w-11 [&>div>button]:justify-center md:[&>div>button]:min-h-8 md:[&>div>button]:min-w-8">
               <CloudConnectionNotice connectionStatus={connectionStatus} connectionError={connectionError} centrifugoUrl={centrifugoUrl} token={token} onRetry={() => window.location.reload()} directBridgeCount={directlyReachableBridgeIds.size}>
                 <span role="img" aria-label={`Cloud ${connectionStatus}${selectedTransportMode === "centrifugo" ? "; selected terminal: Cloud" : ""}`} style={{ color: connectionStatus === "connected" ? "var(--text-muted)" : "var(--status-pending)" }}><NavigationIcon kind="cloud" /></span>
               </CloudConnectionNotice>
-            </div>}
-          </>}
+            </div>)}
         </div>
         <HeaderTooltip label="Dashboard menu" className="flex shrink-0 md:hidden">
         <button ref={navigationButtonRef} type="button" className="btn-ghost flex min-h-11 min-w-11 items-center justify-center" aria-label={showNavigation ? "Close navigation menu" : "Open navigation menu"} aria-expanded={showNavigation} aria-controls="dashboard-navigation" onClick={() => setShowNavigation(value => !value)}><NavigationIcon kind="menu" /></button>

@@ -89,3 +89,15 @@ it.each([["checking", "Checking connection"], ["reconnecting", "Reconnecting"]] 
   show({ computer }, { now: { ...quiet, connection: "Encrypted relay", problem: "Not connected" } }); expect(screen.getByRole("status").textContent).toBe("Not connected"); expect(names()).toContain("Heron, Encrypted relay"); cleanup();
   show({ computer: { ...computer, path: "offline" } }, { now: quiet }); expect(screen.queryByText(words)).toBeNull(); expect(names()).toContain("Heron, Offline");
 });
+
+it("lets the inbox come and go left of the computer, and the keyboard stays where it is", () => {
+  const bar = (count: number) => <StageBar tile={tile} color={2} look="light" now={{ connection: null, problem: null, tokens: null }} onBack={() => {}} others={{ count, onOpen: () => {} }}
+    elsewhere={{ text: "Moss is offline", detail: "Moss is offline." }} actions={{ openAgentMenu: vi.fn(), openComputers: vi.fn(), openPreview: vi.fn(), openReview: vi.fn() }} />;
+  const { rerender } = render(bar(0)), computer = screen.getByRole("button", { name: "Heron, Encrypted relay" }); computer.focus();
+  const right = ["Heron, Encrypted relay", "Preview", "Pull request", "More about Search page"];
+  expect(names()).toEqual(["Back to the map", "Moss is offline. Back to the map", ...right]);
+  for (const [count, words] of [[9, "9 other agents wait for you"], [10, "10 other agents wait for you"]] as const) {
+    rerender(bar(count)); expect(names()).toEqual([`Back to the map. ${words}`, "Moss is offline. Back to the map", words, ...right]); expect(document.activeElement).toBe(computer);
+  }
+  rerender(bar(0)); expect(names().slice(2)).toEqual(right); expect(document.activeElement).toBe(computer);
+});

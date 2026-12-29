@@ -62,11 +62,12 @@ export function StageBar({ tile, color, look, now, actions, onBack, others, else
           {steps && !away && <span className="m2-stage-steps" role="img" aria-label={`${steps.done} of ${steps.total} steps`} title={`${steps.done} of ${steps.total} steps`}><i style={{ width: `${Math.min(100, Math.max(0, steps.done / steps.total * 100))}%` }} /></span>}
           {elsewhere && onBack && <button type="button" {...forPage} className="m2-stage-elsewhere" aria-label={`${elsewhere.detail} Back to the map`} title={`${elsewhere.detail} Back to the map`} onClick={onBack}><Icon name="off" small /><span>{elsewhere.text}</span></button>}
         </div>
+        {/* It comes and goes: left of the other buttons, with a place kept for it, so that none moves under the finger. */}
+        {waiting && <button type="button" {...forPage} className="m2-button m2-stage-others" aria-label={waiting} title={`${waiting}. Open the inbox`} onClick={others.onOpen}><Icon name="inbox" /><b>{count}</b></button>}
         <button type="button" className="m2-button m2-stage-computer" data-off={away || undefined} aria-label={`${computer.name}, ${connection}`}
           title={[`${computer.name}, ${connection}`, now.tokens].filter(Boolean).join("\n")} onClick={actions.openComputers}>
           <Icon name={unsure ? "test" : path.icon} small /><span>{computer.name}</span>
         </button>
-        {waiting && <button type="button" {...forPage} className="m2-button m2-stage-others" aria-label={waiting} title={`${waiting}. Open the inbox`} onClick={others.onOpen}><Icon name="inbox" /><b>{count}</b></button>}
         {relaunch && button("revive", relaunch.label, relaunch.run, "", relaunch.disabled)}
         {session.preview && button("preview", "Preview", () => actions.openPreview(session.id))}
         {session.pullRequestUrl && button("pr", "Pull request", () => actions.openReview(session.id))}
