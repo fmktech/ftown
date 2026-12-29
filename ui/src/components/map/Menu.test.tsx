@@ -6,12 +6,12 @@ import { InboxPanel } from "./InboxPanel";
 import { Menu, type MenuActions, type MenuProps } from "./Menu";
 
 afterEach(cleanup);
-const every = () => ({ openComputers: vi.fn(), openSkills: vi.fn(), openModels: vi.fn(), openSecurity: vi.fn(), connectComputer: vi.fn(), openStartDetails: vi.fn(), newProject: vi.fn(), showProject: vi.fn(), toggleWorkers: vi.fn(), openList: vi.fn(), leave: vi.fn() });
+const every = () => ({ openComputers: vi.fn(), openSkills: vi.fn(), openModels: vi.fn(), openSecurity: vi.fn(), connectComputer: vi.fn(), openStartDetails: vi.fn(), newProject: vi.fn(), showProject: vi.fn(), toggleWorkers: vi.fn(), toggleBoards: vi.fn(), toggleTalks: vi.fn(), openList: vi.fn(), leave: vi.fn() });
 /** With the button that opens it, as on the map. */
 function Page({ onOpen, ...more }: Partial<MenuProps> & { actions: MenuActions; onOpen?: () => void }) {
   const [open, setOpen] = useState(false);
   return <><button onClick={() => { setOpen(true); onOpen?.(); }}>opener</button><input aria-label="elsewhere" />
-    {open && <Menu computers={3} offline={0} updates={0} hiddenProjects={[]} workers="folded" leaveLabel="Disconnect" onClose={() => setOpen(false)} {...more} />}</>;
+    {open && <Menu computers={3} offline={0} updates={0} hiddenProjects={[]} workers="folded" boards talks={false} leaveLabel="Disconnect" onClose={() => setOpen(false)} {...more} />}</>;
 }
 function openMenu(more: Partial<MenuProps> = {}) {
   const actions = every();
@@ -32,7 +32,7 @@ describe("the menu of the map", () => {
   });
 
   it("leaves out what this page cannot do", () => {
-    openMenu({ actions: { openComputers: vi.fn(), showProject: vi.fn(), toggleWorkers: vi.fn(), openList: vi.fn() } });
+    openMenu({ actions: { openComputers: vi.fn(), showProject: vi.fn(), toggleWorkers: vi.fn(), toggleBoards: vi.fn(), toggleTalks: vi.fn(), openList: vi.fn() } });
     expect(screen.getAllByRole("button").map(b => b.textContent?.slice(0, 9)).filter(Boolean)).toEqual(["opener", "Computers", "Back to t"]);
   });
 
@@ -86,4 +86,11 @@ it("the inbox of the map is today's inbox in a panel", () => {
   expect(panel.contains(document.activeElement)).toBe(true);
   fireEvent.keyDown(document.activeElement!, { key: "Escape" });
   expect(onClose).toHaveBeenCalledOnce();
+});
+
+it("turns boards and discussions on and off, and stays open", () => {
+  const actions = openMenu(), named = (name: RegExp) => screen.getByRole("switch", { name });
+  expect(named(/^Show boards/).getAttribute("aria-checked")).toBe("true"); expect(named(/^Show discussions/).getAttribute("aria-checked")).toBe("false");
+  fireEvent.click(named(/^Show boards/)); fireEvent.click(named(/^Show discussions/));
+  expect(actions.toggleBoards).toHaveBeenCalledOnce(); expect(actions.toggleTalks).toHaveBeenCalledOnce(); expect(screen.getByRole("dialog", { name: "Menu" })).toBeTruthy();
 });
