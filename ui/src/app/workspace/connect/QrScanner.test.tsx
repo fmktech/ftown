@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { createWorkspacePairingLink } from '../../../../../bridge/src/workspace/pq/pairing-link';
 import jsQR from 'jsqr';
 import { PasteInvitation } from './PasteInvitation';
@@ -30,6 +30,8 @@ function deferred<T>() {
 let getUserMedia: ReturnType<typeof vi.fn>;
 let frames: FrameRequestCallback[];
 
+// The page loads the reader late. Without this the first scan would wait for it too, on a busy machine longer than its limit.
+beforeAll(async () => { await loadQrReader(); }, 60_000);
 beforeEach(() => {
   decoded.value = null; frames = []; clock = 0; dims.width = 10; dims.height = 10; vi.mocked(jsQR).mockClear(); vi.mocked(loadQrReader).mockClear();
   getUserMedia = vi.fn();

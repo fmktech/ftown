@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "gen-certs": "bash scripts/gen-certs.sh",
-    "infra:up": "npm run gen-certs && docker compose up -d --build --wait",
+    "infra:up": "npm run gen-certs && bash scripts/infra-up.sh",
     "infra:down": "docker compose down -v",
     "setup-db": "node scripts/setup-db.mjs",
     "test": "playwright test",
