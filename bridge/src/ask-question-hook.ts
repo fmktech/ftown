@@ -9,6 +9,7 @@
  * normal terminal picker run.
  */
 import {
+  ANSWER_RECEIVED_TIMEOUT_MS,
   ASK_HOOK_DEADLINE_MS,
   ATTENTION_ITEM_WAIT_MAX_SECONDS,
   type AttentionAnswerEntry,
@@ -83,7 +84,8 @@ export interface AskHookDeps {
   now: () => number;
   monotonicNow?: () => number;
   sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
-  writeStdout: (text: string) => void;
+  /** Settles when the reader has taken the text; false if it did not. */
+  writeStdout: (text: string) => void | Promise<boolean>;
   writeStderr: (text: string) => void;
   signal?: AbortSignal;
   deadlineMs?: number;
@@ -166,7 +168,7 @@ export async function runAskHook(deps: AskHookDeps): Promise<0> {
       const waitSeconds = Math.max(1, Math.min(ATTENTION_ITEM_WAIT_MAX_SECONDS, Math.ceil(remaining / 1000)));
       let response: AskHookResponse | undefined;
       try {
-        response = await deps.request('GET', `${itemPath}?waitSeconds=${waitSeconds}`, undefined, signal);
+        response = await deps.request('GET', `${itemPath}?waitSeconds=${waitSeconds}&receipt=1`, undefined, signal);
       } catch {
         if (aborted()) return 0;
       }
@@ -174,9 +176,17 @@ export async function runAskHook(deps: AskHookDeps): Promise<0> {
       if (response && ok(response) && isRecord(response.body) && isRecord(response.body.event)) {
         lastSuccess = monotonicNow();
         const item = response.body.event;
-        if (item.resolution === 'answered' && isRecord(item.answer) && item.answer.delivery !== 'mail' && Array.isArray(item.answer.answers)) {
+        const unreadMail = response.body.answerMail === 'unread';
+        if (item.resolution === 'answered' && isRecord(item.answer) && (item.answer.delivery !== 'mail' || unreadMail) && Array.isArray(item.answer.answers)) {
           const output = buildAskUserQuestionHookOutput(toolInput, item.answer.answers as AttentionAnswerEntry[]);
-          if (output && !aborted()) deps.writeStdout(JSON.stringify(output));
+          if (output && !aborted()) {
+            const taken = await deps.writeStdout(JSON.stringify(output));
+            // Only now may the mail with the same answer go. Without a reply it stays: twice is better than never.
+            if (unreadMail && taken !== false && !aborted()) {
+              const limit = AbortSignal.timeout(ANSWER_RECEIVED_TIMEOUT_MS);
+              await deps.request('POST', `${itemPath}/received`, {}, signal ? AbortSignal.any([signal, limit]) : limit).catch(() => undefined);
+            }
+          }
           return 0;
         }
         if (item.resolution !== undefined || item.resolvedAt !== undefined) return 0;
@@ -225,13 +235,14 @@ export async function runAskHookCli(): Promise<number> {
       readStdin: readStdinText,
       env: process.env,
       request: async (method, path, body, requestSignal) => {
-        const result = await apiResponse(loadPointer(), method, path, body, undefined, requestSignal);
+        const result = await apiResponse(loadPointer(), method, path, body,
+          process.env.FTOWN_SESSION_ID ? { 'x-ftown-session-id': process.env.FTOWN_SESSION_ID } : undefined, requestSignal);
         return { status: result.status, body: result.body };
       },
       now: () => Date.now(),
       monotonicNow: () => performance.now(),
       sleep: abortableSleep,
-      writeStdout: (text) => { process.stdout.write(text); },
+      writeStdout: (text) => new Promise<boolean>(resolve => { process.stdout.write(text, error => resolve(!error)); }),
       writeStderr: (text) => { process.stderr.write(text); },
       signal: controller.signal,
     });
