@@ -876,6 +876,100 @@ describe("coordinator attention", () => {
     });
   });
 
+  describe("the Overview beside the terminal can be closed", () => {
+    const column = () => document.querySelector(".session-aux-pane:not([hidden])"), offer = () => screen.queryByRole("button", { name: /^Overview(,|$)/ });
+    const close = () => fireEvent.click(screen.getByRole("button", { name: "Close Overview" })), full = () => { expect(column()).toBeNull(); expect(screen.queryByRole("separator", { name: "Resize terminal and preview" })).toBeNull(); expect(terminalPane().style.flex).toBe(""); };
+    const boards = () => state.rpcCommands.filter(type => type === "get_session_board").length;
+    const boss = (more: Partial<Session> = {}) => { state.sessions = state.sessions.map(item => item.id === "boss" ? { ...item, ...more } : item); };
+    beforeAll(async () => { await loadManagement(); }, 60_000);
+    beforeEach(() => { useLayout("wide"); escalated(); });
+
+    it("gives the terminal its room and the keyboard, and the button in the header brings the Overview back with the keyboard", async () => {
+      mountDashboard(); enter(/Boss/);
+      expect(overview()).toBeTruthy(); expect(offer()).toBeNull();
+      close(); full(); expect(overview()).toBeNull(); expect(state.terminalFocus).toHaveBeenCalledOnce();
+      expect(offer()!.getAttribute("aria-label")).toBe("Overview, 1 open request");
+      fireEvent.click(offer()!);
+      expect(overview()).toBeTruthy(); expect(offer()).toBeNull(); expect(state.terminalFocus).toHaveBeenCalledOnce();
+      expect(document.activeElement).toBe(screen.getByRole("tabpanel", { name: "Overview" }));
+    });
+
+    it("stays closed for every manager and after a reload, and is open when the storage holds something else", async () => {
+      const two = () => { state.sessions = [...state.sessions, session("chief", "Chief"), session("helper", "Helper", { parentSessionId: "chief" })]; };
+      two(); mountDashboard(); enter(/Boss/); close(); enter(/Chief/); full(); expect(offer()).toBeTruthy();
+      cleanup(); mountDashboard(); enter(/Chief/); full();
+      for (const stored of ["", "{", "1", "[]"]) { cleanup(); localStorage.setItem("ftown:overviewClosed", stored); mountDashboard(); enter(/Chief/); expect(screen.getByRole("region", { name: "Overview: Chief" })).toBeTruthy(); }
+    });
+
+    it("works without a storage", () => {
+      const set = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("full"); }), get = vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => { throw new Error("blocked"); });
+      try { mountDashboard(); enter(/Boss/); expect(overview()).toBeTruthy(); close(); full(); fireEvent.click(offer()!); expect(overview()).toBeTruthy(); } finally { set.mockRestore(); get.mockRestore(); }
+    });
+
+    it("takes only its own tab away; when the last of the others is closed the terminal has all the room", () => {
+      boss({ preview: demoPreview, pullRequestUrl: "https://github.com/fmktech/ftown/pull/1" });
+      mountDashboard(); enter(/Boss/);
+      fireEvent.click(headerAction("Review pull request")!);
+      const tabs = () => within(screen.getByRole("tablist", { name: "Auxiliary view" })), names = () => tabs().getAllByRole("tab").map(tab => tab.textContent);
+      expect(names()).toEqual(["Overview", "Preview", "PR review"]); expect(screen.queryByRole("button", { name: "Close Overview" })).toBeNull();
+      fireEvent.click(tabs().getByRole("tab", { name: "Overview" })); close();
+      expect(names()).toEqual(["Preview", "PR review"]); expect(screen.getByRole("tabpanel", { name: "Session preview" })).toBeTruthy();
+      fireEvent.click(tabs().getByRole("tab", { name: "PR review" })); fireEvent.click(screen.getByRole("button", { name: "Close PR review" }));
+      expect(screen.getByRole("region", { name: "Session preview" })).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Close preview" })); full(); expect(offer()).toBeTruthy();
+    });
+
+    it("nothing that arrives from the agents below opens it: the number changes, and a mark says that one is blocked", async () => {
+      state.activity = new Map(); const { refresh } = mountDashboard(); enter(/Boss/); close();
+      expect(offer()!.getAttribute("aria-label")).toBe("Overview"); const terminal = screen.getByTestId("terminal"); terminal.focus();
+      escalated(); await refresh(); full(); expect(offer()!.getAttribute("aria-label")).toBe("Overview, 1 open request"); expect(offer()!.querySelector("b")!.textContent).toBe("1");
+      state.sessions = state.sessions.map(item => item.id === "child" ? { ...item, card: { state: "blocked", headline: "Stuck", updatedAt: "2026-11-15T00:00:00Z" } as Session["card"] } : item); await refresh();
+      expect(offer()!.getAttribute("aria-label")).toBe("Overview, 1 open request, an agent is blocked"); expect(offer()!.querySelector("i")).toBeTruthy();
+      expect(document.activeElement).toBe(terminal); full();
+      // With its manager it is no matter for the person.
+      bossSessions(); await refresh(); expect(offer()!.getAttribute("aria-label")).toBe("Overview");
+    });
+
+    it.each([true, false])("a link still opens its item, and the closed state is back when it is answered (known at once: %s)", async live => {
+      localStorage.setItem("ftown:overviewClosed", "true"); window.history.replaceState(null, "", "/dashboard?session=child&attention=att-child");
+      escalated(live); const { refresh } = mountDashboard();
+      await waitFor(() => expect(childPane()).toBeTruthy()); expect(screen.queryByRole("tablist", { name: "Auxiliary view" })).toBeNull(); state.terminalFocus.mockClear();
+      fireEvent.click(within(childPane()!).getByLabelText("SQLite")); const send = within(childPane()!).getByRole("button", { name: "Send answer" }); send.focus(); fireEvent.click(send);
+      await waitFor(() => expect(childPane()).toBeNull());
+      state.activity = new Map(); await refresh(); full();
+      const said = () => document.querySelector(".overview-said")!; expect(said().textContent).toBe("Answer delivered to Worker."); expect(said().getAttribute("role")).toBe("status");
+      expect(state.terminalFocus).toHaveBeenCalled(); expect(window.location.search).toBe("");
+    });
+
+    it("what became of an answer is said for six seconds", async () => {
+      localStorage.setItem("ftown:overviewClosed", "true"); mountDashboard(); enter(/Boss/); fireEvent.click(offer()!);
+      fireEvent.click(await screen.findByRole("button", { name: "Answer Worker" })); localStorage.setItem("ftown:overviewClosed", "true");
+      fireEvent.click(within(childPane()!).getByLabelText("SQLite")); vi.useFakeTimers();
+      try {
+        await act(async () => { fireEvent.click(within(childPane()!).getByRole("button", { name: "Send answer" })); await vi.advanceTimersByTimeAsync(0); });
+        close(); const said = () => document.querySelector(".overview-said")!.textContent; expect(said()).toBe("Answer delivered to Worker.");
+        await act(() => vi.advanceTimersByTimeAsync(5_900)); expect(said()).toBe("Answer delivered to Worker."); await act(() => vi.advanceTimersByTimeAsync(200)); expect(said()).toBe("");
+      } finally { vi.useRealTimers(); }
+    });
+
+    it("closing an opened item leads back to the terminal", async () => {
+      localStorage.setItem("ftown:overviewClosed", "true"); window.history.replaceState(null, "", "/dashboard?session=child&attention=att-child"); mountDashboard();
+      await waitFor(() => expect(childPane()).toBeTruthy()); state.terminalFocus.mockClear();
+      fireEvent.click(screen.getByRole("button", { name: "Close waiting" })); full(); expect(state.terminalFocus).toHaveBeenCalledOnce();
+    });
+
+    it("asks no computer for the board while it is closed", async () => {
+      localStorage.setItem("ftown:overviewClosed", "true"); const { refresh } = mountDashboard(); enter(/Boss/); await refresh(); boss({ updatedAt: "2026-11-16T00:00:00Z" }); await refresh();
+      expect(boards()).toBe(0); fireEvent.click(offer()!); await waitFor(() => expect(boards()).toBeGreaterThan(0));
+    });
+
+    it.each(["compact", "mobile"] as const)("in a narrow window its tab stays, and there is nothing to close (%s)", layout => {
+      useLayout(layout); if (layout !== "mobile") vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+      localStorage.setItem("ftown:overviewClosed", "true"); mountDashboard(); openOverview(layout);
+      expect(overview()).toBeTruthy(); expect(offer()).toBeNull(); expect(screen.queryByRole("button", { name: "Close Overview" })).toBeNull();
+    });
+  });
+
   describe("the header and an opened child item", () => {
     function openWithBoth(withPreview = false) {
       useLayout("wide");
