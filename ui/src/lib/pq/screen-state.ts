@@ -16,9 +16,9 @@ export function screenState(term: Pick<Terminal, "buffer" | "modes" | "cols" | "
       const cell = line?.getCell(x), text = cell?.getChars() || " "; // a cell never written and one with a space look the same
       cells.push(cell ? [text, cell.getWidth(), cell.getFgColorMode(), cell.getFgColor(), cell.getBgColorMode(), cell.getBgColor(), cell.isBold(),
         cell.isItalic(), cell.isDim(), cell.isUnderline(), cell.isBlink(), cell.isInverse(), cell.isInvisible(), cell.isStrikethrough(), cell.isOverline()] : null);
-      if (cell && (text !== " " || !cell.isAttributeDefault())) end = x + 1;
+      if (cell && (text !== " " || !cell.isAttributeDefault())) end = x + (cell.getWidth() || 1);
     }
-    wide ||= end === term.cols;
+    wide ||= end >= term.cols - 1; // a cut-off line may leave one column empty, where a wide character does not fit
     if (end) used = y + 1;
     lines.push(cells.slice(0, end));
   }

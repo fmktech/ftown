@@ -42,6 +42,9 @@ it.each<[string, string, { cols?: number; rows?: number }]>([
   ["the cursor in the last line", "$ \x1b[4;1H", { rows: 4 }],
   ["the cursor at the right edge", "$ \x1b[1;20H", { cols: 20 }],
   ["a coloured cell without text at the right edge", "$ \x1b[2;20H\x1b[41m \x1b[0m\x1b[1;3H", { cols: 20 }],
+  ["a wide character that ends at the right edge", "\u5168\u90e8\u6d88\u53bb\x1b[2;1H", { cols: 8 }],
+  ["one column left, where the next wide character does not fit", "\u5168\u90e8\u6d88\u53bb\x1b[2;1H", { cols: 9 }],
+  ["an emoji at the right edge", "ok \u{1f600}\x1b[2;1H", { cols: 5 }],
   ["a coloured last line without text", "$ \x1b[4;1H\x1b[41m \x1b[0m\x1b[1;3H", { rows: 4 }],
 ])("differs by the size with %s", async (_name, text, size) => { expect(await state(text, size)).not.toBe(await state(text)); });
 
