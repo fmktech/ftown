@@ -30,10 +30,22 @@ it.each([
   ["bracketed paste", QUESTION + "\x1b[?2004h"],
 ])("differs by %s", async (_name, other) => { expect(await state(other)).not.toBe(await state(QUESTION)); });
 
-it("differs by the size", async () => {
-  expect(await state(QUESTION, { cols: 31 })).not.toBe(await state(QUESTION));
-  expect(await state(QUESTION, { rows: 6 })).not.toBe(await state(QUESTION));
+it("is the same in another size while all of it ends clear of the edges", async () => {
+  for (const size of [{ cols: 31 }, { rows: 4 }, { rows: 6 }, { cols: 21, rows: 9 }]) expect(await state(QUESTION, size)).toBe(await state(QUESTION));
+  const term = await screen("bash$ "), before = screenState(term); term.resize(40, 3); expect(screenState(term)).toBe(before);
 });
+
+// At an edge something may be cut off that nobody sees.
+it.each<[string, string, { cols?: number; rows?: number }]>([
+  ["a line that ends at the right edge", QUESTION, { cols: 19 }],
+  ["text in the last line", QUESTION, { rows: 3 }],
+  ["the cursor in the last line", "$ \x1b[4;1H", { rows: 4 }],
+  ["the cursor at the right edge", "$ \x1b[1;20H", { cols: 20 }],
+  ["a coloured cell without text at the right edge", "$ \x1b[2;20H\x1b[41m \x1b[0m\x1b[1;3H", { cols: 20 }],
+  ["a coloured last line without text", "$ \x1b[4;1H\x1b[41m \x1b[0m\x1b[1;3H", { rows: 4 }],
+])("differs by the size with %s", async (_name, text, size) => { expect(await state(text, size)).not.toBe(await state(text)); });
+
+it("differs by coloured cells without text", async () => { expect(await state("$ \x1b[41m  \x1b[0m\x1b[1;3H")).not.toBe(await state("$ ")); });
 
 it("means the screen, not what the person has scrolled to", async () => {
   const term = await screen("1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7");

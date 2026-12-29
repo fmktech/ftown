@@ -52,6 +52,12 @@ it("shows only how much waits, and sends it by itself to the same screen in a ne
   expect(screen.queryByTestId("held-input")).toBeNull(); expect(s.first.sent).toEqual([]);
 });
 
+it.each([["goes by itself to the same prompt", "$ ", ["ls\r"]], ["waits when the question is another one", "Delete all? ", []]])("typed while the terminal had another size, since a notice came below it: it %s", async (_, text, sent) => {
+  const s = await away(); act(() => written.resize(70, 20)); s.type("ls\r");
+  const next = await s.back(text); expect([written.cols, written.rows]).not.toEqual([70, 20]);
+  await waitFor(() => expect(button("Send") === null).toBe(sent.length > 0)); expect(next.sent).toEqual(sent);
+});
+
 it("leaves it to the person when the screen is another one, and shows the text only when asked", async () => {
   const s = await away(); s.type("secret\r");
   const next = await s.back("Password: ");
