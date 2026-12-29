@@ -45,6 +45,7 @@ function makeHarness(t: TestContext, deps: Partial<TerminalPumpDeps> = {}): Harn
     terminalManager: {
       write: (_sid: string, data: string) => { h.screen += data; },
       end: () => undefined,
+      has: () => true,
     },
     publishTerminalData: (sessionId, data) => {
       h.published.push({ sessionId, data });
@@ -76,6 +77,7 @@ function manualEmulator(h: () => Harness): { deps: Partial<TerminalPumpDeps>; pa
       terminalManager: {
         write: (_sid: string, data: string) => { h().screen += data; },
         end: () => undefined,
+        has: () => true,
         whenParsed: (_sid: string, done: () => void) => {
           // The cut: exactly what was written before this call.
           const cut = h().screen;

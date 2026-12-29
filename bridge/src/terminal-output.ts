@@ -19,7 +19,7 @@ const CATCH_UP_RETRY_MS = 50;
 
 export interface TerminalOutputDeps {
   store: TerminalPumpDeps['store'] & Pick<SessionStore, 'setPendingTerminalFlush'>;
-  terminalManager: Pick<TerminalManager, 'write' | 'end' | 'lastScreen' | 'forgetLast' | 'serialize' | 'whenParsed' | 'catchUp'>;
+  terminalManager: Pick<TerminalManager, 'write' | 'end' | 'has' | 'lastScreen' | 'forgetLast' | 'serialize' | 'whenParsed' | 'catchUp'>;
   runner: Pick<ProcessRunner, 'on' | 'stopAll' | 'hasEnded' | 'runOf' | 'redraws' | 'redraw'>;
   /** Fan-out to direct peers and, when remotely watched, Centrifugo. */
   router: {

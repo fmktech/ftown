@@ -60,6 +60,7 @@ function makeHarness(deps: Partial<TerminalPumpDeps> = {}): Harness {
     terminalManager: {
       write: (_sid: string, data: string) => { h.written.push(data); },
       end: (sid: string) => { h.destroyed.push(sid); },
+      has: () => true,
     },
     publishTerminalData: (sessionId, data) => { h.published.push({ sessionId, data }); },
     publishSessionUpdate: async (session) => { h.publishedSessions.push({ ...session }); },
