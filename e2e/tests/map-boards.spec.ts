@@ -10,17 +10,15 @@ import { withShells } from "../helpers/pq-transport";
 import { loginWorkspace } from "../helpers/pq-workspace";
 import { isolatedEnv } from "../../scripts/test-env/real-config-env.mjs";
 
-/** Boards and discussions beside their agents, asked from a real computer. */
+/** Boards and discussions beside their agents, asked from a real computer. Each test has a project of its own: other tests use the same computer before it. */
 test.use({ viewport: { width: 1440, height: 860 } });
 
-const PROJECT = "E2E", BAD = "<img src=x onerror=alert(1)> **not bold**";
+const BAD = "<img src=x onerror=alert(1)> **not bold**";
 async function command<T>(args: string[], sessionId?: string): Promise<T> {
   const { stdout } = await promisify(execFile)(process.execPath, [join(E2E_DIR, "../bridge/dist/ftown-cli.js"), ...args, "--json"], { env: isolatedEnv(BRIDGE_HOME, { FTOWN_SESSION_ID: sessionId }), timeout: 45_000 });
   return JSON.parse(stdout) as T;
 }
 const tile = (page: Page, name: string) => page.getByRole("button", { name: new RegExp(`^${name}, `) });
-const board = (page: Page) => page.getByRole("region", { name: `Board of ${PROJECT}` });
-const talk = (page: Page) => page.getByRole("region", { name: `Discussion of ${PROJECT}` });
 const NEXT_TURN = { timeout: 75_000 };
 
 async function mapOn(page: Page) {
@@ -31,8 +29,9 @@ async function mapOn(page: Page) {
 
 test("a board and an answered thread come to the map, open at the right place, and can be turned off", async ({ page }) => {
   test.setTimeout(300_000);
-  const mark = randomUUID().slice(0, 6), name = `Fig ${mark}`, ticket = `Albums ${mark} ${BAD}`, title = `Tone ${mark}`;
-  const { project } = await command<{ project: { id: string } }>(["projects", "create", PROJECT]);
+  const mark = randomUUID().slice(0, 6), name = `Fig ${mark}`, ticket = `Albums ${mark} ${BAD}`, title = `Tone ${mark}`, projectName = `Orchard ${mark}`;
+  const board = (page: Page) => page.getByRole("region", { name: `Board of ${projectName}` }), talk = (page: Page) => page.getByRole("region", { name: `Discussion of ${projectName}` });
+  const { project } = await command<{ project: { id: string } }>(["projects", "create", projectName]);
   const on = ["--project", project.id];
   try {
     await withShells([name], async () => {
@@ -84,7 +83,7 @@ test("a board and an answered thread come to the map, open at the right place, a
       await expect(tile(page, name)).toBeVisible({ timeout: 45_000 }); await expect(board(page)).toHaveCount(0);
       await page.getByRole("button", { name: "Menu", exact: true }).click(); await page.getByRole("switch", { name: /^Show boards/ }).click();
       await expect(board(page).getByRole("button", { name: `Ticket Window ${mark}`, exact: false })).toBeVisible();
-    });
+    }, projectName);
   } finally { await command(["projects", "delete", project.id]); }
 });
 
@@ -92,8 +91,8 @@ test.describe("on a phone", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
   test("the newest ticket and the thread are rows of the project", async ({ page }) => {
     test.setTimeout(180_000);
-    const mark = randomUUID().slice(0, 6), name = `Plum ${mark}`;
-    const { project } = await command<{ project: { id: string } }>(["projects", "create", PROJECT]), on = ["--project", project.id];
+    const mark = randomUUID().slice(0, 6), name = `Plum ${mark}`, projectName = `Orchard ${mark}`;
+    const { project } = await command<{ project: { id: string } }>(["projects", "create", projectName]), on = ["--project", project.id];
     try {
       await withShells([name], async () => {
         await command(["tickets", "create", "--title", `Albums ${mark}`, ...on]);
@@ -107,7 +106,7 @@ test.describe("on a phone", () => {
         await thread.tap(); await expect(page.getByRole("heading", { name: `Tone ${mark}`, exact: true, level: 4 })).toBeVisible();
         await page.getByRole("button", { name: "Back to workspace" }).tap();
         await ticket.tap(); await expect(page.getByRole("heading", { name: `Albums ${mark}`, level: 2 })).toBeVisible();
-      });
+      }, projectName);
     } finally { await command(["projects", "delete", project.id]); }
   });
 });
