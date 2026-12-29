@@ -589,3 +589,17 @@ describe("a terminal that never showed a screen", () => {
     const n = opened(), next = connection(); router.add("b", next.api); n.attach(); router.setSilent("b", true); n.type("ls"); expect(n.view ?? null).toBeNull();
   });
 });
+
+it("sends nothing by itself to a program that has ended, whatever its screen shows, and nothing to the next one", () => {
+  const end = "\x1bc\x1b]7717;ended\x07$ ";
+  first.handlers.onScreen(end); term.draw();
+  router.remove("b"); type("l", "s", "\r"); const next = reconnect(end); term.draw();
+  expect(next.sent).toEqual([]); expect(term.view).toMatchObject({ state: "waiting", characters: 3, canSend: true });
+  next.handlers.onOutput("$ "); term.draw(); router.remove("b"); const last = reconnect(end); term.draw();
+  expect(last.sent).toEqual([]); router.sendHeld("s"); expect(last.sent).toEqual(["l", "s", "\r"]);
+});
+
+it("sends by itself again to a program that runs", () => {
+  first.handlers.onScreen("\x1bc\x1b]7717;ended\x07$ "); term.draw(); router.remove("b"); reconnect("$ "); term.draw();
+  router.remove("b"); type("a"); const next = reconnect("$ "); term.draw(); expect(next.sent).toEqual(["a"]);
+});

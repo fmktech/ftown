@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { cutLongLines } from './stored-screen.js';
-import { TerminalManager } from './terminal-manager.js';
+import { LAST_BYTES, LAST_BYTES_ALL, LAST_SCREENS, TerminalManager } from './terminal-manager.js';
 import xtermHeadless from '@xterm/headless';
 
 // Same full-height alternate-screen redraw as the captured restart failure,
@@ -315,4 +315,39 @@ it('hands over the last screen, with output not read yet, before it lets go of a
   const screen = await new Promise<string>(resolve => { manager.onEnding = id => id === 's' ? resolve : undefined; manager.destroy('s'); });
   assert.match(screen, /fatal: disk full/);
   assert.equal(manager.has('s'), false);
+});
+
+describe('the last screen of an ended program', () => {
+  const ended = async (manager: TerminalManager, id: string, text: string) => { manager.write(id, text); manager.end(id); await new Promise<void>(resolve => manager.whenParsed(id, resolve)); };
+
+  it('stays when the emulator has gone, with the output that was not read yet', async () => {
+    const manager = new TerminalManager();
+    await ended(manager, 's', 'first\r\nlast');
+    assert.equal(manager.has('s'), false); assert.equal(manager.serialize('s'), '');
+    assert.match(manager.lastScreen('s'), /first\r\nlast/);
+  });
+
+  it('goes with new output, when it is cleared and when it is forgotten, also before the last output was read', async () => {
+    const manager = new TerminalManager();
+    for (const go of [() => manager.write('s', 'new'), () => manager.destroy('s'), () => manager.forgetLast('s')]) {
+      await ended(manager, 's', 'old'); assert.match(manager.lastScreen('s'), /old/);
+      go(); assert.equal(manager.lastScreen('s'), ''); manager.destroy('s');
+      manager.write('s', 'old'); manager.end('s'); go();
+      await new Promise(resolve => setImmediate(resolve)); await new Promise<void>(resolve => manager.whenParsed('s', resolve));
+      assert.equal(manager.lastScreen('s'), ''); manager.destroy('s');
+    }
+  });
+
+  it('takes only so much memory: a long history goes before the screen, the oldest program before the newest', async () => {
+    const manager = new TerminalManager(50_000, 200), line = `${'\u4e2d'.repeat(95)}\r\n`;
+    await ended(manager, 'long', `${line.repeat(990)}end`);
+    assert.match(manager.lastScreen('long'), /end/); assert.ok(manager.lastScreen('long').length < LAST_BYTES / 10, 'the screen alone');
+    for (let i = 0; i < LAST_SCREENS; i++) await ended(manager, `s${i}`, `text ${i}`);
+    assert.equal(manager.lastScreen('long'), ''); assert.match(manager.lastScreen('s0'), /text 0/);
+    const large = `${line.repeat(800)}end`, count = LAST_SCREENS / 2;
+    for (let i = 0; i < count; i++) await ended(manager, `large${i}`, large);
+    const all = Array.from({ length: count }, (_, i) => manager.lastScreen(`large${i}`)).map(screen => Buffer.byteLength(screen));
+    assert.equal(all[0], 0); assert.ok(all.at(-1)! > 100_000); assert.ok(all.reduce((sum, length) => sum + length, 0) <= LAST_BYTES_ALL);
+    assert.equal(manager.lastScreen('s0'), '');
+  });
 });

@@ -1,6 +1,7 @@
 import type {
   HeldInputTerminal, TerminalDataHandlers, TerminalInputEvent, TerminalInputNotice, TerminalSize, TerminalTransportApi, TerminalTransportMode, LostInput,
 } from '../direct-transport/contract';
+import { readScreen } from '@ftown/protocol/terminal-screen';
 import { isTypedInput } from '../direct-transport/input-confirmation';
 import { InputWriter, type NotWritten } from '../direct-transport/input-writer';
 import { HeldInput, isStopKey } from './held-input';
@@ -793,7 +794,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
         const shown = this.shown.get(sessionId);
         if (shown?.held.view?.state === 'holding' && this.silent.has(bridgeId)) shown.terminal.drawn(() => shown.held.screenChanged());
       },
-      onScreen: data => { if (current()) { handlers.onScreen(data); this.noteOutput(sessionId); this.screenCame(sessionId, transport); this.compare(sessionId, transport); } },
+      onScreen: data => { if (current()) { if (readScreen(data).ended) this.shown.get(sessionId)?.held.refuse(); handlers.onScreen(data); this.noteOutput(sessionId); this.screenCame(sessionId, transport); this.compare(sessionId, transport); } },
       onInputEvent: event => {
         this.fromConnection(sessionId, event);
         if (event === 'stalled' || event === 'responding') this.unanswered?.(bridgeId, event === 'stalled');

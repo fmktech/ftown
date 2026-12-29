@@ -166,3 +166,11 @@ test('output carries nothing for a page that numbers nothing, for an unknown wri
   attach(one, 5, 4, 'writer-not-known-x'); assert.deepEqual(writers.writtenOn(one, S), {});
   attach(two, 1, 0, 'writer-two-012345'); writers.input(two, DEVICE, { sessionId: S, writer: 'writer-two-012345', n: 1, data: 'x' }); writers.end(two); assert.deepEqual(writers.writtenOn(two, S), {});
 });
+
+test('a letter whose terminal fails is refused by its number, and nothing behind it arrives', () => {
+  let fails = false; const line = {};
+  writers = new InputWriters({ write: (_id, data) => { if (fails) throw new Error('gone'); typed.push(data); return true; }, startOf: () => start, now: () => now });
+  attach(line, 1); input(line, 1); fails = true;
+  assert.deepEqual(input(line, 2), answer(1, 1)); fails = false;
+  assert.equal(input(line, 3), undefined); assert.deepEqual(typed, ['1']);
+});

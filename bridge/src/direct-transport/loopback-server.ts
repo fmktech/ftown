@@ -1,3 +1,4 @@
+import { TerminalFaults } from './terminal-faults.js';
 import { APART_MS, JoinedOutput, MESSAGE_CHARS } from './joined-output.js';
 import type { InputWriters, Written } from './input-writers.js';
 import { MessageRoom } from './message-room.js';
@@ -365,6 +366,8 @@ class LoopbackPeer {
     this.pingTimer.unref?.();
   }
 
+  private readonly faults = new TerminalFaults();
+
   private handleFrame(raw: string, device: string): void {
     let msg: DirectMessage;
     try {
@@ -402,13 +405,13 @@ class LoopbackPeer {
           this.ping(); // before the screen, so that it tells how far away the page is
           this.sendScreen(sessionId, screen);
         };
-        const immediate = this.server.getScreen(sessionId, deliver);
+        const immediate = this.faults.run('attach', sessionId, () => this.server.getScreen(sessionId, deliver));
         if (typeof immediate === 'string') deliver(immediate);
         return;
       }
       case 'detach': {
         this.attaching.delete(msg.sessionId);
-        this.attached.delete(msg.sessionId);
+        this.attached.delete(msg.sessionId); this.faults.forget(msg.sessionId);
         this.forget(msg.sessionId); this.joined.detach(msg.sessionId); this.output.detach(msg.sessionId);
         // Nobody waits for this terminal any more. Opened again it begins anew.
         this.printed.delete(msg.sessionId); this.gone.delete(msg.sessionId);
@@ -421,13 +424,13 @@ class LoopbackPeer {
       case 'input': {
         if (!this.helloOk) return;
         if (this.attached.has(msg.sessionId)) { this.joined.typed(msg.sessionId); this.output.typed(msg.sessionId); }
-        const refused = this.server.deliverInput(this, device, msg);
+        const refused = this.faults.run('input', msg.sessionId, () => this.server.deliverInput(this, device, msg));
         if (refused) this.refuse(refused);
         return;
       }
       case 'resize': {
         if (!this.helloOk) return;
-        this.server.deliverResize(msg.sessionId, msg.cols, msg.rows);
+        this.faults.run('resize', msg.sessionId, () => this.server.deliverResize(msg.sessionId, msg.cols, msg.rows));
         return;
       }
       case 'ping': {

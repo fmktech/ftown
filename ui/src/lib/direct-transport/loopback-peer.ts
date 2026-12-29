@@ -1,5 +1,5 @@
 import { workspaceGatewayOrigin } from '../../../../bridge/src/workspace/browser-invitation';
-import { PeerInputs } from './peer-inputs';
+import { ofOneTerminal, PeerInputs } from './peer-inputs';
 import { PeerHeartbeat } from './peer-heartbeat';
 import { applicationJson, type SecureEndpointRuntime } from "../secure-endpoint-runtime";
 import type { ApplicationJson, ApplicationRoute } from "@security/protocol";
@@ -204,14 +204,14 @@ export class LoopbackPeer implements LoopbackPeerApi {
   }
 
   private handleMessage(msg: DirectMessage): void {
-    this.inputs.message(msg);
+    ofOneTerminal(() => this.inputs.message(msg));
     if ((msg.kind === 'output' || msg.kind === 'screen') && msg.ask) this.send({ kind: 'pong' });
     switch (msg.kind) {
       case 'screen':
-        this.handlers.get(msg.sessionId)?.onScreen(msg.data);
+        ofOneTerminal(() => this.handlers.get(msg.sessionId)?.onScreen(msg.data));
         break;
       case 'output':
-        this.handlers.get(msg.sessionId)?.onOutput(msg.data);
+        ofOneTerminal(() => this.handlers.get(msg.sessionId)?.onOutput(msg.data));
         break;
       case 'ping':
         this.send({ kind: 'pong' });
