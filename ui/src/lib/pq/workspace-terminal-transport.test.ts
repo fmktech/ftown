@@ -17,6 +17,19 @@ function connectedBridge(id: string) {
   } satisfies TerminalTransportApi;
 }
 
+it('says of which computer typed input gets no answer, and when something arrives again', () => {
+  const router = new WorkspaceTerminalTransport(), a = connectedBridge('a'), b = connectedBridge('b'), said: unknown[] = [];
+  router.unanswered = (id, waits) => { said.push([id, waits]); };
+  router.add('a', a); router.add('b', b);
+  const events = vi.fn();
+  router.subscribeTerminal('one', 'a', { onScreen() {}, onOutput() {}, onInputEvent: events }); router.subscribeTerminal('two', 'b', { onScreen() {}, onOutput() {} });
+  const tell = b.subscribeTerminal.mock.calls[0][2].onInputEvent!, tellA = a.subscribeTerminal.mock.calls[0][2].onInputEvent!;
+  tell('stalled'); tell('confirmed'); tell('responding'); tellA('stalled');
+  expect(said).toEqual([['b', true], ['b', false], ['a', true]]);
+  expect(events.mock.calls).toEqual([['stalled']]); // the bar of the terminal is told as before
+  router.dispose();
+});
+
 it('restores the selected owner after loss without sending stale input or interrupting a sibling', () => {
   const router = new WorkspaceTerminalTransport();
   const a = connectedBridge('a'), b = connectedBridge('b'), replacement = connectedBridge('a');

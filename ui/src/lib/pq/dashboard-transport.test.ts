@@ -2,7 +2,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import type { DeviceConnection } from './workspace-connection';
 import { openDirectCarrier } from './direct-carrier';
-import { INTERRUPTED_MAX_MS, INTERRUPTED_WITH_RELAY_MS, SILENT_RELAY_MS, PREPARE_ALONE_MS, STALE_MS, workspaceDashboardTransport } from './dashboard-transport';
+import { INTERRUPTED_MAX_MS, INTERRUPTED_WITH_RELAY_MS, SILENT_RELAY_MS, PREPARE_ALONE_MS, STALE_MS, STILL_MS, LOOK_MS, workspaceDashboardTransport } from './dashboard-transport';
 
 const reach = vi.hoisted(() => ({ silent: false, back: new Set<() => void>() }));
 vi.mock('./web-reach', () => ({ webSilent: () => reach.silent, onWebBack(listener: () => void) { reach.back.add(listener); return () => reach.back.delete(listener); } }));
@@ -214,10 +214,10 @@ it.each(['before', 'during'])('dials the relay again soon when it ends %s the pr
 
 /** On the direct connection. `answer` is the computer's reply to the page's ping. */
 async function onDirect() {
-  vi.useFakeTimers();
+  if (!vi.isFakeTimers()) vi.useFakeTimers();
   const controller = new AbortController(), events: string[] = [], reasons: boolean[] = [], answers: Array<() => void> = [];
   let silent!: () => void, dropRelay!: () => void, ended: () => void = () => {};
-  const line = { heardAt: Date.now(), waitingSince: undefined as number | undefined, onInterrupted(fn: () => void) { silent = fn; } };
+  const line = { heardAt: Date.now(), counts: { received: 0 } as { received?: number; roundTripMs?: number }, async traffic(): Promise<{ received?: number; roundTripMs?: number }> { return { ...this.counts }; }, waitingSince: undefined as number | undefined, onInterrupted(fn: () => void) { silent = fn; } };
   vi.mocked(openDirectCarrier).mockResolvedValueOnce(line as never).mockReturnValue(new Promise(() => {}));
   const unlockState = { unlocked: true, until: Date.now() + 900_000 };
   const direct = { unlockState, rpc: vi.fn(async () => ({ status: 200, body: "reply" })), onLocked() {}, onClose(fn: () => void) { ended = fn; }, close: vi.fn(() => { events.push('closed'); ended(); }),
@@ -230,7 +230,7 @@ async function onDirect() {
     interrupted: (is, returned) => { events.push(is ? 'silent' : 'back'); if (is) reasons.push(!!returned); } });
   await vi.advanceTimersByTimeAsync(1);
   expect(events.splice(0)).toEqual(['Direct connection']);
-  return { controller, events, reasons, direct, transport, endDirect: () => ended(), silent: () => silent(), dropRelay: () => dropRelay(), relayBack: () => dial.resolve(relay()), hear: () => { line.heardAt = Date.now(); line.waitingSince = undefined; }, send: () => { line.waitingSince ??= Date.now(); },
+  return { controller, events, reasons, direct, line, transport, endDirect: () => ended(), silent: () => silent(), dropRelay: () => dropRelay(), relayBack: () => dial.resolve(relay()), hear: () => { line.heardAt = Date.now(); line.waitingSince = undefined; }, send: () => { line.waitingSince ??= Date.now(); },
     answerFirst: () => { answers.shift()!(); return vi.advanceTimersByTimeAsync(0); },
     answer: () => { line.heardAt = Date.now(); line.waitingSince = undefined; for (const done of answers.splice(0)) done(); return vi.advanceTimersByTimeAsync(0); },
     /** The computer can be reached over the relay. */
@@ -250,6 +250,118 @@ it('keeps a direct connection that answers again, asking at once and only once',
     s.silent(); // counts anew
     await vi.advanceTimersByTimeAsync(INTERRUPTED_WITH_RELAY_MS - 1);
     expect(s.events).toEqual(['silent', 'back', 'silent']);
+  } finally { s.controller.abort(); }
+});
+
+it('typed input without an answer: asks on both connections and goes to the relay when only that one answers', async () => {
+  const s = await onDirect();
+  try {
+    await vi.advanceTimersByTimeAsync(5_000);
+    s.transport.unanswered(true); s.transport.unanswered(true); // two terminals of this computer
+    await vi.advanceTimersByTimeAsync(STILL_MS - 1); expect(s.direct.ping).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1); expect(s.direct.ping).toHaveBeenCalledOnce(); expect(s.events).toEqual(['silent']);
+    await s.viaRelay(); await vi.advanceTimersByTimeAsync(INTERRUPTED_WITH_RELAY_MS);
+    expect(s.events).toEqual(['silent', 'closed', 'Encrypted relay']);
+  } finally { s.controller.abort(); }
+});
+
+it('typed input without an answer: a connection that answers the question stays, and is asked once', async () => {
+  const s = await onDirect();
+  try {
+    await vi.advanceTimersByTimeAsync(5_000);
+    s.transport.unanswered(true); await vi.advanceTimersByTimeAsync(STILL_MS); await s.viaRelay();
+    s.transport.unanswered(true); await vi.advanceTimersByTimeAsync(INTERRUPTED_WITH_RELAY_MS - 1); await s.answer();
+    await vi.advanceTimersByTimeAsync(INTERRUPTED_MAX_MS * 2);
+    expect(s.events).toEqual(['silent', 'back']); expect(s.direct.ping).toHaveBeenCalledOnce();
+  } finally { s.controller.abort(); }
+});
+
+it('typed input without an answer: no question while something still comes in, and one once nothing does', async () => {
+  const s = await onDirect();
+  try {
+    await vi.advanceTimersByTimeAsync(5_000);
+    s.transport.unanswered(true); await vi.advanceTimersByTimeAsync(100); s.transport.unanswered(true); // two terminals of this computer
+    // A large screen on a slow line, or the confirmations of a large paste: no whole message yet, and the answer waits behind it.
+    for (let i = 0; i < 20; i++) { await vi.advanceTimersByTimeAsync(STILL_MS - LOOK_MS); s.line.counts.received! += 1_000; }
+    expect(s.direct.ping).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(STILL_MS - LOOK_MS); expect(s.direct.ping).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(2 * LOOK_MS); expect(s.direct.ping).toHaveBeenCalledOnce();
+  } finally { s.controller.abort(); }
+});
+
+it('typed input without an answer: no question once the answer is there', async () => {
+  const s = await onDirect();
+  try {
+    await vi.advanceTimersByTimeAsync(5_000);
+    s.transport.unanswered(true); await vi.advanceTimersByTimeAsync(STILL_MS - 1); s.transport.unanswered(false);
+    await vi.advanceTimersByTimeAsync(INTERRUPTED_MAX_MS); expect(s.direct.ping).not.toHaveBeenCalled(); expect(s.events).toEqual([]);
+  } finally { s.controller.abort(); }
+});
+
+it('typed input without an answer: a browser that does not count what comes in asks nothing', async () => {
+  const s = await onDirect();
+  try {
+    s.line.counts = {}; await vi.advanceTimersByTimeAsync(5_000);
+    s.transport.unanswered(true); await vi.advanceTimersByTimeAsync(INTERRUPTED_MAX_MS); expect(s.direct.ping).not.toHaveBeenCalled();
+  } finally { s.controller.abort(); }
+});
+
+it('six computers with typed input waiting in several terminals: each is asked once, and all stay when they answer', async () => {
+  const all: Awaited<ReturnType<typeof onDirect>>[] = [];
+  try {
+    for (let i = 0; i < 6; i++) all.push(await onDirect());
+    await vi.advanceTimersByTimeAsync(5_000);
+    for (let round = 0; round < 6; round++) { for (const s of all) s.transport.unanswered(true); await vi.advanceTimersByTimeAsync(LOOK_MS); }
+    for (const s of all) { expect(s.direct.ping).toHaveBeenCalledOnce(); await s.viaRelay(); await s.answer(); }
+    await vi.advanceTimersByTimeAsync(INTERRUPTED_MAX_MS * 2);
+    for (const s of all) { expect(s.direct.ping).toHaveBeenCalledOnce(); expect(s.events).toEqual(['silent', 'back']); }
+  } finally { for (const s of all) s.controller.abort(); }
+});
+
+it('typed input without an answer: no question when the answer comes while the count is read', async () => {
+  const s = await onDirect(); const counts: (() => void)[] = [];
+  try {
+    s.line.traffic = () => new Promise(done => { counts.push(() => done({ received: 5 })); });
+    s.transport.unanswered(true); await vi.advanceTimersByTimeAsync(100); s.transport.unanswered(false);
+    for (let i = 0; i < 20; i++) { for (const count of counts.splice(0)) count(); await vi.advanceTimersByTimeAsync(LOOK_MS); }
+    expect(s.direct.ping).not.toHaveBeenCalled(); expect(s.events).toEqual([]);
+  } finally { s.controller.abort(); }
+});
+
+it('a browser whose count never comes back: a silent connection is left as without a count', async () => {
+  const s = await onDirect();
+  try {
+    s.line.traffic = () => new Promise(() => {}); s.silent(); await s.viaRelay();
+    await vi.advanceTimersByTimeAsync(INTERRUPTED_WITH_RELAY_MS - 1); expect(s.events).toEqual(['silent']);
+    await vi.advanceTimersByTimeAsync(2 * LOOK_MS); expect(s.events).toEqual(['silent', 'closed', 'Encrypted relay']);
+  } finally { s.controller.abort(); }
+});
+
+it('keeps a silent connection as long as something comes in on it, and leaves it soon after the last of it', async () => {
+  const s = await onDirect();
+  try {
+    s.silent(); await s.viaRelay();
+    for (let i = 0; i < 30; i++) { await vi.advanceTimersByTimeAsync(INTERRUPTED_WITH_RELAY_MS - LOOK_MS); s.line.counts.received! += 1_000; }
+    await vi.advanceTimersByTimeAsync(INTERRUPTED_WITH_RELAY_MS - LOOK_MS); expect(s.events).toEqual(['silent']);
+    await vi.advanceTimersByTimeAsync(2 * LOOK_MS); expect(s.events).toEqual(['silent', 'closed', 'Encrypted relay']);
+  } finally { s.controller.abort(); }
+});
+
+it('a count that fails now and then is not taken for something that came in', async () => {
+  const s = await onDirect();
+  try {
+    let looks = 0; s.line.traffic = async () => looks++ % 2 ? {} : { received: 5 };
+    s.silent(); await s.viaRelay();
+    await vi.advanceTimersByTimeAsync(INTERRUPTED_WITH_RELAY_MS + 2 * LOOK_MS); expect(s.events).toEqual(['silent', 'closed', 'Encrypted relay']);
+  } finally { s.controller.abort(); }
+});
+
+it('gives a silent connection the time of two round trips', async () => {
+  const s = await onDirect();
+  try {
+    s.line.counts.roundTripMs = 6_000; s.silent(); await s.viaRelay();
+    await vi.advanceTimersByTimeAsync(11_900); expect(s.events).toEqual(['silent']);
+    await vi.advanceTimersByTimeAsync(200); expect(s.events).toEqual(['silent', 'closed', 'Encrypted relay']);
   } finally { s.controller.abort(); }
 });
 

@@ -120,6 +120,7 @@ export class WorkspaceDashboard {
     this.roster = roster;
     this.terminals = new WorkspaceTerminalTransport(device.workspaceId);
     this.terminals.wanted = this.hurry;
+    this.terminals.unanswered = (id, waits) => this.owners.get(id)?.tunnel?.unanswered(waits);
     this.security = new SecureEndpointRuntime(device.endpoint, []);
     this.client = new WorkspaceMessageClient(this.security);
     this.updateRoster(roster);
