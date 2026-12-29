@@ -12,6 +12,8 @@ export class Router {
   silent = false;
   /** While true what the page sends arrives, and what the computer answers is lost. */
   answersLost = false;
+  /** While true what the page sends is lost as well: only the checks of the connection pass, so the browser calls it alive. */
+  requestsLost = false;
   /** Called instead of passing on the next data from the computer, which is lost. */
   onData?: () => void;
   private constructor(private readonly inside: Socket, private readonly address: string) {}
@@ -19,7 +21,7 @@ export class Router {
   static async open(address: string, port: number) {
     const router = new Router(await bound(address), address);
     router.outside = router.listen(await bound(address));
-    router.inside.on("message", (packet, from) => { router.page = from; if (!router.silent) router.outside.send(packet, port, address); });
+    router.inside.on("message", (packet, from) => { router.page = from; if (!router.silent && !(router.requestsLost && packet[0] > 3)) router.outside.send(packet, port, address); });
     return router;
   }
   private listen(socket: Socket) {
