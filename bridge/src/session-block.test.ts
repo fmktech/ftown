@@ -627,3 +627,13 @@ test('output that arrives while the log is read at an end is judged too', async 
   await h.monitor.settle('child', { kind: 'error', message: 'Process exited with code 1' });
   assert.equal(h.sessions.get('child')?.block?.reason, 'usage_limit');
 });
+
+test('an end whose program runs again leaves no mark on the new run and mails nobody', async () => {
+  const h = harness();
+  h.sessions.set('parent', session({ id: 'parent' }));
+  h.sessions.set('child', session({ id: 'child', parentSessionId: 'parent', status: 'error' }));
+  await h.monitor.settle('child', { kind: 'error', message: 'Process exited with code 1', current: () => false });
+  assert.equal(h.sessions.get('child')?.block, undefined); assert.equal(h.mail.length, 0);
+  await h.monitor.settle('child', { kind: 'error', message: 'Process exited with code 1', current: () => true });
+  assert.ok(h.sessions.get('child')?.block); assert.equal(h.mail.length, 1);
+});

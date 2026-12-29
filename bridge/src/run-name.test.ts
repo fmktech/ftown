@@ -157,3 +157,22 @@ for (const settled of [true, false]) for (const end of ['exit 3', 'exit 0']) tes
   assert.match(before, /READY/);
   if (end === 'exit 0') assert.match(before, /last words/, 'a normal end leaves the text above');
 });
+
+test('a program that is started again at once after an error keeps its terminal', { timeout: 60_000 }, async t => {
+  t.mock.method(console, 'error', () => {});
+  const runner = new ProcessRunner(), manager = new TerminalManager(), unregistered: string[] = []; runner.getPreferredRuntime = () => 'direct'; let raw = '';
+  runner.on('data', (_id, data) => { raw += data; });
+  const output = createTerminalOutput({
+    store: { appendTerminalData: async () => {}, loadSession: async () => null, saveSession: async () => {}, loadTerminalTail: async () => '', setPendingTerminalFlush: () => {} },
+    terminalManager: manager, runner, watchRegistry: { hasWatchers: () => false },
+    router: { hasAttachedPeers: () => true, publishTerminalData: () => {}, publishTerminalScreen: () => {} },
+    lifecycle: { publishSessionUpdate: async () => {}, publishHookEvent: async () => {}, unregisterSession: id => { unregistered.push(id); }, onLifecycle: async () => {} },
+  });
+  t.after(async () => { runner.stop('s'); await output.stop(); });
+  runner.once('error', () => { runner.run('s', 'echo READY; exec cat'); }); // while the end is still being worked off
+  runner.run('s', 'exit 3');
+  await waitUntil(() => raw.includes('READY')); await waitUntil(() => output.pump.isIdle());
+  assert.ok(manager.has('s')); assert.deepEqual(unregistered, []);
+  const screen = await new Promise<string>(resolve => output.attachScreen('s', resolve));
+  assert.match(screen, /READY/); assert.equal(readScreen(screen).ended, false);
+});
