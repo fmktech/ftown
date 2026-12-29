@@ -5,6 +5,8 @@ import { classifyCommand, classifyHttp, classifyTerminal } from './permissions.j
 test('handoff is a control operation on one session', () => {
   assert.deepEqual(classifyHttp('POST', '/api/sessions/session/handoff'), { permission: 'control', mutating: true, operation: 'handoff_send', sessionId: 'session' });
   assert.equal(classifyCommand('handoff_session', { sessionId: 'session' }).permission, 'control');
+  // Whoever may answer an agent may put its review away, and nobody else.
+  for (const command of ['dismiss_review', 'answer_session_attention']) assert.equal(classifyCommand(command, { sessionId: 'session' }).permission, 'control');
   assert.throws(() => classifyHttp('GET', '/api/sessions/session/handoff'), { code: 'permission_denied' });
   assert.throws(() => classifyCommand('not_a_command'), { code: 'permission_denied' });
   assert.deepEqual(classifyCommand('get_member_list_mark', { bridgeId: 'bridge' }), { permission: 'read', mutating: false, operation: 'get_member_list_mark', sessionId: null });

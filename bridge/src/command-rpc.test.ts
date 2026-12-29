@@ -16,6 +16,9 @@ import type { CommandRpcDeps } from './command-rpc.js';
 import { createCommandHandler } from './command-rpc.js';
 import { SessionController } from './session-controller.js';
 import { SessionStore } from './session-store.js';
+import { CardStore } from './coordination/card-store.js';
+import { createCoordination } from './coordination/wiring.js';
+import { toDashboardWireSession } from './session-wire.js';
 import { saveAccounts } from './accounts.js';
 import type { ProcessRunner } from './claude-runner.js';
 import type { CentrifugoClient } from './centrifugo-client.js';
@@ -1361,6 +1364,94 @@ test('dismiss_session_block persists only the incident identified by the caller'
   assert.equal((await store.loadSession('child'))?.block, undefined);
   assert.equal((await store.loadSession('child'))?.lastError, undefined);
   assert.equal(published.length, 1);
+});
+
+test('dismiss_review puts away the review that is named, on disk, and never a newer one', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'review-dismiss-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const at = '2026-01-01T00:00:00Z', store = new SessionStore(dir), published: Session[] = [], responses: CommandResponse[] = [];
+  await store.saveSession({ id: 'child', name: 'child', command: 'claude', status: 'running', bridgeId: 'bridge', createdAt: at, updatedAt: at });
+  const controller = new SessionController({ store, runner: { stop: () => false }, removeSession: async () => null, publishSessionUpdate: async item => { published.push(item); } });
+  const handler = createCommandHandler({ bridgeId: 'bridge', sessionController: controller, publishCommandResponse: async response => { responses.push(response); } });
+  const cards = new CardStore({ loadSession: id => store.loadSession(id), saveSession: session => store.saveSession(session), now: () => Date.parse(at) });
+  const card = async () => (await new SessionStore(dir).loadSession('child'))!.card!;
+  const send = async (payload: object) => { await handler({ type: 'dismiss_review', requestId: 'r', payload: { bridgeId: 'bridge', sessionId: 'child', dismissed: true, ...payload } as never }); return responses.at(-1)!; };
+
+  const first = (await cards.set('child', { state: 'waiting_review', headline: 'Three pages' })).reviewId!;
+  assert.equal((await send({ reviewId: 'other' })).success, true);
+  assert.equal((await card()).reviewDismissed, undefined);
+  assert.equal(published.length, 0);
+  await send({ reviewId: first });
+  assert.equal((await card()).reviewDismissed, true);
+  assert.equal((await card()).updatedAt, new Date(at).toISOString());
+  assert.equal(published.length, 1);
+  // It holds while the agent only says more about the same review.
+  await cards.set('child', { state: 'waiting_review', headline: 'Three pages', progress: { done: 3, total: 3 }, next: 'Merge' });
+  await cards.set('child', { headline: 'Three pages, all of them' });
+  assert.deepEqual([(await card()).reviewId, (await card()).reviewDismissed], [first, true]);
+  await send({ reviewId: first, dismissed: false });
+  assert.equal((await card()).reviewDismissed, undefined);
+  await send({ reviewId: first });
+  // Asked anew: another review, which the late word for the old one does not touch.
+  await cards.set('child', { state: 'working' });
+  assert.deepEqual([(await card()).reviewId, (await card()).reviewDismissed], [undefined, undefined]);
+  const second = (await cards.set('child', { state: 'waiting_review' })).reviewId!;
+  assert.notEqual(second, first);
+  await send({ reviewId: first });
+  assert.equal((await card()).reviewDismissed, undefined);
+  await send({ reviewId: second });
+  assert.equal((await card()).reviewDismissed, true);
+  // The next task ends in a review too, without a word in between: that is a new one.
+  await cards.set('child', { state: 'waiting_review', headline: 'Another task' });
+  const third = (await card()).reviewId!;
+  assert.notEqual(third, second);
+  assert.equal((await card()).reviewDismissed, undefined);
+  // One that nobody has dismissed stays the same with a better headline, so a press on the way still counts.
+  await cards.set('child', { state: 'waiting_review', headline: 'Another task, now with tests' });
+  assert.equal((await card()).reviewId, third);
+  await send({ reviewId: third, bridgeId: 'bridge', sessionId: 'child' });
+  assert.equal((await card()).reviewDismissed, true);
+  assert.equal((await controller.dismissReview('child', 'other', third, false)).ok, false);
+  assert.equal((await card()).reviewDismissed, true);
+  for (const wrong of [{ reviewId: '' }, { reviewId: 'x'.repeat(65) }, { reviewId: second, dismissed: 'yes' }, { reviewId: second, more: 1 }, { reviewId: second, bridgeId: 'other' }]) assert.equal((await send(wrong)).success, false);
+});
+
+test('a review from before reviews had an id is known by its time, and keeps that', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'review-old-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const at = '2026-01-01T00:00:00.000Z', store = new SessionStore(dir);
+  await store.saveSession({ id: 'child', name: 'child', command: 'claude', status: 'running', bridgeId: 'bridge', createdAt: at, updatedAt: at, card: { state: 'waiting_review', headline: 'Three pages', updatedAt: at } });
+  const saved = (await store.loadSession('child'))!, wire = toDashboardWireSession(saved);
+  assert.equal(wire.card?.reviewId, at);
+  assert.equal(saved.card?.reviewId, undefined);
+  const controller = new SessionController({ store, runner: { stop: () => false }, removeSession: async () => null, publishSessionUpdate: async () => {} });
+  await controller.dismissReview('child', 'bridge', at, true);
+  const cards = new CardStore({ loadSession: id => store.loadSession(id), saveSession: session => store.saveSession(session), now: Date.now });
+  const card = await cards.set('child', { headline: 'Four pages' });
+  assert.deepEqual([card.reviewId, card.reviewDismissed], [at, true]);
+});
+
+test('an agent that writes its card while the person puts the review away: neither is lost', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'review-both-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const at = '2026-01-01T00:00:00.000Z', store = new SessionStore(dir);
+  await store.saveSession({ id: 'child', name: 'child', command: 'claude', status: 'running', bridgeId: 'bridge', createdAt: at, updatedAt: at, card: { state: 'waiting_review', headline: 'Old', updatedAt: at, reviewId: 'one' } });
+  let last = Promise.resolve();
+  const withSessionWrite = (_id: string, task: () => Promise<void>) => (last = last.then(task));
+  let read = () => {}, go = () => {};
+  const reading = new Promise<void>(resolve => { read = resolve; }), held = new Promise<void>(resolve => { go = resolve; });
+  // The dismissal has read the session and is held there.
+  const controller = new SessionController({ store: Object.assign(Object.create(store) as SessionStore, { loadSession: async (id: string) => { const session = await store.loadSession(id); read(); await held; return session; } }),
+    withSessionWrite, runner: { stop: () => false }, removeSession: async () => null, publishSessionUpdate: async () => {} });
+  // By the way the bridge makes it, so that the queue really arrives.
+  const { cards } = createCoordination({ store, attention: { list: async () => ({ activity: { state: 'idle' }, openCount: 0 }) }, prStatus: async () => null, mail: { unreadCount: async () => 0 }, publishSession: () => {}, withSessionWrite, now: Date.now });
+  const dismissed = controller.dismissReview('child', 'bridge', 'one', true);
+  await reading;
+  const written = cards.set('child', { headline: 'New' });
+  go();
+  await Promise.all([dismissed, written]);
+  const { card } = (await store.loadSession('child'))!;
+  assert.deepEqual([card?.headline, card?.reviewDismissed], ['New', true]);
 });
 
 test('a command run on the bridge does not see that the bridge runs in the background', { skip: process.platform === 'win32' }, async t => {

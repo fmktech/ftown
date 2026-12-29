@@ -188,6 +188,8 @@ interface UseSessionsResult {
   stopSession: (sessionId: string) => void;
   retrySession: (sessionId: string) => void;
   dismissSessionBlock: (session: Session) => Promise<void>;
+  /** Puts the review an agent waits for away on its computer, or back. Only for a computer that gives reviews an id. */
+  dismissReview: (session: Session, dismissed: boolean) => Promise<void>;
   handoffSession: (sessionId: string, options?: { shellType?: string; model?: string; name?: string }) => Promise<Session>;
   moveSessionToProject: (session: Session, projectName: string, detach?: boolean, projectId?: string) => Promise<void>;
   renameSession: (sessionId: string, name: string) => void;
@@ -919,6 +921,17 @@ export function useSessions(
     }));
   }, [sendCommand, updateSessions]);
 
+  const dismissReview = useCallback(async (session: Session, dismissed: boolean) => {
+    const reviewId = session.card?.reviewId;
+    if (!reviewId) return;
+    const response = await sendCommand({ type: 'dismiss_review', requestId: uuidv4(), payload: { sessionId: session.id, bridgeId: session.bridgeId, reviewId, dismissed } });
+    if (!response.success) throw new Error(response.error ?? 'Could not dismiss the review');
+    const updated = acceptSessionRow((response.data as { session?: unknown } | undefined)?.session);
+    // A newer card may have come before this answer.
+    if (updated) updateSessions(prev => prev.map(row => row.id === updated.id && row.card?.reviewId === reviewId && updated.card?.reviewId === reviewId
+      ? { ...row, card: { ...row.card, reviewDismissed: updated.card.reviewDismissed } } : row));
+  }, [sendCommand, updateSessions]);
+
   const moveSessionToProject = useCallback(async (session: Session, projectName: string, detach = false, projectId?: string) => {
     const identity = identityRef.current;
     const response = await sendCommand({
@@ -995,6 +1008,7 @@ export function useSessions(
     stopSession,
     retrySession,
     dismissSessionBlock,
+    dismissReview,
     handoffSession,
     moveSessionToProject,
     renameSession,

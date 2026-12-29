@@ -11,6 +11,7 @@ import {
 
 import type { RemoveFtownSessionOptions } from './remove-ftown-session.js';
 import type { Session, SessionUsage } from './types.js';
+import { reviewOf } from './coordination/contract.js';
 import type { WorktreeApi } from './coordination/contract-b.js';
 import { GitWorktrees } from './worktrees.js';
 import { normalizePullRequestUrl } from './pull-request-url.js';
@@ -189,6 +190,22 @@ export class SessionController {
       if (!session || session.bridgeId !== bridgeId) return { ok: false, code: 'not_found', message: 'Session not found' };
       if (session.block?.transitionKey === transitionKey && session.block.detectedAt === detectedAt) {
         clearSessionBlock(session);
+        session.updatedAt = new Date().toISOString();
+        await this.deps.store.saveSession(session);
+        await this.deps.publishSessionUpdate(session);
+      }
+      return { ok: true, session };
+    });
+  }
+
+  /** Puts one review away, or back. For another review than the one named nothing changes. */
+  async dismissReview(sessionId: string, bridgeId: string, reviewId: string, dismissed: boolean): Promise<SessionControllerResult<{ session: Session }>> {
+    return this.withSessionMutation(sessionId, async () => {
+      const session = await this.deps.store.loadSession(sessionId);
+      if (!session || session.bridgeId !== bridgeId) return { ok: false, code: 'not_found', message: 'Session not found' };
+      if (session.card && reviewOf(session.card) === reviewId && !!session.card.reviewDismissed !== dismissed) {
+        const { reviewDismissed: _before, ...card } = session.card;
+        session.card = { ...card, reviewId, ...(dismissed && { reviewDismissed: true as const }) };
         session.updatedAt = new Date().toISOString();
         await this.deps.store.saveSession(session);
         await this.deps.publishSessionUpdate(session);

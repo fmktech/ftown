@@ -754,6 +754,17 @@ export function createCommandHandler(deps: CommandRpcDeps): (command: Command, v
           break;
         }
 
+        case 'dismiss_review': {
+          const payload = command.payload as Record<string, unknown>;
+          if (!payload || payload.bridgeId !== bridgeId || typeof payload.sessionId !== 'string' || !/^[A-Za-z0-9_-]{1,200}$/.test(payload.sessionId)
+            || typeof payload.reviewId !== 'string' || !payload.reviewId || payload.reviewId.length > 64 || typeof payload.dismissed !== 'boolean'
+            || Object.keys(payload).sort().join(',') !== 'bridgeId,dismissed,reviewId,sessionId') throw new Error('Invalid review dismissal');
+          const result = await sessionController.dismissReview(payload.sessionId, bridgeId, payload.reviewId, payload.dismissed);
+          response = result.ok ? { requestId: command.requestId, success: true, data: { session: toDashboardWireSession(result.session) } }
+            : { requestId: command.requestId, success: false, error: result.message };
+          break;
+        }
+
         case 'retry_session': {
           const payload = command.payload as StopSessionPayload;
 

@@ -29,6 +29,7 @@ import type { SurfaceHandle } from "./Surface";
 import type { Camera, MapActions } from "./types";
 import { useDigests } from "./useDigests";
 import { useMapModel } from "./useMapModel";
+import { useReviews } from "./useReviews";
 
 /** The other one of two may come so much later and still take its place. */
 const PARTNER_WAIT_MS = 9_000;
@@ -56,7 +57,8 @@ function WholeMap({ c, view, hidden, inbox }: MapFaceProps) {
   const surface = useRef<SurfaceHandle>(null);
   const [seen, setSeen] = usePersistentState<Set<string>>(`${store}:seen`, NONE as Set<string>, stringSetCodec);
   const page = useRef<HTMLDivElement>(null), { glance, on: glances, setOn: setGlances } = useDigests(c, store, !hidden, page);
-  const { model, colors, tileOf } = useMapModel(c, unfolded, seen, () => surface.current?.isMoving() ?? false, hidden, `${store}:colors`, glance);
+  const reviews = useReviews(c, store), known = useMemo(() => new Set([...seen, ...reviews.away]), [seen, reviews.away]);
+  const { model, colors, tileOf } = useMapModel(c, unfolded, known, () => surface.current?.isMoving() ?? false, hidden, `${store}:colors`, glance);
   // Finished news was seen once its agent or the inbox was open. What left the inbox is forgotten.
   const { inbox: entries, inboxOpen } = c, besideId = c.pair ? c.sides.ids[otherPlace(c.sides.active)] : null, looked = inboxOpen ? "all" : hidden ? selectedSessionId : null;
   useEffect(() => {
@@ -198,6 +200,7 @@ function WholeMap({ c, view, hidden, inbox }: MapFaceProps) {
     newAgent: (project, parent) => now.current.addSession(project, parent),
     openBoard: (name, id) => boardAt(name, id), openTicket: (name, ticket, id) => boardAt(name, id, { ticket }), openTalk: (name, thread, id) => boardAt(name, id, { thread: thread?.threadId ?? null }),
     openProjectMenu: (project, anchor) => setProjectMenu({ project, anchor }),
+    dismissReviews: reviews.dismiss,
     showProjects: names => now.current.c.projectGroups.setProjectsHidden(names, false),
     openComputers: () => now.current.c.setShowBridges(true),
     openInbox: () => { now.current.c.setOpenBoard(null); now.current.c.setInboxOpen(true); },
@@ -225,7 +228,8 @@ function WholeMap({ c, view, hidden, inbox }: MapFaceProps) {
         relaunch: own?.relaunchLabel ? { label: own.relaunchLabel, run: own.onRelaunch, disabled: own.offline } : undefined, ...(c.pair && { keys: place === active, onClose: () => c.closeSide(place) }), ...(c.canBeside && { onSplit: () => openSessionJump(true) }) });
       // Finished news is no question: it stays in the inbox.
       const asked = entries.filter(entry => entry.session.id === id && !isFinishedNotice(entry.notice)).sort((a, b) => Number(isWithParent(a.notice)) - Number(isWithParent(b.notice)));
-      bands[place].set(id ? { sessionId: id, entries: asked, look, describeClosed: c.describeClosed, onDismiss: inbox.onDismiss, onReply: inbox.onReply, onAnswer: inbox.onAnswer,
+      const waits = tile?.notes.find(note => note.kind === "review" && note.sessionId === id);
+      bands[place].set(id ? { sessionId: id, entries: asked, look, ...(waits && { review: { text: waits.text, onDismiss: () => actions.dismissReviews([id]) } }), describeClosed: c.describeClosed, onDismiss: inbox.onDismiss, onReply: inbox.onReply, onAnswer: inbox.onAnswer,
         onTerminal: () => { if (isDesktop) side.terminalRef.current?.focus(); /* On a phone that would raise the keyboard. */ } } : undefined);
     }
   });
@@ -243,7 +247,7 @@ function WholeMap({ c, view, hidden, inbox }: MapFaceProps) {
 
   return <>
     <NoStart.Provider value={c.hasBridges ? null : c.connecting ? "Still connecting to your computers." : "No computer is connected. Start ftown on one first."}>
-    <MapPage model={model} actions={actions} look={look} hidden={hidden} phone={!isDesktop} page={page} surface={surface} camera={camera} onCamera={keepCamera} last={selectedSessionId ?? undefined} about={<>{!c.workspaceComputers && <Line c={c} />}{wanted && <p role="status" className="m2-nothing">Opening the agent that was open…</p>}<ListsNotThere c={c} />{!hidden && offerLine}{!hidden && goneLine}{!hidden && justHidden !== null && <HiddenNow name={justHidden} onUndo={() => projectGroups.setProjectsHidden([justHidden], false)} onClose={() => setJustHidden(null)} />}</>} empty={empty}
+    <MapPage model={model} actions={actions} look={look} hidden={hidden} phone={!isDesktop} page={page} surface={surface} camera={camera} onCamera={keepCamera} last={selectedSessionId ?? undefined} about={<>{!c.workspaceComputers && <Line c={c} />}{wanted && <p role="status" className="m2-nothing">Opening the agent that was open…</p>}<ListsNotThere c={c} />{!hidden && offerLine}{!hidden && goneLine}{!hidden && reviews.line}{!hidden && justHidden !== null && <HiddenNow name={justHidden} onUndo={() => projectGroups.setProjectsHidden([justHidden], false)} onClose={() => setJustHidden(null)} />}</>} empty={empty}
       notes={inbox} onSearch={openSessionJump} onAllWorkers={allWorkers} inboxOpen={c.inboxOpen}
       menu={{ ...glances, computers: c.computerCount, offline: Math.max(0, c.computerCount - (c.workspaceComputers || c.connectionStatus === "connected" ? c.onlineComputers : c.directlyReachableBridgeIds.size)), updates: c.updateIds.filter(id => c.updates.get(id).status?.availability === "available").length,
         hiddenProjects, leaveLabel: c.leaveLabel,
@@ -251,7 +255,7 @@ function WholeMap({ c, view, hidden, inbox }: MapFaceProps) {
     </NoStart.Provider>
     {/* In one place over map and terminal: when the open agent goes, the map comes, and a field in the inbox stays the same field. */}
     {c.inboxOpen && <div className="m2 m2-over-terminal" data-look={look}><InboxPanel {...inbox} onClose={hidden ? closeInbox : inbox.onClose} /></div>}
-    {hidden && (offerLine || goneLine) && <div className="m2 m2-over-terminal" data-look={look}><div className="m2-about m2-today">{offerLine}{goneLine}</div></div>}
+    {hidden && (offerLine || goneLine || reviews.line) && <div className="m2 m2-over-terminal" data-look={look}><div className="m2-about m2-today">{offerLine}{goneLine}{reviews.line}</div></div>}
     {c.replacing && <AskFirst key={c.replacing.standing} c={c} asked={c.replacing} look={look} onKeep={() => { c.setReplacing(null); requestAnimationFrame(() => keyboardTo(active)); }} />}
     {projectMenu && (() => {
       const { project, anchor } = projectMenu, { visibleProjects, reorderProject, setProjectsHidden } = projectGroups, at = visibleProjects.indexOf(project), before = visibleProjects[at - 1], after = visibleProjects[at + 1];

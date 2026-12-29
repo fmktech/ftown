@@ -1495,6 +1495,8 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
           void this.centrifugo.publishSessionUpdate(this.userId, session);
         }
       },
+      // Only until the bridge has set its own, which shares one queue with everything that writes a session.
+      withSessionWrite: (_id, task) => task(),
       now: Date.now,
       onAttentionEscalated: (sessionId, item) => {
         this.publishHumanAttention(sessionId, item);

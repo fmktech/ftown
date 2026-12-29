@@ -896,6 +896,7 @@ program
       prStatusFresh: (url, signal) => pullRequestStatuses.getFresh(url, signal),
       mail: mailStore,
       publishSession: (session) => { void centrifugo.publishSessionUpdate(userId, session); },
+      withSessionWrite: (id, task) => pump.withSessionWrite(id, task),
       now: Date.now,
       onBoardChanged: scheduleBoard,
       onAttentionEscalated: (sessionId, item) => {

@@ -4,7 +4,7 @@ import { HiddenWaits } from "./HiddenLines";
 import { hiddenWaiting } from "./hidden";
 import { Icon, Mark } from "./icons";
 import { NewAgent } from "./NewAgent";
-import { Note, Notes } from "./Note";
+import { Note, Notes, reviewsOf } from "./Note";
 import { accountOf, AgentSign, ComputerName, computerText, FoldButton, programOf, ProjectPicture, PullRequestSign, same, StateLine, Summary, workersOf } from "./pieces";
 import type { MapActions, MapModel, MapNote, MapProject, MapTile, NoteKind, NoteProps, PhoneListProps } from "./types";
 import "./tiles.css";
@@ -62,10 +62,10 @@ function Project({ project, model, actions, onOpenNote }: { project: MapProject;
 
 /** The map on a phone: first what waits, then the projects below each other. */
 export function PhoneList({ model, actions, onOpenNote, about, empty, onShowHidden }: PhoneListProps) {
-  const notes = [...model.tiles.values()].flatMap(tile => tile.notes.filter(waits)), waiting = WAITS.flatMap(kind => notes.filter(note => note.kind === kind)), hidden = hiddenWaiting(model.waiting, model.hidden);
+  const notes = [...model.tiles.values()].flatMap(tile => tile.notes.filter(waits)), waiting = WAITS.flatMap(kind => notes.filter(note => note.kind === kind)), hidden = hiddenWaiting(model.waiting, model.hidden), reviews = reviewsOf(waiting);
   return <div className="m2-phone" role="region" aria-label="List of your agents">
     {about}
-    {waiting.length + hidden.sessions.length > 0 && <section aria-label="Waits for you" className="m2-waiting"><h2>Waits for you</h2>{waiting.map(note => <Note key={note.key} note={note} foreign onOpen={onOpenNote} />)}<HiddenWaits found={hidden} onShow={onShowHidden} /></section>}
+    {waiting.length + hidden.sessions.length > 0 && <section aria-label="Waits for you" className="m2-waiting"><h2>Waits for you</h2>{reviews.length > 1 && <button type="button" className="m2-way m2-all-away" onClick={() => actions.dismissReviews(reviews)}>Dismiss all {reviews.length} reviews</button>}{waiting.map(note => <Note key={note.key} note={note} foreign onOpen={onOpenNote} onDismiss={actions.dismissReviews} />)}<HiddenWaits found={hidden} onShow={onShowHidden} /></section>}
     {model.projects.map(project => <Project key={project.name} project={project} model={model} actions={actions} onOpenNote={onOpenNote} />)}
     {!model.projects.length && <div className="m2-empty">{empty ?? "No agents yet"}</div>}
   </div>;

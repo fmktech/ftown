@@ -17,7 +17,7 @@ import type { MapActions, MapNote, MapTile, NoteKind } from "./types";
 const drawn = vi.hoisted(() => vi.fn(() => "Agent"));
 vi.mock("../HarnessIcon", async original => ({ ...await original<typeof import("../HarnessIcon")>(), harnessLabel: drawn }));
 
-const actions = Object.fromEntries(["openAgent", "openPreview", "openReview", "openAgentMenu", "toggleWorkers", "newAgent", "openBoard", "openProjectMenu", "showProjects", "openComputers", "openInbox"].map(name => [name, vi.fn()])) as unknown as MapActions;
+const actions = Object.fromEntries(["openAgent", "openPreview", "openReview", "openAgentMenu", "toggleWorkers", "newAgent", "openBoard", "openProjectMenu", "showProjects", "dismissReviews", "openComputers", "openInbox"].map(name => [name, vi.fn()])) as unknown as MapActions;
 const openNote = vi.fn(), showHidden = vi.fn();
 const model = (unfolded: string[] = [], change?: (demo: ReturnType<typeof smallDemo>) => void) => { const demo = smallDemo(); change?.(demo); return buildMapModel(demoInput(demo, unfolded)); };
 const tileOf = (id: string, unfolded: string[] = [], change?: Parameters<typeof model>[1]) => model(unfolded, change).tiles.get(id)!;
@@ -137,7 +137,7 @@ describe("the phone's list", () => {
     list();
     const waiting = screen.getByRole("region", { name: "Waits for you" });
     expect(document.querySelector(".m2-phone")!.firstElementChild).toBe(waiting);
-    expect(within(waiting).getAllByRole("button").map(item => item.getAttribute("aria-label")!.split(":")[0])).toEqual(["Receipt printer asks you", "Card reader is stuck", "Website texts for review"]);
+    expect(within(waiting).getAllByRole("button").filter(item => !item.classList.contains("m2-note-away")).map(item => item.getAttribute("aria-label")!.split(":")[0])).toEqual(["Receipt printer asks you", "Card reader is stuck", "Website texts for review"]);
     expect(screen.getAllByRole("button", { name: /Which paper width/ })).toHaveLength(1);
     // What waits for nobody stays quiet, at its agent.
     expect(within(screen.getByRole("region", { name: "Lantern" })).getByRole("button", { name: /^Manager first: Offline maps: / })).toBeTruthy();
@@ -189,7 +189,7 @@ describe("the phone's list", () => {
     const input = demoInput(smallDemo()), only = (shown: string[]) => buildMapModel({ ...input, projects: input.projects.filter(({ name }) => shown.includes(name)), hidden: input.projects.filter(({ name }) => !shown.includes(name)) });
     for (const [shown, lines, words] of [[["Lantern", "Tidepool"], 2, "2 waiting agents are in a hidden project"], [["Lantern"], 1, "3 waiting agents are in hidden projects"]] as const) {
       render(<PhoneList onShowHidden={showHidden} model={only([...shown])} actions={actions} onOpenNote={openNote} />);
-      const all = within(screen.getByRole("region", { name: "Waits for you" })).getAllByRole("button"); expect(all).toHaveLength(lines);
+      const all = within(screen.getByRole("region", { name: "Waits for you" })).getAllByRole("button").filter(item => !item.classList.contains("m2-note-away")); expect(all).toHaveLength(lines);
       expect(all.at(-1)!.getAttribute("aria-label")).toBe(`${words}. Show them`);
       showHidden.mockClear(); fireEvent.click(all.at(-1)!); expect(showHidden).toHaveBeenCalledOnce(); cleanup();
     }
@@ -314,5 +314,14 @@ describe("without a computer to start on", () => {
     const at = (why: string | null) => <div className="m2"><NoStart.Provider value={why}><ProjectHead project={project} detail="all" actions={actions} /></NoStart.Provider></div>, view = render(at(WHY));
     fireEvent.click(button(`New agent in Lantern. ${WHY}`)); view.rerender(at(null)); expect(screen.queryByRole("status")).toBeNull();
     fireEvent.click(button("New agent in Lantern")); expect(actions.newAgent).toHaveBeenCalledWith("Lantern");
+  });
+});
+describe("putting a review away", () => {
+  it("has a button on its note only, and one for all on the phone when there are more", () => {
+    const all = model(); render(<PhoneList onShowHidden={showHidden} model={all} actions={actions} onOpenNote={openNote} />);
+    const away = screen.getAllByRole("button", { name: /^Dismiss the review of / }); expect(away).toHaveLength(all.waiting.review.length);
+    vi.mocked(actions.dismissReviews).mockClear(); fireEvent.click(away[0]); expect(actions.dismissReviews).toHaveBeenCalledExactlyOnceWith([all.waiting.review[0]]); expect(screen.queryByRole("button", { name: /^Dismiss all/ })).toBeNull(); cleanup();
+    const input = demoInput(smallDemo()), two = buildMapModel({ ...input, sessions: input.sessions.map(session => session.id === "t3" ? { ...session, card: { state: "waiting_review" as const, headline: "Look", updatedAt: "2026-01-01T00:00:00Z" } } : session) });
+    render(<PhoneList onShowHidden={showHidden} model={two} actions={actions} onOpenNote={openNote} />); fireEvent.click(button("Dismiss all 2 reviews")); expect(vi.mocked(actions.dismissReviews).mock.lastCall![0]).toHaveLength(2);
   });
 });

@@ -124,6 +124,8 @@ export interface MapActions {
   openTalk: (project: string, thread?: { channelId?: string; threadId: string }, projectId?: string) => void;
   /** Today's "…" menu of a project: settings, its place, hide. */
   openProjectMenu: (project: string, opener: HTMLButtonElement) => void;
+  /** Puts the reviews of these agents away: the notes go, the agents stay. */
+  dismissReviews: (sessionIds: readonly string[]) => void;
   /** Hidden ones are there again. */
   showProjects: (names: readonly string[]) => void;
   openComputers: () => void;
@@ -132,7 +134,7 @@ export interface MapActions {
 
 /* What each part gets. The parts are pure: no hooks of the page, no commands. */
 export interface TileProps { tile: MapTile; detail: Detail; /** The arrow keys stand on it; Enter opens it. */ marked: boolean; actions: MapActions; onOpenNote: (note: MapNote, opener: HTMLElement) => void }
-export interface NoteProps { note: MapNote; /** The tile belongs to another agent: say whose note it is. */ foreign: boolean; onOpen: (note: MapNote, opener: HTMLElement) => void }
+export interface NoteProps { note: MapNote; /** The tile belongs to another agent: say whose note it is. */ foreign: boolean; onOpen: (note: MapNote, opener: HTMLElement) => void; onDismiss?: MapActions["dismissReviews"] }
 export interface ProjectHeadProps { project: MapProject; detail: Detail; actions: MapActions }
 export interface PhoneListProps { model: MapModel; actions: MapActions; onOpenNote: (note: MapNote, opener: HTMLElement) => void; /** Computers whose agents are not known. */ about?: ReactNode; /** Why the list is empty. */ empty?: ReactNode; /** Shows the hidden projects in which somebody waits. */ onShowHidden: () => void }
 export interface BarsProps { waiting: MapModel["waiting"]; /** There is finished work nobody has seen. */ news: boolean; online: number; computers: number; actions: MapActions; onNext: (kind: keyof MapModel["waiting"]) => void; /** Those of `waiting` who are in hidden projects. */ hidden: HiddenWaiting; onShowHidden: () => void; onFit: () => void; onZoom: (factor: number) => void; onSearch: () => void; onMenu: () => void; /** Whether every manager is folded. Missing when nobody has workers. */ workers?: "folded" | "shown"; onWorkers?: () => void }
@@ -150,7 +152,7 @@ export interface MapInput {
   lastActive: ReadonlyMap<string, string>;
   computerOf: (session: Session) => MapComputer;
   unfolded: ReadonlySet<string>;
-  /** Finished news the person has seen, by `inboxItemKey`. */
+  /** Finished news the person has seen, by `inboxItemKey`, and reviews put away on this device, by `reviewKey`. */
   seen: ReadonlySet<string>;
   glance?: MapGlance;
 }

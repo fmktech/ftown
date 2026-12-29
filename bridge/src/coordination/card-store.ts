@@ -1,9 +1,11 @@
+import { randomUUID } from 'node:crypto';
 import type { Session } from '../types.js';
 import {
   BLOCKED_ON_KINDS,
   CARD_LIMITS,
   CARD_STATES,
   CardValidationError,
+  reviewOf,
   type CardBlockedOn,
   type CardPatch,
   type CardProgress,
@@ -154,6 +156,13 @@ function applyParsed(existing: SessionCardDeclared | null, parsed: ParsedPatch, 
   }
 
   const card: SessionCardDeclared = { state, headline, updatedAt };
+  if (state === 'waiting_review') {
+    // Agents often ask for the next review without a word in between. Once the old one is dismissed, asking with another headline is a new one:
+    // a note too many costs one press, a hidden one is lost.
+    const again = existing?.reviewDismissed && parsed.hasState && headline !== existing.headline;
+    card.reviewId = (again ? undefined : reviewOf(existing ?? undefined)) ?? randomUUID();
+    if (!again && existing?.state === 'waiting_review' && existing.reviewDismissed) card.reviewDismissed = true;
+  }
   if (progress !== undefined) card.progress = progress;
   if (blockedOn !== undefined) card.blockedOn = blockedOn;
   if (next !== undefined) card.next = next;
@@ -178,27 +187,39 @@ export class CardStore implements CardStoreApi {
     const parsed = parsePatch(patch);
     const updatedAt = new Date(this.deps.now()).toISOString();
 
-    const fresh = await this.deps.loadSession(sessionId);
-    if (!fresh) throw new Error('Session not found');
-    const previousCard = fresh.card ?? null;
-    const card = applyParsed(previousCard, parsed, updatedAt);
-    const savedSession: Session = { ...fresh, card };
-    await this.deps.saveSession(savedSession);
-    await this.notify(savedSession, previousCard);
-    return card;
+    return this.change(sessionId, async () => {
+      const fresh = await this.deps.loadSession(sessionId);
+      if (!fresh) throw new Error('Session not found');
+      const previousCard = fresh.card ?? null;
+      const card = applyParsed(previousCard, parsed, updatedAt);
+      const savedSession: Session = { ...fresh, card };
+      await this.deps.saveSession(savedSession);
+      return { done: card, savedSession, previousCard };
+    });
   }
 
   async clear(sessionId: string): Promise<void> {
     const session = await this.deps.loadSession(sessionId);
     if (!session || !session.card) return;
 
-    const fresh = await this.deps.loadSession(sessionId);
-    if (!fresh || !fresh.card) return;
-    const previousCard = fresh.card;
-    const savedSession: Session = { ...fresh };
-    delete savedSession.card;
-    await this.deps.saveSession(savedSession);
-    await this.notify(savedSession, previousCard);
+    await this.change(sessionId, async () => {
+      const fresh = await this.deps.loadSession(sessionId);
+      if (!fresh || !fresh.card) return { done: undefined };
+      const previousCard = fresh.card;
+      const savedSession: Session = { ...fresh };
+      delete savedSession.card;
+      await this.deps.saveSession(savedSession);
+      return { done: undefined, savedSession, previousCard };
+    });
+  }
+
+  /** Reads and writes alone; what follows from it comes after, so that it may change sessions itself. */
+  private async change<T>(sessionId: string, write: () => Promise<{ done: T; savedSession?: Session; previousCard?: SessionCardDeclared | null }>): Promise<T> {
+    let result!: Awaited<ReturnType<typeof write>>;
+    const task = async () => { result = await write(); };
+    await (this.deps.withSession ? this.deps.withSession(sessionId, task) : task());
+    if (result.savedSession) await this.notify(result.savedSession, result.previousCard ?? null);
+    return result.done;
   }
 
   private async notify(session: Session, previous: SessionCardDeclared | null): Promise<void> {

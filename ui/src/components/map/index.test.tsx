@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { NO_SIDES } from "@/hooks/dashboard/sides";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { MapFaceProps, TerminalFrame } from "@/hooks/dashboard/useMapView";
 import { AttentionDraftsProvider } from "../AttentionDrafts";
@@ -77,3 +77,17 @@ describe.each([["wide", true], ["a phone", false]])("boards and discussions, %s"
     expect(there()).toEqual([true, true]); press(/^Menu$/); await turn(/^Show boards/); expect(there()).toEqual([false, true]); await turn(/^Show discussions/); expect(there()).toEqual([false, false]); await turn(/^Show boards/); expect(there()).toEqual([true, false]);
   });
 });
+describe("a review on the map", () => {
+  const start = (reviewId?: string) => {
+    const dismissReview = vi.fn(async () => {}), sessions = smallDemo().sessions.map(session => session.id === "t2" ? { ...session, card: { ...session.card!, reviewId } } : session);
+    page({ sessions, dismissReview }, false); return dismissReview;
+  };
+  it("is put away from the open note, told to its computer, and taken back", async () => {
+    const dismissReview = start("one"), note = () => screen.queryByRole("button", { name: /^Website texts for review: / });
+    fireEvent.click(note()!); await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Dismiss" })); });
+    expect(dismissReview).toHaveBeenLastCalledWith(expect.objectContaining({ id: "t2" }), true);
+    await waitFor(() => expect(note()).toBeNull()); expect(screen.getByRole("button", { name: /^Website texts, to review, dismissed/ })).toBeTruthy();
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Undo" })); }); expect(dismissReview).toHaveBeenLastCalledWith(expect.objectContaining({ id: "t2" }), false);
+  });
+});
+
