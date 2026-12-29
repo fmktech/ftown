@@ -11,6 +11,7 @@ import type { AttentionStore } from './attention-store.js';
 import { initializeDiscussion, readDiscussion, writeDiscussion, type DiscussionMail } from './project-discussion.js';
 import type { DiscussionAuthor } from './project-discussion-protocol.js';
 import type { TicketNotice } from './ticket-notification-protocol.js';
+import { noteTicketChange, readTicketChanges, ticketContent } from './ticket-changes.js';
 
 const id = z.uuid().refine(value => value === value.toLowerCase(), 'Expected a lowercase UUID');
 const name = z.string().trim().min(1).max(256);
@@ -205,6 +206,8 @@ function queueChanges(db: DatabaseSync, before: Map<string, Routing>, board: Pro
 }
 
 function linkWorker(db: DatabaseSync, session: string, ticket: string): void {
+  const previous = db.prepare('SELECT ticket_id FROM ticket_sessions WHERE session_id=? AND ticket_id<>?').get(session, ticket);
+  if (previous) noteTicketChange(db, String(previous.ticket_id));
   const link = db.prepare(`
     INSERT INTO ticket_sessions (session_id, ticket_id) VALUES (?, ?)
     ON CONFLICT(session_id) DO UPDATE SET ticket_id=excluded.ticket_id WHERE ticket_id<>excluded.ticket_id
@@ -342,6 +345,11 @@ export class ProjectBoardStore {
     return this.withDb(projectId, true, db => this.snapshot(db, projectId));
   }
 
+  /** Ticket id to the time of its last known change. */
+  ticketChanges(projectId: string): Map<string, string> {
+    return this.withDb(projectId, true, readTicketChanges);
+  }
+
   projectName(projectId: string): string {
     return this.withDb(projectId, true, db => {
       const row = db.prepare('SELECT name FROM project WHERE deleted=0').get();
@@ -448,10 +456,11 @@ export class ProjectBoardStore {
         `);
         const start = db.prepare(`
           UPDATE tickets SET stage='In progress' WHERE stage='Backlog' AND EXISTS(SELECT 1 FROM board_columns WHERE id='In progress') AND id IN
-            (SELECT ticket_id FROM ticket_sessions WHERE session_id=? AND observed_status IS NOT 'running')
+            (SELECT ticket_id FROM ticket_sessions WHERE session_id=? AND observed_status IS NOT 'running') RETURNING id
         `);
         for (const [session, { blocked, status }] of observations) {
-          if (status === 'running') start.run(session);
+          // A card that moves by itself counts as a change. That an agent waits or runs does not.
+          if (status === 'running') for (const row of start.all(session)) noteTicketChange(db, String(row.id));
           if (status === 'disconnected') continue;
           observe.run({ blocked: blocked === undefined ? null : Number(blocked), status: status ?? null, session });
         }
@@ -483,6 +492,8 @@ export class ProjectBoardStore {
         }
         if (m.action === 'rename_project') db.prepare('UPDATE project SET name=?').run(m.name);
         const before = routingBefore(db);
+        const edited = m.action === 'create_ticket' || m.action === 'update_ticket' || m.action === 'add_ticket_comment' ? m.ticketId : undefined;
+        const content = edited && ticketContent(db, edited);
         if (m.action === 'delete_board') {
           db.exec(`UPDATE project SET board_enabled=0;
             INSERT OR IGNORE INTO deleted_tickets SELECT id FROM tickets;
@@ -543,6 +554,7 @@ export class ProjectBoardStore {
             if (Number(count.total) > 500) throw new Error('A ticket can link up to 500 sessions');
           }
         }
+        if (edited && ticketContent(db, edited) !== content) noteTicketChange(db, edited);
         const board = this.snapshot(db, m.projectId);
         queueChanges(db, before, board);
         db.exec('COMMIT');
