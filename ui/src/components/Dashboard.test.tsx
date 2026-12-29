@@ -96,7 +96,7 @@ function dashboard(localMode = false, accountId: string | null = null, workspace
   const client = { securityRuntime: { ownerId: "00000000-0000-4000-8000-000000000001", state: (bridgeId: string) => ({ bridgeId, status: "ready", endpoint: null }),
     snapshot: () => [], onChange: () => () => {}, bridge: () => ({ permissions: ["read", "control"] }), identity: { endpoint: { id: "approved-browser" } } } } as unknown as MessageClient;
   const shown = <Dashboard client={client} connectionStatus="connected" connectionError={null}
-    userId="user" token="test" centrifugoUrl="ws://localhost" transport={null} onDisconnect={vi.fn()} localMode={localMode} accountId={accountId} workspaceComputers={workspaceComputers} onConnectWorkspaceBridge={onConnectWorkspaceBridge} />;
+    userId="user" token="test" centrifugoUrl="ws://localhost" transport={null} onDisconnect={vi.fn()} localMode={localMode} accountId={accountId} workspaceComputers={workspaceComputers} onConnectWorkspaceBridge={onConnectWorkspaceBridge} leaveLabel={workspaceComputers && "Return to computers"} />;
   return { ...render(shown), shown };
 }
 
@@ -2278,6 +2278,12 @@ it("has Return to computers in the menu of a phone", () => {
   dashboard(true, null, [{ bridgeId: "bridge-a", label: "alpha", privateOnly: false, online: true, terminalGeneration: 0 }]);
   fireEvent.click(screen.getByRole("button", { name: "Open navigation menu" }));
   expect(within(screen.getByRole("navigation", { name: "Dashboard actions" })).getByRole("button", { name: "Return to computers" })).toBeTruthy();
+});
+
+it("says in the menu what leaving does", () => {
+  const { rerender, shown } = dashboard(true);
+  fireEvent.click(screen.getByRole("button", { name: "Account: user" })); expect(screen.getByRole("button", { name: "Disconnect" })).toBeTruthy();
+  rerender(cloneElement(shown, { leaveLabel: "Disconnect and clear saved data" })); expect(screen.getByRole("button", { name: "Disconnect and clear saved data" })).toBeTruthy();
 });
 
 it("keeps the terminal on the page when its computer is connected anew", () => {

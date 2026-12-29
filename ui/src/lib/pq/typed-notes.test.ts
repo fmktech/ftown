@@ -5,7 +5,8 @@ import { InputWriters, WRITER_KEPT_MS } from '../../../../bridge/src/direct-tran
 import type { DirectMessage, MissedInputView, TerminalDataHandlers, TerminalInputEvent, TerminalTransportApi } from '../direct-transport/contract';
 import { KEEP_MS } from '../direct-transport/input-writer';
 import { PeerInputs } from '../direct-transport/peer-inputs';
-import { NOTE_AFTER_MS, NOTE_KEPT_MS, forgetTypedNotes } from './typed-notes';
+import { clearAccount } from '../account-storage';
+import { NOTE_AFTER_MS, NOTE_KEPT_MS } from './typed-notes';
 import { NOTICE_MIN_MS } from './input-notices';
 import { WorkspaceTerminalTransport } from './workspace-terminal-transport';
 
@@ -285,7 +286,7 @@ it('never keeps the text', async () => {
 });
 
 it('goes with the workspace', async () => {
-  await (await typing('make', 1)).gone(); expect(notes()).toHaveLength(1); forgetTypedNotes('w2'); expect(notes()).toHaveLength(1); forgetTypedNotes(W); expect(notes()).toEqual([]);
+  await (await typing('make', 1)).gone(); expect(notes()).toHaveLength(1); clearAccount('w2'); expect(notes()).toHaveLength(1); clearAccount(W); expect(notes()).toEqual([]);
 });
 
 // What the notice on the open page counts: the same input as the line after a reload.
