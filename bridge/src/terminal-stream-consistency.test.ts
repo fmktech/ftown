@@ -510,7 +510,10 @@ const SEEDS = (process.env.STREAM_CONSISTENCY_SEEDS ?? '1,2,3,4,14,27').split(',
 const ROUNDS = Number(process.env.STREAM_CONSISTENCY_ROUNDS ?? 60);
 
 for (const seed of SEEDS) {
-  test(`viewers stay identical to the emulator under random interleavings (seed ${seed})`, { timeout: 180_000 }, async () => {
+  test(`viewers stay identical to the emulator under random interleavings (seed ${seed})`, { timeout: 180_000 }, async t => {
+    const said = t.mock.method(console, 'error');
     await runInterleavings({ seed, rounds: ROUNDS, resize: true });
+    // The pump only logs it, and then a viewer simply gets no screen.
+    assert.deepEqual(said.mock.calls.map(call => String(call.arguments[0])).filter(text => text.includes('Failed to produce terminal snapshot')).slice(0, 1), []);
   });
 }
