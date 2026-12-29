@@ -186,7 +186,8 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
   const unanswered = (waits: boolean) => {
     if (!waits) return endStill();
     const session = direct, carrier = line;
-    if (still || !session || !carrier || signal.aborted) return;
+    // A question that is already out counts for every terminal of this computer.
+    if (still || silence || !session || !carrier || signal.aborted) return;
     const watch: Watch = still = {};
     let before: number | undefined, movedAt = Date.now();
     const look = async () => {

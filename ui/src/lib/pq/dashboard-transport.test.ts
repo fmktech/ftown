@@ -214,7 +214,7 @@ it.each(['before', 'during'])('dials the relay again soon when it ends %s the pr
 
 /** On the direct connection. `answer` is the computer's reply to the page's ping. */
 async function onDirect() {
-  vi.useFakeTimers();
+  if (!vi.isFakeTimers()) vi.useFakeTimers();
   const controller = new AbortController(), events: string[] = [], reasons: boolean[] = [], answers: Array<() => void> = [];
   let silent!: () => void, dropRelay!: () => void, ended: () => void = () => {};
   const line = { heardAt: Date.now(), counts: { received: 0 } as { received?: number; roundTripMs?: number }, async traffic() { return { ...this.counts }; }, waitingSince: undefined as number | undefined, onInterrupted(fn: () => void) { silent = fn; } };
@@ -304,6 +304,18 @@ it('typed input without an answer: a browser that does not count what comes in a
     s.line.counts = {}; await vi.advanceTimersByTimeAsync(5_000);
     s.transport.unanswered(true); await vi.advanceTimersByTimeAsync(INTERRUPTED_MAX_MS); expect(s.direct.ping).not.toHaveBeenCalled();
   } finally { s.controller.abort(); }
+});
+
+it('six computers with typed input waiting in several terminals: each is asked once, and all stay when they answer', async () => {
+  const all: Awaited<ReturnType<typeof onDirect>>[] = [];
+  try {
+    for (let i = 0; i < 6; i++) all.push(await onDirect());
+    await vi.advanceTimersByTimeAsync(5_000);
+    for (let round = 0; round < 6; round++) { for (const s of all) s.transport.unanswered(true); await vi.advanceTimersByTimeAsync(LOOK_MS); }
+    for (const s of all) { expect(s.direct.ping).toHaveBeenCalledOnce(); await s.viaRelay(); await s.answer(); }
+    await vi.advanceTimersByTimeAsync(INTERRUPTED_MAX_MS * 2);
+    for (const s of all) { expect(s.direct.ping).toHaveBeenCalledOnce(); expect(s.events).toEqual(['silent', 'back']); }
+  } finally { for (const s of all) s.controller.abort(); }
 });
 
 it('keeps a silent connection as long as something comes in on it, and leaves it soon after the last of it', async () => {
