@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { cutText, PROMPT_CHARS } from './session-fit.js';
+import { reviewOf } from './coordination/contract.js';
 import type { Session } from './types.js';
 
 export function prReviewGeneration(linkId: string): string {
@@ -17,6 +18,9 @@ export function prReviewGeneration(linkId: string): string {
  */
 export function toWireSession(session: Session): Session {
   const { env: _env, previewSource: _previewSource, pullRequestLinkId, pullRequestReviewGeneration: _derived, ...rest } = session;
+  const review = reviewOf(rest.card);
+  // The page asks by this id; an older card gets its time as one.
+  if (review) rest.card = { ...rest.card!, reviewId: review };
   return { ...rest, ...(session.pullRequestUrl && pullRequestLinkId ? { pullRequestReviewGeneration: prReviewGeneration(pullRequestLinkId) } : {}) };
 }
 

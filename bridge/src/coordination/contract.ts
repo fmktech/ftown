@@ -35,7 +35,14 @@ export interface SessionCardDeclared {
   blockedOn?: CardBlockedOn;
   next?: string;
   updatedAt: string; // ISO, set by the bridge
+  /** Only while state is 'waiting_review'. Another one each time the agent begins to wait, and when it asks with another headline after a dismissal; other changes of the card keep it. Set by the bridge. */
+  reviewId?: string;
+  /** The person has put this review away. The card itself stays as the agent wrote it. */
+  reviewDismissed?: true;
 }
+
+/** Which review a card waits for. A card from before reviews had an id is known by its time. */
+export const reviewOf = (card: SessionCardDeclared | undefined): string | undefined => card?.state === 'waiting_review' ? card.reviewId ?? card.updatedAt : undefined;
 
 /**
  * Partial update. Omitted field = unchanged; null = remove.
@@ -94,6 +101,8 @@ export const CARD_STALE_MS = 10 * 60_000;
 export interface CardStoreDeps {
   loadSession(id: string): Promise<Session | null>;
   saveSession(session: Session): Promise<void>;
+  /** One change of a session at a time: what the person does with the card at the same moment is not lost. */
+  withSession?(id: string, task: () => Promise<void>): Promise<void>;
   /** called after a successful set/clear with the saved session (publish to dashboard + emit tree event) */
   onChange?(session: Session, previous: SessionCardDeclared | null): void | Promise<void>;
   now(): number;

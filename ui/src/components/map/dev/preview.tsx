@@ -35,7 +35,7 @@ function Preview() {
   const actions = useMemo<MapActions>(() => ({
     openAgent: id => say(`Opens the terminal of ${id}`), openPreview: () => say("Opens the page"), openReview: () => say("Opens the pull request"), openAgentMenu: session => say(`Menu of ${session.name}`),
     toggleWorkers: id => setUnfolded(now => { const next = new Set(now); if (!next.delete(id)) next.add(id); return next; }),
-    newAgent: () => say("New agent"), openBoard: name => say(`Board of ${name}`), openTicket: (name, id) => say(`Ticket ${id} of ${name}`), openTalk: (name, thread) => say(thread ? `Thread ${thread.threadId} of ${name}` : `Discussion of ${name}`), openProjectMenu: name => say(`Menu of ${name}`), showProjects: () => setBack(true), openComputers: () => say("Computers"), openInbox: () => say("Inbox"),
+    dismissReviews: ids => say(`Dismissed ${ids.length}`), newAgent: () => say("New agent"), openBoard: name => say(`Board of ${name}`), openTicket: (name, id) => say(`Ticket ${id} of ${name}`), openTalk: (name, thread) => say(thread ? `Thread ${thread.threadId} of ${name}` : `Discussion of ${name}`), openProjectMenu: name => say(`Menu of ${name}`), showProjects: () => setBack(true), openComputers: () => say("Computers"), openInbox: () => say("Inbox"),
   }), []);
   const other = (name: string) => () => say(name);
   return <div className="flex" style={{ position: "fixed", inset: 0 }}>

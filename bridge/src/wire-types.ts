@@ -64,7 +64,7 @@ export interface Session {
   /** Historical automation provenance; new sessions cannot set it. */
   loopId?: string;
   usage?: SessionUsage;
-  card?: { state: string; headline: string; progress?: { done: number; total: number }; blockedOn?: { kind: string; ref?: string; text: string }; next?: string; updatedAt: string };
+  card?: { state: string; headline: string; progress?: { done: number; total: number }; blockedOn?: { kind: string; ref?: string; text: string }; next?: string; updatedAt: string; reviewId?: string; reviewDismissed?: true };
   lastError?: string;
   errorReason?: string;
   exitCode?: number;

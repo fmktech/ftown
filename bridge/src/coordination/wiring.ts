@@ -68,6 +68,8 @@ export interface CoordinationDeps {
   prStatusFresh?: (url: string, signal?: AbortSignal) => Promise<{ status: CoordinationPrStatusResult; fresh: boolean } | null>;
   mail: CoordinationMailStore;
   publishSession: (s: Session) => void;
+  /** One change of a session at a time, across everything that writes it. */
+  withSessionWrite: (id: string, task: () => Promise<void>) => Promise<void>;
   now: () => number;
   onBoardChanged?: (rootId: string) => void;
   onAttentionEscalated?: (sessionId: string, item: AttentionItem) => void;
@@ -285,6 +287,7 @@ export function createCoordination(deps: CoordinationDeps): Coordination {
   const cards: CardStoreApi = (deps.createCards ?? ((d) => new CardStore(d)))({
     loadSession: (id) => deps.store.loadSession(id),
     saveSession: (session) => deps.store.saveSession(session),
+    withSession: deps.withSessionWrite,
     now: deps.now,
     onChange: async (saved, previous) => {
       deps.onBoardChanged?.(rootOf(saved));

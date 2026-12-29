@@ -35,6 +35,18 @@
 .m2 .m2-note small i { flex: none; font-style: normal; }
 .m2 .m2-note b { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 .m2 .m2-note-parent b, .m2 .m2-note-finished b { font-weight: 500; }
+/* A note that can be put away: the button lies over its end. */
+.m2 .m2-note-line { display: grid; justify-content: start; }
+.m2 .m2-note-line > * { grid-area: 1 / 1; }
+.m2 .m2-note-line > .m2-note { padding-right: 50px; }
+.m2 .m2-note-away { z-index: 1; justify-self: end; align-self: center; margin-right: 4px; color: var(--m2-on-review); }
+.m2 .m2-note-away:hover { background: #0002; }
+.m2 .m2-phone .m2-note-line { justify-content: stretch; }
+.m2 .m2-all-away { margin: 0 0 4px; }
+/* Far away a note is small: it is opened first, and put away there. */
+.m2 :is([data-detail="short"], [data-detail="name"]) .m2-note-away { display: none; }
+.m2 :is([data-detail="short"], [data-detail="name"]) .m2-note-line > .m2-note { padding-right: 12px; }
+@media (pointer: coarse) { .m2 .m2-tile .m2-note-away::after { content: ""; position: absolute; inset: calc((100% - max(100%, 44px * var(--m2-iz, 1))) / 2); } .m2 .m2-tile .m2-note-away { position: relative; } }
 .m2 .m2-more-notes { font-weight: 700; text-decoration: underline; }
 
 /* The tile: 340 by 248. The name's button covers the card; the other buttons lie above it. */

@@ -18,6 +18,8 @@ export interface AnswerBandProps {
   onDismiss: (entry: InboxEntry) => Promise<void>;
   onReply: (entry: InboxEntry, message: string) => Promise<void>;
   onAnswer: (entry: InboxEntry, answers: AttentionAnswerEntry[]) => Promise<AttentionAnswerSubmitResult>;
+  /** What the agent wants looked at, by its card. It stands here only while nothing is open of it. */
+  review?: { text: string; onDismiss: () => void };
   /** Puts the keyboard back into the terminal. */
   onTerminal: () => void;
 }
@@ -26,7 +28,7 @@ export interface AnswerBandProps {
  * The open question of the agent in the terminal: one line below it. It opens only when asked, and then lies over the terminal,
  * so that neither what is typed nor the size of the terminal changes. Shown again for another agent it is one line.
  */
-export function AnswerBand({ sessionId, entries, look, describeClosed, onDismiss, onReply, onAnswer, onTerminal }: AnswerBandProps) {
+export function AnswerBand({ sessionId, entries, look, describeClosed, onDismiss, onReply, onAnswer, review, onTerminal }: AnswerBandProps) {
   const { kept, onDraft } = useKeptDrafts(entries, describeClosed);
   const all = [...entries, ...kept.filter(entry => entry.session.id === sessionId)];
   // By the item and not by the agent: when it is gone the line is folded, and the next question does not open by itself.
@@ -56,6 +58,11 @@ export function AnswerBand({ sessionId, entries, look, describeClosed, onDismiss
     return () => observer.disconnect();
   }, [open, itemKey]);
   const said = result?.sessionId === sessionId ? result.message : null;
+  if (!entry && review) return <section className="m2 m2-band-host" data-look={look} aria-label="Open review">
+    {said && <p className="m2-band-result" role="status">{said}</p>}
+    <div className="m2-band" data-kind="review"><Mark state="review" /><p className="m2-band-text" title={review.text}>{review.text}</p>
+      <button type="button" className="m2-button m2-band-open" aria-label="Dismiss the review" onClick={() => { review.onDismiss(); onTerminal(); }}>Dismiss</button></div>
+  </section>;
   if (!entry) return said ? <div className="m2 m2-band-host" data-look={look}><p className="m2-band-result" role="status">{said}</p></div> : null;
 
   const { notice } = entry, withParent = isWithParent(notice), question = !!notice.prompt;

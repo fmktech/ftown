@@ -31,6 +31,7 @@ const WRITERS: Array<[place: string, kind: "account" | "shared" | "stays", key: 
   ["components/map/useDigests.ts | `${store}:digests`", "account", `ftown:map2:${A}:digests`],
   ["components/map/useDigests.ts | `${store}:glance`", "account", `ftown:map2:${A}:glance`],
   ["components/map/useMapModel.ts | colorStore", "account", `ftown:map2:${A}:colors`],
+  ["components/map/useReviews.tsx | `${store}:reviews`", "account", `ftown:map2:${A}:reviews`],
   ["hooks/dashboard/useDashboardController.ts | `ftown:projectBridges:${accountId ?? userId}`", "account", `ftown:projectBridges:${A}`],
   ["hooks/dashboard/useProjectGroups.ts | `${projectStorageKey}:order`", "account", `ftown:projects:${A}:order`],
   ["hooks/dashboard/useProjectGroups.ts | projectStorageKey", "account", `ftown:projects:${A}`],
