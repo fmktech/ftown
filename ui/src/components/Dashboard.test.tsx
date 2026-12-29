@@ -2673,6 +2673,7 @@ describe("the map as the page", () => {
 });
 
 describe("the map as the page: nobody loses the way", () => {
+  beforeAll(async () => { await import("./map"); }, 60_000);
   const ON = "ftown:map2:user";
   const listeners = new Set<(event: MessageEvent) => void>();
   beforeEach(() => {
