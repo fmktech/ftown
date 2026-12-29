@@ -2,12 +2,14 @@
  * Numbered input from the page's terminal to the computer's: the real router, writer and connection logic on this side, the computer's
  * real module on the other, and between them lines that the test cuts, delays and lets arrive late.
  */
+import { Terminal } from '@xterm/xterm';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { InputWriters } from '../../../../bridge/src/direct-transport/input-writers';
 import type { DirectMessage, HeldInputView, TerminalDataHandlers, TerminalInputEvent, TerminalTransportApi } from '../direct-transport/contract';
 import { KEEP_MS, MAX_KEPT_CHARS, REFUSED_MS } from '../direct-transport/input-writer';
 import { PeerInputs } from '../direct-transport/peer-inputs';
 import { FORGET_MS, HOLD_MS } from './held-input';
+import { screenState } from './screen-state';
 import { QUICK_MS, RUN_MS, SETTLE_MS, WorkspaceTerminalTransport } from './workspace-terminal-transport';
 
 const S = 's1', B = 'b1';
@@ -125,6 +127,28 @@ it('says whether what is typed goes out at once: not while a new program runs th
   computer.start++; one.toPage.push(computer.writers.startedAnew(one, S)!, one.output('$ ')); one.down(); expect(takes).toBe(false);
   vi.advanceTimersByTime(REFUSED_MS); one.up(); expect(takes).toBe(false); one.down(); expect(takes).toBe(true);
   type('ls'); one.both(); expect(computer.typed).toEqual(['exit', '\r', 'ls']); expect([view, told()]).toEqual([null, []]);
+});
+
+/** With a real terminal: a new program has written its prompt, and the page has not signed on to it yet. A notice comes in below, so the terminal gets two lines less. */
+it.each<[string, { before?: string; keys: string[]; later: string; sent: string[] }]>([
+  ['goes by itself, once, to the same prompt', { keys: ['ls', '\r'], later: '', sent: ['ls', '\r'] }],
+  ['waits when a question came after it was typed', { keys: ['y'], later: '\r\nDelete all? ', sent: [] }],
+  ['waits with a key in it that stops something', { keys: ['ls', '\x03'], later: '', sent: [] }],
+  ['waits behind older text that waits', { before: 'old', keys: ['ls', '\r'], later: '', sent: [] }],
+])('typed at the prompt of a new program, just before its terminal gets smaller: it %s', async (_, { before, keys, later, sent }) => {
+  hide(); router.dispose(); router = new WorkspaceTerminalTransport();
+  const term = new Terminal({ cols: 40, rows: 12, allowProposedApi: true }), pass = () => vi.advanceTimersByTimeAsync(50);
+  hide = router.showTerminal(S, B, { ...terminal, screen: () => screenState(term), drawn: done => { term.write('', done); } });
+  router.subscribeTerminal(S, B, { onScreen: data => { term.write('\x1bc' + data); }, onOutput: data => { term.write(data); }, onInputEvent: event => { events.push(event); } });
+  const one = connect(); one.both(); await pass(); one.both(); await pass();
+  type('exit', '\r'); one.both(); computer.typed = [];
+  // On its way to the program that has ended: refused, so it waits for the person.
+  if (before) { computer.start++; type(before); one.up(); } else { computer.start++; one.toPage.push(computer.writers.startedAnew(one, S)!); }
+  computer.screen = 'new$ '; one.toPage.push(one.output('\x1bcnew$ ')); one.down(); await pass(); expect(takes).toBe(false);
+  type(...keys); expect(computer.typed).toEqual([]);
+  term.resize(40, 10); computer.screen += later; if (later) one.toPage.push(one.output(later)); one.down(); await pass();
+  await vi.advanceTimersByTimeAsync(REFUSED_MS); for (let i = 0; i < 3; i++) { one.both(); await pass(); }
+  expect(computer.typed).toEqual(sent); if (sent.length) expect([view, takes, told()]).toEqual([null, true, []]); else expect(view).toMatchObject({ state: 'waiting', canSend: true });
 });
 
 it('says so neither without a line, nor on a silent one, nor while text waits', async () => {
