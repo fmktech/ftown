@@ -2,7 +2,6 @@ import { gunzipBounded } from '../../../bridge/src/gzip';
 import { PREVIEW_SCROLL_CHANNEL, PREVIEW_SCROLL_MAX, PREVIEW_SCROLL_REPORT_MS, PREVIEW_SCROLL_RESTORE_MS, PREVIEW_LINK_CHANNEL } from './preview-scroll-protocol';
 import { PREVIEW_CHUNK_BYTES, PREVIEW_MAX_BYTES, PREVIEW_MAX_FILES, type SessionPreviewDescriptor, type PreviewUnavailableReason, type SessionPreviewStatus } from '@ftown/protocol/session-preview';
 import { previewZoomMarkup } from './preview-zoom';
-import { markdownDocument } from './session-preview-markdown';
 
 const revisionPattern = /^[0-9a-f]{64}$/;
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -230,13 +229,6 @@ function previewScrollScript(documentId: string): string {
 }
 export function previewDocument(html: string, documentId?: string, fileNames?: readonly string[], bundledPage?: string): string {
   return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${bundledPage ? bundledPreviewCsp : PREVIEW_CSP}"><meta name="referrer" content="no-referrer">${previewLinkScript(fileNames, bundledPage)}${previewZoomMarkup}${documentId ? previewScrollScript(documentId) : ""}</head><body>${html}</body></html>`;
-}
-/**
- * Markdown branch of previewDocument: the converted document goes through the
- * exact same wrapping (CSP, referrer, link-forwarding, scroll) as HTML.
- */
-export function markdownPreviewDocument(source: string, fileName: string, documentId?: string, fileNames?: readonly string[], bundledPage?: string): string {
-  return previewDocument(markdownDocument(source, fileName), documentId, fileNames, bundledPage);
 }
 export function previewRatioBounds(width: number): [number, number] {
   const usable = Math.max(1, width - 8);

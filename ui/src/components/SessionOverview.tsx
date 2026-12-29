@@ -3,7 +3,8 @@
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
 import type { Session, SessionBlock, SessionCard, SessionStatus } from "@/types";
 import { HandoffDialog, SessionBlockBadge, type HandoffInput } from "./SessionBlockBadge";
-import { markdownPreviewDocument } from "@/lib/session-preview";
+import { useManagement } from "@/hooks/useManagement";
+import { StillLoading } from "./Later";
 import { isWithParentNotice } from "@/lib/hook-events";
 import { relativeTime } from "@/lib/relative-time";
 import type { SessionActivity } from "@/hooks/useAllSessionEvents";
@@ -474,6 +475,14 @@ function OverviewFold({ label, peek, open, onToggle, children }: { label: string
   );
 }
 
+/** Only while its fold is open. What makes a page of Markdown loads after the first terminal. */
+function Brief({ name, text }: { name: string; text: string }) {
+  const { parts, failed, again } = useManagement();
+  if (!parts) return <StillLoading failed={failed} again={again} />;
+  return <iframe title={`Brief: ${name}`} sandbox="allow-scripts" referrerPolicy="no-referrer" srcDoc={parts.markdownPreviewDocument(text, `${name} brief`)}
+    style={{ width: "100%", height: 360, border: "none", borderRadius: 8, background: "var(--bg-surface)" }} />;
+}
+
 const PLAN_MARKS = { ready: "→", waiting: "·", started: "▸", done: "✓", dropped: "✗" } as const;
 
 const ROW_SELECTOR = "[data-overview-row]";
@@ -635,8 +644,7 @@ export function SessionOverview(props: SessionOverviewProps) {
 
           {brief?.text && (
             <OverviewFold label="brief" peek={`updated ${relativeTime(brief.updatedAt, now)}`} open={openFolds.has("brief")} onToggle={() => toggleFold("brief")}>
-              <iframe title={`Brief: ${managerName}`} sandbox="allow-scripts" referrerPolicy="no-referrer" srcDoc={markdownPreviewDocument(brief.text, `${managerName} brief`)}
-                style={{ width: "100%", height: 360, border: "none", borderRadius: 8, background: "var(--bg-surface)" }} />
+              <Brief name={managerName} text={brief.text} />
             </OverviewFold>
           )}
         </div>}

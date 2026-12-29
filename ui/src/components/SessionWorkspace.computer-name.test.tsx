@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import type { Session } from "@/types";
 import { SessionWorkspace } from "./SessionWorkspace";
+import { loadManagement } from "@/lib/management-loader";
 
 vi.mock("@/hooks/usePullRequestReview", () => ({ usePullRequestReview: () => ({ state: { kind: "unavailable", reason: "unauthenticated" }, refresh: vi.fn() }) }));
+beforeAll(async () => { await loadManagement(); }, 60_000);
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 it("tells the PR review on which computer to sign in", () => {
