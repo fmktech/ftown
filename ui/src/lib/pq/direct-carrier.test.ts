@@ -12,6 +12,8 @@ class Peer extends EventTarget {
   async createOffer() { return {}; }
   async setLocalDescription() {}
   async setRemoteDescription() {}
+  stats: object[] = [];
+  async getStats() { return new Map(this.stats.map((stat, i) => [String(i), stat])); }
   become(state: string) { this.connectionState = state; this.onconnectionstatechange?.(); }
 }
 beforeEach(() => { vi.stubGlobal("RTCPeerConnection", Peer); });
@@ -52,4 +54,12 @@ it("knows when something last arrived", async () => {
     vi.setSystemTime(5_000); (Peer.last.channel as unknown as { onmessage(event: { data: ArrayBuffer }): void }).onmessage({ data: new ArrayBuffer(4) });
     vi.setSystemTime(9_000); expect(carrier.heardAt).toBe(5_000);
   } finally { vi.useRealTimers(); }
+});
+
+it("tells what the browser counts on the connection", async () => {
+  const carrier = await open();
+  Peer.last.stats = [{ type: "transport", bytesReceived: 9 }, { type: "candidate-pair", nominated: true, bytesReceived: 700, currentRoundTripTime: 0.25 },
+    { type: "candidate-pair", nominated: false, bytesReceived: 20, currentRoundTripTime: 3 }];
+  expect(await carrier.traffic()).toEqual({ received: 720, roundTripMs: 250 });
+  Peer.last.stats = [{ type: "candidate-pair", nominated: true }]; expect(await carrier.traffic()).toEqual({});
 });
