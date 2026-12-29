@@ -166,7 +166,7 @@ test('a session of an older version that runs over an update ends as it did ther
 
 test('without a tmux that can be called, or after the end of the whole group, a session ends as before and is not held', options, async t => {
   const { bridge, root, sessions } = await tmuxOfItsOwn(t);
-  // The shell that stays behind has the PATH of the call that started the session.
+  // The shell that stays behind has the PATH with which the tmux server was started, here by this first session.
   const tmux = execFileSync('/bin/sh', ['-c', 'command -v tmux'], { encoding: 'utf8' }).trim();
   await writeFile(join(root, 'tmux'), `#!/bin/sh\ncase "$1" in set-option) echo asked > '${root}/asked'; exit 1 ;; esac\nexec '${tmux}' "$@"\n`, { mode: 0o755 });
   const b = bridge({ createTmuxSession: o => createTmuxSession({ ...o, env: { ...o.env, PATH: `${root}:${o.env.PATH}` } }) });
