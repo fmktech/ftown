@@ -2,12 +2,15 @@
 /* What arrives while two terminals are open, and where the keyboard is then. The rule: text typed for one side never reaches the other. */
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { cloneElement, type ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Session } from "@/types";
 import type { SessionActivity } from "@/hooks/useAllSessionEvents";
 import type { TerminalTransportApi } from "@/lib/direct-transport/contract";
 import type { MessageClient } from "@/lib/message-client";
 import { Dashboard } from "./Dashboard";
+
+// The page loads the map late. Without this the first test would wait for its files too, on a busy machine longer than its limit.
+beforeAll(async () => { await import("@/components/map"); }, 60_000);
 
 const state = vi.hoisted(() => ({
   sessions: [] as Session[], activity: new Map<string, SessionActivity>(), missingLists: new Map<string, "loading" | "failed">(),
