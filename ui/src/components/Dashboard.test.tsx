@@ -964,6 +964,64 @@ describe("coordinator attention", () => {
       } finally { vi.useRealTimers(); }
     });
 
+    it("an answer that arrives when another item is in front does not send the keyboard from there into the terminal", async () => {
+      localStorage.setItem("ftown:overviewClosed", "true"); const first = escalated();
+      state.sessions = [...state.sessions, session("child2", "Second", { parentSessionId: "boss" })]; state.boardSnapshot = { ...(state.boardSnapshot as object), attention: [] } as typeof state.boardSnapshot;
+      state.activity = new Map([["child", { activity: "idle", attention: first }], ["child2", { activity: "idle", attention: { ...first, attentionId: "att-two" } }]]);
+      const listeners = new Set<(event: MessageEvent) => void>();
+      Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: { addEventListener: (_: string, listener: (event: MessageEvent) => void) => listeners.add(listener), removeEventListener: (_: string, listener: (event: MessageEvent) => void) => listeners.delete(listener) } });
+      const notify = (sessionId: string, attentionId: string) => act(async () => { for (const listener of [...listeners]) listener({ data: { type: "ftown-open-session", sessionId, attentionId } } as MessageEvent); });
+      const item = (name: string) => screen.queryByRole("region", { name: `Request from ${name}` });
+      try {
+        const { refresh } = mountDashboard(); await notify("child", "att-child");
+        let arrive!: (result: { ok: true; delivery: "waiter" }) => void; state.answerAttentionItem.mockReturnValueOnce(new Promise(resolve => { arrive = resolve; }));
+        fireEvent.click(within(item("Worker")!).getByLabelText("SQLite")); fireEvent.click(within(item("Worker")!).getByRole("button", { name: "Send answer" }));
+        await notify("child2", "att-two"); await act(async () => arrive({ ok: true, delivery: "waiter" })); state.terminalFocus.mockClear();
+        within(item("Second")!).getByLabelText("SQLite").focus(); state.activity = new Map(); await refresh();
+        expect(item("Second")).toBeNull(); expect(state.terminalFocus).not.toHaveBeenCalled(); full();
+      } finally { Reflect.deleteProperty(navigator, "serviceWorker"); }
+    });
+
+    it.each([["the cross", false], ["the cross after a tab was chosen", true], ["the button and the cross again", false], ["an item that was closed elsewhere", true]] as const)("a window that gets narrow by itself shows the terminal after %s", async (how, chosen) => {
+      let tell: ResizeObserverCallback = () => {}; const width = (width: number) => act(() => tell([{ contentRect: DOMRect.fromRect({ width }) } as ResizeObserverEntry], null as unknown as ResizeObserver));
+      vi.stubGlobal("ResizeObserver", class { constructor(callback: ResizeObserverCallback) { if (callback.toString().includes("setWidth")) tell = callback; } observe() {} unobserve() {} disconnect() {} });
+      boss({ preview: demoPreview }); state.boardSnapshot = { ...(state.boardSnapshot as object), attention: [] } as typeof state.boardSnapshot; const { refresh } = mountDashboard(); width(900); enter(/Boss/);
+      const tab = (name: string) => fireEvent.click(within(screen.getByRole("tablist", { name: "Auxiliary view" })).getByRole("tab", { name }));
+      if (chosen) tab("Preview"); tab("Overview");
+      if (how.startsWith("an item")) { fireEvent.click(await screen.findByRole("button", { name: "Answer Worker" })); tab("Overview"); }
+      close(); if (how.startsWith("the button")) { fireEvent.click(offer()!); close(); }
+      if (how.startsWith("an item")) { state.activity = new Map(); await refresh(); }
+      expect(screen.getByRole("region", { name: "Session preview" })).toBeTruthy(); const terminal = screen.getByTestId("terminal"); terminal.focus();
+      width(500); expect(selectedCompactTab()).toEqual(["Terminal"]); expect(overview()).toBeNull(); expect(document.activeElement).toBe(terminal);
+    });
+
+    it.each([["terminal", "Terminal"], ["preview", "Preview"]])("after a tab was chosen once, an item closed elsewhere and the keyboard in the %s, a narrow window shows just that", async (where, tab) => {
+      let tell: ResizeObserverCallback = () => {}; const width = (width: number) => act(() => tell([{ contentRect: DOMRect.fromRect({ width }) } as ResizeObserverEntry], null as unknown as ResizeObserver));
+      vi.stubGlobal("ResizeObserver", class { constructor(callback: ResizeObserverCallback) { if (callback.toString().includes("setWidth")) tell = callback; } observe() {} unobserve() {} disconnect() {} });
+      localStorage.setItem("ftown:overviewClosed", "true"); window.history.replaceState(null, "", "/dashboard?session=child&attention=att-child");
+      boss({ preview: demoPreview, pullRequestUrl: "https://github.com/fmktech/ftown/pull/1" }); state.boardSnapshot = { ...(state.boardSnapshot as object), attention: [] } as typeof state.boardSnapshot;
+      const { refresh } = mountDashboard(); width(900); await waitFor(() => expect(childPane()).toBeTruthy());
+      fireEvent.click(headerAction("Review pull request")!); fireEvent.click(screen.getByRole("button", { name: "Close PR review" })); expect(childPane()).toBeTruthy();
+      state.activity = new Map(); await refresh(); expect(childPane()).toBeNull();
+      const field = where === "terminal" ? screen.getByTestId("terminal") : screen.getByRole("button", { name: "Close preview" }); field.focus();
+      width(500); expect(selectedCompactTab()).toEqual([tab]); expect(overview()).toBeNull(); if (where === "terminal") expect(document.activeElement).toBe(field);
+    });
+
+    it.each([["preview", "Preview"], ["PR review", "PR review"]])("closed while the %s is beside it and in use, a narrow window shows that and not the Overview", (what, tab) => {
+      let tell: ResizeObserverCallback = () => {}; const width = (width: number) => act(() => tell([{ contentRect: DOMRect.fromRect({ width }) } as ResizeObserverEntry], null as unknown as ResizeObserver));
+      vi.stubGlobal("ResizeObserver", class { constructor(callback: ResizeObserverCallback) { if (callback.toString().includes("setWidth")) tell = callback; } observe() {} unobserve() {} disconnect() {} });
+      boss(what === "preview" ? { preview: demoPreview } : { pullRequestUrl: "https://github.com/fmktech/ftown/pull/1" }); mountDashboard(); width(900); enter(/Boss/);
+      if (what !== "preview") fireEvent.click(headerAction("Review pull request")!);
+      fireEvent.click(within(screen.getByRole("tablist", { name: "Auxiliary view" })).getByRole("tab", { name: "Overview" })); close();
+      screen.getByRole("button", { name: `Close ${what}` }).focus(); width(500); expect(selectedCompactTab()).toEqual([tab]); expect(overview()).toBeNull();
+    });
+
+    it("opened by hand it stays in front in a window that gets narrow", () => {
+      let tell: ResizeObserverCallback = () => {}; const width = (width: number) => act(() => tell([{ contentRect: DOMRect.fromRect({ width }) } as ResizeObserverEntry], null as unknown as ResizeObserver));
+      vi.stubGlobal("ResizeObserver", class { constructor(callback: ResizeObserverCallback) { if (callback.toString().includes("setWidth")) tell = callback; } observe() {} unobserve() {} disconnect() {} });
+      mountDashboard(); width(900); enter(/Boss/); close(); fireEvent.click(offer()!); (document.activeElement as HTMLElement).blur(); width(500); expect(selectedCompactTab()).toEqual(["Overview"]);
+    });
+
     it("closing an opened item leads back to the terminal", async () => {
       localStorage.setItem("ftown:overviewClosed", "true"); window.history.replaceState(null, "", "/dashboard?session=child&attention=att-child"); mountDashboard();
       await waitFor(() => expect(childPane()).toBeTruthy()); state.terminalFocus.mockClear();
