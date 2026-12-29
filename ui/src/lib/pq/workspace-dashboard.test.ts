@@ -124,7 +124,7 @@ it('uses the terminal connection that was opened over the direct one, and change
     await vi.advanceTimersByTimeAsync(1);
     const first = vi.spyOn(dashboard.terminals, 'terminalFirst'), client = vi.mocked(LocalBrowserClient.prototype.start).mock.contexts[0] as unknown as { terminalFirst(question: string, since: number): Promise<void> };
     void client.terminalFirst('list', 7); expect(first.mock.calls[0].slice(0, 2)).toEqual(['list', 7]);
-    carrier.resolve({ onInterrupted() {} } as never); await vi.advanceTimersByTimeAsync(1_000);
+    carrier.resolve({ onInterrupted() {}, traffic: async () => ({ received: 0 }) } as never); await vi.advanceTimersByTimeAsync(1_000);
     expect(direct.openSocket).toHaveBeenCalledOnce(); expect(dashboard.snapshot()[0]).toMatchObject({ path: 'Encrypted relay', nearby: false });
     opened.resolve(); await vi.advanceTimersByTimeAsync(1);
     expect(dashboard.snapshot()[0]).toMatchObject({ path: 'Direct connection', nearby: true });

@@ -19,8 +19,10 @@ export const INTERRUPTED_WITH_RELAY_MS = 3_500;
 export const INTERRUPTED_MAX_MS = 30_000;
 /** What arrives sooner after a silence began may have waited for the page. Later it shows that the connection is only busy. */
 export const STALE_MS = 1_000;
-/** Typed input got no answer, and for so long nothing has come in or gone out on the direct connection: it is asked whether it is still there. */
+/** Typed input got no answer, and for so long nothing has come in on the direct connection: it is asked whether it is still there. */
 export const STILL_MS = 2_000;
+/** Between two looks at what has come in on a direct connection. */
+export const LOOK_MS = 500;
 /** Without a relay, a direct connection that is just being prepared has this long to get ready before the relay is dialled again. */
 export const PREPARE_ALONE_MS = 3_000;
 
@@ -129,15 +131,28 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
     if (!signal.aborted) timer = setTimeout(recover, ms);
   };
   /** A direct connection from which nothing arrives. `relayed`: when the computer answered over the relay during this silence. */
-  let silence: { since: number; returned: boolean; relayed?: number; timer?: ReturnType<typeof setTimeout> } | undefined;
+  let silence: { since: number; returned: boolean; relayed?: number; received?: number; movedAt?: number; roundTripMs?: number; timer?: ReturnType<typeof setTimeout> } | undefined;
   const endSilence = () => { clearTimeout(silence?.timer); silence = undefined; };
-  /** Ends a silent direct connection once its time is over. */
+  const counted = async (carrier: DirectCarrier): ReturnType<DirectCarrier['traffic']> => { try { return await carrier.traffic(); } catch { return {}; } };
+  /**
+   * Ends a silent direct connection once its time is over. Whatever still comes in gives it new time: on a slow connection the answer
+   * waits behind a large screen or a large paste. And it has the time of two round trips, which are long when others use the same line.
+   */
   const limitSilence = () => {
-    if (!silence) return;
-    clearTimeout(silence.timer);
-    const heard = line && line.heardAt > silence.since + STALE_MS ? line.heardAt : 0, max = Math.max(silence.since, heard) + INTERRUPTED_MAX_MS;
-    const left = Math.min(max, relay && silence.relayed !== undefined ? Math.max(silence.relayed, heard) + INTERRUPTED_WITH_RELAY_MS : max) - Date.now();
-    if (left <= 0) direct?.close(); else silence.timer = setTimeout(limitSilence, left);
+    const during = silence, carrier = line;
+    if (!during || !carrier) return;
+    clearTimeout(during.timer);
+    const lastAt = Math.max(carrier.heardAt, during.movedAt ?? 0), heard = lastAt > during.since + STALE_MS ? lastAt : 0, max = Math.max(during.since, heard) + INTERRUPTED_MAX_MS;
+    const wait = Math.max(INTERRUPTED_WITH_RELAY_MS, 2 * (during.roundTripMs ?? 0));
+    const left = Math.min(max, relay && during.relayed !== undefined ? Math.max(during.relayed, heard) + wait : max) - Date.now();
+    if (left <= 0) { direct?.close(); return; }
+    during.timer = setTimeout(async () => {
+      const { received, roundTripMs } = await counted(carrier);
+      if (silence !== during) return;
+      if (during.received !== undefined && received !== during.received) during.movedAt = Date.now();
+      Object.assign(during, { received, roundTripMs });
+      limitSilence();
+    }, Math.min(left, LOOK_MS));
   };
   const reachedOverRelay = (during: typeof silence) => {
     if (!silence || silence !== during) return;
@@ -161,22 +176,27 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
       options.interrupted?.(false);
     }, () => undefined);
   };
-  let still: ReturnType<typeof setTimeout> | undefined;
+  type Watch = { timer?: ReturnType<typeof setTimeout> };
+  let still: Watch | undefined;
+  const endStill = () => { clearTimeout(still?.timer); still = undefined; };
   /**
    * A terminal waits for the answer to typed input, or does not any more. The browser may still call a dead connection alive, so it is
-   * asked. But not while something moves on it: then the answer only waits behind a large screen or a large paste.
+   * asked. But not while something comes in on it: then the answer only waits its turn. A browser that does not count this asks nothing.
    */
   const unanswered = (waits: boolean) => {
-    if (!waits) { clearTimeout(still); still = undefined; return; }
+    if (!waits) return endStill();
     const session = direct, carrier = line;
     if (still || !session || !carrier || signal.aborted) return;
-    let { heardAt, passed } = carrier, movedAt = Date.now();
-    const look = () => {
-      still = undefined;
-      if (carrier.heardAt !== heardAt || carrier.passed !== passed) ({ heardAt, passed } = carrier, movedAt = Date.now());
-      if (Date.now() - movedAt >= STILL_MS) interrupt(session); else still = setTimeout(look, STILL_MS / 4);
+    const watch: Watch = still = {};
+    let before: number | undefined, movedAt = Date.now();
+    const look = async () => {
+      const { received } = await counted(carrier);
+      if (still !== watch) return;
+      if (received === undefined || direct !== session) return endStill();
+      if (received !== before) { before = received; movedAt = Date.now(); }
+      if (Date.now() - movedAt >= STILL_MS) { endStill(); interrupt(session); } else watch.timer = setTimeout(look, LOOK_MS);
     };
-    still = setTimeout(look, STILL_MS / 4);
+    void look();
   };
   /** Set while the relay has not answered since the page came back. */
   let relayProof: object | undefined;
@@ -353,7 +373,7 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
   document.addEventListener('visibilitychange', wake);
   signal.addEventListener('abort', () => {
     stopBack();
-    clearTimeout(timer); clearTimeout(unlockTimer); clearTimeout(askTimer); clearTimeout(still); endSilence(); window.removeEventListener('online', wake); window.removeEventListener('pageshow', wake);
+    clearTimeout(timer); clearTimeout(unlockTimer); clearTimeout(askTimer); endStill(); endSilence(); window.removeEventListener('online', wake); window.removeEventListener('pageshow', wake);
     document.removeEventListener('visibilitychange', wake); direct?.close(); relay?.close();
   }, { once: true });
   schedule(0);

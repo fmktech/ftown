@@ -7,8 +7,11 @@ export interface DirectCarrier extends ByteCarrier {
   onInterrupted(listener: () => void): void;
   /** When something last arrived, by the clock. */
   readonly heardAt: number;
-  /** How many bytes have left the queue of the browser. */
-  readonly passed: number;
+  /**
+   * What the browser counts on the connection. `received` grows with everything that arrives, also with a part of a message or with the
+   * confirmation of what was sent, but not with the browser's own checks. A browser that does not count leaves it out.
+   */
+  traffic(): Promise<{ received?: number; roundTripMs?: number }>;
 }
 
 type Wait = (target: EventTarget, event: string, ready: () => boolean) => Promise<void>;
@@ -40,7 +43,7 @@ async function carry(signal: AbortSignal, config: RTCConfiguration, label: strin
   const closed = new AbortController();
   const listeners: ((e?: Error) => void)[] = [];
   let data: ((bytes: Uint8Array) => void) | undefined;
-  let interrupted: (() => void) | undefined, heardAt = Date.now(), written = 0;
+  let interrupted: (() => void) | undefined, heardAt = Date.now();
   const close = () => {
     if (closed.signal.aborted) return;
     closed.abort(); signal.removeEventListener('abort', close);
@@ -72,12 +75,21 @@ async function carry(signal: AbortSignal, config: RTCConfiguration, label: strin
     await pc.setLocalDescription(await pc.createOffer());
     await pc.setRemoteDescription({ type: 'answer', sdp: await answerTo(pc, wait) });
     await wait(channel, 'open', () => channel.readyState === 'open');
-    return { kind: 'direct', close, get heardAt() { return heardAt; }, get passed() { return written - channel.bufferedAmount; }, onInterrupted(fn) { interrupted = fn; if (pc.connectionState === 'disconnected') fn(); }, onData(fn) { data = fn; }, onClose(fn) { if (closed.signal.aborted) fn(); else listeners.push(fn); },
+    return { kind: 'direct', close, get heardAt() { return heardAt; }, onInterrupted(fn) { interrupted = fn; if (pc.connectionState === 'disconnected') fn(); }, onData(fn) { data = fn; }, onClose(fn) { if (closed.signal.aborted) fn(); else listeners.push(fn); },
+      async traffic() {
+        let received: number | undefined, roundTripMs: number | undefined;
+        (await pc.getStats()).forEach(({ type, nominated, bytesReceived, currentRoundTripTime: seconds }) => {
+          if (type !== 'candidate-pair') return;
+          if (typeof bytesReceived === 'number') received = (received ?? 0) + bytesReceived;
+          if (nominated && typeof seconds === 'number') roundTripMs = Math.max(roundTripMs ?? 0, seconds * 1000);
+        });
+        return { received, roundTripMs };
+      },
       async write(bytes) {
         for (let offset = 0; offset < bytes.length; offset += 16384) {
           if (channel.bufferedAmount > 256 * 1024) await wait(channel, 'bufferedamountlow', () => channel.bufferedAmount <= 65536);
           const part = new Uint8Array(bytes.subarray(offset, offset + 16384));
-          channel.send(part); written += part.length;
+          channel.send(part);
         }
       } };
   } catch (error) { close(); throw error; }
