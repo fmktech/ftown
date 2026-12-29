@@ -6,16 +6,18 @@ cd "$root"
 job=${1:-}
 case "$job" in e2e|unit|release-artifacts|gitleaks|bridge-version|centrifugo) ;; *) echo "Invalid CI job" >&2; exit 2;; esac
 source scripts/ci/setup-runtime.sh
+# Before everything that fetches from outside.
+again=(bash "$root/scripts/ci/again.sh")
 case "$job" in
   release-artifacts)
     case ${NPM_VERSION:-} in 11|latest) ;; *) echo "Invalid npm version" >&2; exit 2;; esac
-    npm install -g "npm@$NPM_VERSION"
-    ( cd bridge; npm ci; npm run build; node --test ../scripts/release/*.test.mjs )
+    "${again[@]}" npm install -g "npm@$NPM_VERSION"
+    ( cd bridge; "${again[@]}" npm ci; npm run build; node --test ../scripts/release/*.test.mjs )
     ;;
   gitleaks)
     tmp=$(mktemp -d)
     trap 'rm -rf "$tmp"' EXIT
-    curl --fail --location --retry 5 --retry-all-errors --connect-timeout 15 --max-time 180 https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz -o "$tmp/gitleaks.tar.gz"
+    "${again[@]}" curl --fail --location --connect-timeout 15 --max-time 180 https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz -o "$tmp/gitleaks.tar.gz"
     # From gitleaks_8.30.1_checksums.txt of the same release; change it together with the version.
     echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $tmp/gitleaks.tar.gz" | sha256sum --check --quiet -
     tar -xzf "$tmp/gitleaks.tar.gz" -C "$tmp" gitleaks
@@ -43,7 +45,7 @@ case "$job" in
         process.exit(head && before.every(version => version && higher(head, version)) ? 0 : 1);
       ' -- "$head_version" "$main_version" "$start_version" || { echo "::error::This PR changes bridge package/build inputs, but its version $head_version of bridge/package.json is not a plain number higher than $main_version on main (where this work started: $start_version). Bump it here or in a layer below." >&2; exit 1; }
       [[ "$head_version" == "$lock_version" ]] || { echo "::error::bridge/package-lock.json root version does not match bridge/package.json" >&2; exit 1; }
-      node scripts/release/publish-packages.mjs check-version
+      "${again[@]}" node scripts/release/publish-packages.mjs check-version
     fi
     ;;
   centrifugo) bash scripts/ci/validate-centrifugo.sh ;;
@@ -54,29 +56,28 @@ case "$job" in
     node --test scripts/ci/check-eol.test.mjs scripts/ci/reuse-e2e.test.mjs scripts/ci/rerun-macos.test.mjs scripts/ci/macos-stack.test.mjs
     # The opencode child-launch proof starts the resolved login shell inside
     # tmux. A hosted runner without tmux never runs that regression.
-    sudo apt-get update
-    sudo apt-get install -y zsh tmux
+    "${again[@]}" sudo sh -c 'apt-get update && apt-get install -y zsh tmux'
     # Runner images ship group-writable completion dirs. compaudit then blocks a login zsh.
     zsh -c 'autoload -Uz compaudit; compaudit' 2>/dev/null | xargs -r sudo chmod -R g-w,o-w || true
     zsh -c 'autoload -Uz compaudit; compaudit' || true
     node --test scripts/ci/bridge-version.test.mjs
-    node --test scripts/ci/pull-image.test.mjs
+    node --test scripts/ci/again.test.mjs
     node --test e2e/scripts/setup-browser-trust.test.mjs
-    (cd e2e && npm ci)
-    (cd ui && npm ci && npm test && node --test ../e2e/scripts/ci-fixtures.test.mjs)
+    (cd e2e && "${again[@]}" npm ci)
+    (cd ui && "${again[@]}" npm ci && npm test && node --test ../e2e/scripts/ci-fixtures.test.mjs)
     # The relay isolation and browser-relay integration tests skip without a
     # real Centrifugo. Extract the binary from the same digest-pinned image the
     # centrifugo job validates, so they run on every PR.
     centrifugo_dir=$(mktemp -d)
     centrifugo_image=centrifugo/centrifugo:v6.10.2@sha256:34b84f823515927266ce3abfb840fd9e0acabb58805e7e896f5de731217a627d
-    source scripts/ci/pull-image.sh
-    pull_image "$centrifugo_image"
+    bash scripts/ci/image-mirror.sh
+    "${again[@]}" docker pull --quiet "$centrifugo_image"
     centrifugo_container=$(docker create "$centrifugo_image")
     docker cp "$centrifugo_container:/usr/local/bin/centrifugo" "$centrifugo_dir/centrifugo"
     docker rm "$centrifugo_container" >/dev/null
     "$centrifugo_dir/centrifugo" version
     export FTOWN_TEST_CENTRIFUGO_BIN="$centrifugo_dir/centrifugo"
-    (cd bridge && npm ci && npm run build)
+    (cd bridge && "${again[@]}" npm ci && npm run build)
     # The suite runs with a marked fake HOME and configuration folders. A test
     # that writes there would change the real ones of a person who runs it.
     marked=$(mktemp -d)
@@ -141,19 +142,19 @@ JS
       exit "$status"
     }
     trap cleanup EXIT
-    sudo apt-get update
-    sudo apt-get install -y zsh tmux libnss3-tools
+    "${again[@]}" sudo sh -c 'apt-get update && apt-get install -y zsh tmux libnss3-tools'
     zsh -c 'autoload -Uz compaudit; compaudit' 2>/dev/null | xargs -r sudo chmod -R g-w,o-w || true
     zsh -c 'autoload -Uz compaudit; compaudit' || true
     bash "$E2E_DIR/scripts/gen-certs.sh"
     trust_started=1; node "$E2E_DIR/scripts/setup-browser-trust.mjs"
-    infra_started=1; (cd "$E2E_DIR" && docker compose up -d --build --wait && docker compose ps)
-    (cd "$E2E_DIR" && npm ci && node scripts/setup-db.mjs)
-    (cd ui && npm ci && npm run build && node scripts/check-page-size.mjs && node scripts/page-weight.mjs)
-    (cd bridge && npm ci && npm run build)
+    bash scripts/ci/image-mirror.sh
+    infra_started=1; (cd "$E2E_DIR" && bash scripts/infra-up.sh && docker compose ps)
+    (cd "$E2E_DIR" && "${again[@]}" npm ci && node scripts/setup-db.mjs)
+    (cd ui && "${again[@]}" npm ci && npm run build && node scripts/check-page-size.mjs && node scripts/page-weight.mjs)
+    (cd bridge && "${again[@]}" npm ci && npm run build)
     MIGRATION_DATABASE_URL="$DATABASE_URL" timeout 120s node e2e/scripts/rate-limit-db.ts
     timeout 120s node bridge/scripts/centrifugo-security-smoke.mjs
-    (cd "$E2E_DIR" && npx playwright install --with-deps --no-shell chromium)
+    (cd "$E2E_DIR" && "${again[@]}" npx playwright install --with-deps --no-shell chromium)
     services_started=1; env "${fake[@]}" bash "$E2E_DIR/scripts/start-services.sh"
     (cd "$E2E_DIR" && env "${fake[@]}" npx playwright test ${shard:+--shard="$shard"})
     ;;
