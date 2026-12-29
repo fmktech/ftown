@@ -806,6 +806,10 @@ test.describe("mobile preview", () => {
       await fixture.register(session, fileName);
       const terminalTab = page.getByRole("tab", { name: "Terminal", exact: true });
       const previewTab = page.getByRole("tab", { name: "Preview", exact: true });
+      // A page that arrives does not cover the terminal: its tab says that it is new.
+      await expect(previewTab).toHaveAccessibleDescription("New preview");
+      await expect(terminalTab).toHaveAttribute("aria-selected", "true");
+      await previewTab.tap();
       await expect(previewTab).toHaveAttribute("aria-selected", "true");
       await expect(documentFrame(page, fileName).getByRole("heading", { name: `MOBILE_${suffix} version 1`, exact: true })).toBeVisible();
       await expect(separator(page)).not.toBeVisible();
@@ -863,6 +867,7 @@ test.describe("mobile preview", () => {
       await waitForBridgeOnline(page);
       await selectSession(page, name);
       await fixture.register(session, fileName);
+      await page.getByRole("tab", { name: "Preview", exact: true }).tap();
       const count = documentFrame(page, fileName).getByRole("button", { name: "Count: 0", exact: true });
       await expect(count).toBeVisible();
       const width = () => count.evaluate(element => element.getBoundingClientRect().width);
