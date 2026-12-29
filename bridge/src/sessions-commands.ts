@@ -13,7 +13,7 @@ import { resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { open } from 'node:fs/promises';
 import { formatAttentionAnswerText } from './attention-prompt.js';
-import { ATTENTION_ITEM_WAIT_MAX_SECONDS, type AttentionAnswer, type AttentionPrompt } from './attention-prompt-protocol.js';
+import { ANSWER_RECEIVED_TIMEOUT_MS, ATTENTION_ITEM_WAIT_MAX_SECONDS, type AnswerMailState, type AttentionAnswer, type AttentionPrompt } from './attention-prompt-protocol.js';
 import { PREVIEW_CHAT_TEXT_BYTES } from './protocol/preview-chat.js';
 import { validateChatInput } from './preview-chat.js';
 import { api as request, currentPeerTarget, loadPointer, readInboxForCli, sessionApiAt } from './cli-client.js';
@@ -340,7 +340,7 @@ const ATTENTION_MAX_TIMEOUT_SECONDS = 86400;
 const ATTENTION_POLL_RETRIES = 3;
 const ATTENTION_RETRY_BACKOFF_MS = 1000;
 
-interface WaitedAttentionItem { id: string; resolvedAt?: string; resolution?: string; prompt?: AttentionPrompt; answer?: AttentionAnswer }
+interface WaitedAttentionItem { id: string; resolvedAt?: string; resolution?: string; prompt?: AttentionPrompt; answer?: AttentionAnswer; answerMail?: AnswerMailState }
 
 function parseAttentionTimeout(value: string | undefined): number {
   if (value === undefined) return Infinity;
@@ -359,10 +359,28 @@ function parseQuestionsJson(raw: string): unknown[] {
   return questions;
 }
 
+const ANSWER_ALSO_MAIL = 'This answer also came to you as ftown mail. It is the same answer, not a new one.';
+
+/** Whether this command runs in the session it asks about. Anybody else only looks on: the answer must still reach the session. */
+const runsInSession = (sessionId: string): boolean => process.env.FTOWN_SESSION_ID?.trim() === sessionId && currentPeerTarget() === null;
+
+/** Tells the bridge that the answer is printed, so that it takes the mail back. Without a reply the mail stays: that is no error here. */
+async function confirmAnswer(sessionId: string, eventId: string): Promise<void> {
+  try {
+    const path = `/api/sessions/${sessionId}/attention/${encodeURIComponent(eventId)}/received`;
+    const result = await request(loadPointer(), 'POST', path, {}, { 'x-ftown-session-id': sessionId }, AbortSignal.timeout(ANSWER_RECEIVED_TIMEOUT_MS)) as { delivery?: string } | null;
+    if (result?.delivery === 'mail') console.error(ANSWER_ALSO_MAIL);
+  } catch { /* The mail stays in the inbox. */ }
+}
+
 /** Print the outcome of a resolved item and return its exit code, or undefined while still pending. */
-function reportAttentionItem(item: WaitedAttentionItem): number | undefined {
+async function reportAttentionItem(sessionId: string, item: WaitedAttentionItem): Promise<number | undefined> {
   if (item.answer) {
-    console.log(item.prompt ? formatAttentionAnswerText(item.prompt, item.answer.answers) : JSON.stringify(item.answer.answers));
+    if (item.answerMail === 'handed_over') console.error(ANSWER_ALSO_MAIL);
+    const text = item.prompt ? formatAttentionAnswerText(item.prompt, item.answer.answers) : JSON.stringify(item.answer.answers);
+    // Confirm only what the reader really took: an answer confirmed but not printed would be lost.
+    const printed = await new Promise<boolean>(resolve => { process.stdout.write(`${text}\n`, error => resolve(!error)); });
+    if (printed && item.answerMail === 'unread') await confirmAnswer(sessionId, item.id);
     return 0;
   }
   if (item.resolvedAt) {
@@ -373,11 +391,13 @@ function reportAttentionItem(item: WaitedAttentionItem): number | undefined {
 }
 
 async function fetchAttentionItem(sessionId: string, eventId: string, waitSeconds?: number): Promise<WaitedAttentionItem> {
-  const query = waitSeconds === undefined ? '' : `?waitSeconds=${waitSeconds}`;
-  const { data } = await api('GET', `/api/sessions/${sessionId}/attention/${encodeURIComponent(eventId)}${query}`);
-  const event = (data as { event?: WaitedAttentionItem } | null)?.event;
+  const own = runsInSession(sessionId);
+  const query = `?${waitSeconds === undefined ? '' : `waitSeconds=${waitSeconds}&`}receipt=${own ? 1 : 0}`;
+  const { data } = await api('GET', `/api/sessions/${sessionId}/attention/${encodeURIComponent(eventId)}${query}`,
+    undefined, own ? { 'x-ftown-session-id': sessionId } : undefined);
+  const { event, answerMail } = (data ?? {}) as { event?: WaitedAttentionItem; answerMail?: AnswerMailState };
   if (!event || typeof event !== 'object') throw new Error('Invalid attention response');
-  return event;
+  return { ...event, id: eventId, answerMail };
 }
 
 async function waitForAttentionAnswer(sessionId: string, eventId: string, timeoutSeconds: number): Promise<void> {
@@ -394,7 +414,7 @@ async function waitForAttentionAnswer(sessionId: string, eventId: string, timeou
       await attentionClock.sleep(ATTENTION_RETRY_BACKOFF_MS);
       continue;
     }
-    const code = reportAttentionItem(item);
+    const code = await reportAttentionItem(sessionId, item);
     if (code === 0) return;
     if (code !== undefined) throw new SessionExit(code);
   }
@@ -537,7 +557,7 @@ async function executeSessionCommand(cmd: SessionCommand, rest: string[], option
         if (!eventId) throw new Error('Missing event-id');
         if (options.timeout !== undefined && !options.wait) throw new Error('--timeout requires --wait');
         const timeoutSeconds = options.wait ? parseAttentionTimeout(options.timeout) : 0;
-        const code = reportAttentionItem(await fetchAttentionItem(id, eventId));
+        const code = await reportAttentionItem(id, await fetchAttentionItem(id, eventId));
         if (code === 0) break;
         if (code !== undefined) throw new SessionExit(code);
         if (!options.wait) { console.log('Pending: no answer yet.'); throw new SessionExit(3); }

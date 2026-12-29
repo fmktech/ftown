@@ -62,13 +62,20 @@ interface AttentionAnswerMessage {
   child: Session;
   item: AttentionItem;
   sender: { from: string; fromName: string };
+  /** A waiting command gets the answer too: see MailDeliveryService.acceptMail. */
+  quiet?: boolean;
   acceptMail?: (
     session: Session,
     body: Record<string, unknown>,
+    quiet?: boolean,
   ) => Promise<{ ok: true; id: string } | { ok: false; error: string }>;
 }
 
-export async function queueAttentionAnswer({ child, item, sender, acceptMail }: AttentionAnswerMessage): Promise<void> {
+export const answerMailKey = (eventId: string): string => `attention-answer:${eventId}`;
+/** Stands in the place of an answer that was already announced when the waiting command said it has it. */
+export const ANSWER_ALREADY_RECEIVED = 'The answer to your question already reached you through the waiting command. There is nothing to do.';
+
+export async function queueAttentionAnswer({ child, item, sender, quiet, acceptMail }: AttentionAnswerMessage): Promise<void> {
   try {
     if (!acceptMail || !item.prompt || !item.answer) throw new Error('Mail is not ready on this bridge');
     const accepted = await acceptMail(child, {
@@ -76,14 +83,14 @@ export async function queueAttentionAnswer({ child, item, sender, acceptMail }: 
       fromName: sender.fromName,
       type: 'message',
       threadId: `attention:${item.id}`,
-      idempotencyKey: `attention-answer:${item.id}`,
+      idempotencyKey: answerMailKey(item.id),
       body: formatAttentionAnswerMail({
         attentionId: item.id,
         title: item.title || undefined,
         prompt: item.prompt,
         answers: item.answer.answers,
       }),
-    });
+    }, quiet);
     if (!accepted.ok) throw new Error(accepted.error);
   } catch (err) {
     console.error('[Bridge] Failed to mail attention answer:', err instanceof Error ? err.message : err);
