@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { demoInput, smallDemo } from "./demo";
 import { Mark } from "./icons";
 import { buildMapModel, STATES } from "./model";
@@ -15,7 +15,7 @@ import type { MapActions, MapNote, MapTile, NoteKind } from "./types";
 
 /** Asked once each time a tile is drawn. */
 const drawn = vi.hoisted(() => vi.fn(() => "Agent"));
-vi.mock("../HarnessIcon", () => ({ harnessLabel: drawn }));
+vi.mock("../HarnessIcon", async original => ({ ...await original<typeof import("../HarnessIcon")>(), harnessLabel: drawn }));
 
 const actions = Object.fromEntries(["openAgent", "openPreview", "openReview", "openAgentMenu", "toggleWorkers", "newAgent", "openBoard", "openProjectMenu", "showProjects", "openComputers", "openInbox"].map(name => [name, vi.fn()])) as unknown as MapActions;
 const openNote = vi.fn(), showHidden = vi.fn();
@@ -175,7 +175,7 @@ describe("the phone's list", () => {
     render(<PhoneList onShowHidden={showHidden} model={all} actions={actions} onOpenNote={openNote} />);
     const line = row("Receipt printer").querySelector(".m2-row-computer")!; expect(line.textContent).toBe(long); expect(line.closest("button")).toBe(button(new RegExp(`^Receipt printer, .*, ${long}: connected directly\\. Open$`)));
     expect(screen.queryAllByRole("button", { name: /^Computer / })).toHaveLength(0);
-    expect(button(/^Tide tables, offline, Moss: offline, last seen .*\d\d.*\. Open$/)).toBeTruthy();
+    expect(button(/^Tide tables, offline, Agent, opus, Moss: offline, last seen .*\d\d.*\. Open$/)).toBeTruthy();
   });
   it("shows the computer of a manager too when it is away", () => {
     list(); expect(row("Kiosk lead").querySelector(".m2-row-computer")).toBeNull();
@@ -214,7 +214,7 @@ describe("a computer's line that is not sure", () => {
     const computer = { id: "wren", name: "Wren", path: "direct" as const, line }, tile = { ...tileOf("t3"), computer };
     show(tile); expect(button(`Computer Wren: ${words}`).title).toBe(`Wren: ${words}`); cleanup();
     const all = model(); (all.tiles as Map<string, MapTile>).set("t3", tile); render(<PhoneList onShowHidden={showHidden} model={all} actions={actions} onOpenNote={openNote} />);
-    expect(screen.getByText(`Wren, ${words}`)).toBeTruthy(); expect(button(`Shell, running, Wren: ${words}. Open`)).toBeTruthy();
+    expect(screen.getByText(`Wren, ${words}`)).toBeTruthy(); expect(button(`Shell, running, Agent, Wren: ${words}. Open`)).toBeTruthy();
   });
 });
 it("shows the account on a tile only when it is not the usual one", () => {
@@ -237,6 +237,62 @@ it("shows a blocked agent with a word and a sign of its own, also in a folded ma
 it("draws a sign for every state, each another one", () => {
   const signs = STATES.map(state => { const { container } = render(<Mark state={state} />); return container.querySelector("svg")!.innerHTML; });
   expect(new Set(signs).size).toBe(STATES.length); for (const sign of signs) expect(sign).toMatch(/<circle|d="M/);
+});
+it("shows it in a row of the phone too, and says it to who cannot see it", () => {
+  render(<PhoneList onShowHidden={showHidden} model={model()} actions={actions} onOpenNote={openNote} />);
+  const row = button(/^Website texts, to review/).closest(".m2-row")!; expect(row.querySelector(".m2-row-state .m2-sign svg path")).toBeTruthy(); expect(row.querySelector(".m2-row-open")!.getAttribute("aria-label")).toMatch(/^Website texts, to review, Agent, opus,/);
+});
+it("shows the symbol of every agent program, with its name and model for who cannot see it", () => {
+  const demo = smallDemo(), one = demo.sessions.find(item => item.id === "t3")!, drawnAs = new Map<string, string>();
+  for (const shellType of ["claude", "cursor", "codex", "zai", "kimi", "opencode", "deepseek", "fireworks", "grok", "pi", "omp", "muse", "antigravity"] as const) {
+    Object.assign(one, { shellType, model: "large-2" }); const { container } = render(<Tile tile={buildMapModel(demoInput(demo)).tiles.get("t3")!} detail="all" marked={false} actions={actions} onOpenNote={openNote} />);
+    const sign = container.querySelector(".m2-sign")!; expect(sign.getAttribute("aria-label")).toBe("Agent, large-2"); expect(sign.getAttribute("title")).toBe("Agent, large-2");
+    expect(sign.textContent).toBe(""); drawnAs.set(shellType, sign.querySelector("svg path")!.getAttribute("d")!); cleanup();
+  }
+  expect(new Set(drawnAs.values()).size).toBe(drawnAs.size);
+});
+describe("the ring of an agent that works", () => {
+  const less = (reduce: boolean) => vi.stubGlobal("matchMedia", (query: string) => ({ matches: reduce && query.includes("reduced-motion") }));
+  // One for the whole page, made with the first ring, so it stays the same for all these tests.
+  let tell: (rows: Array<{ target: Element; isIntersecting: boolean }>) => void = () => {}, inSight = true;
+  vi.stubGlobal("IntersectionObserver", class { constructor(call: typeof tell) { tell = call; } observe(target: Element) { tell([{ target, isIntersecting: inSight }]); } unobserve() {} });
+  beforeEach(() => { vi.useFakeTimers(); less(false); inSight = true; });
+  afterEach(() => { cleanup(); expect(vi.getTimerCount()).toBe(0); vi.useRealTimers(); vi.stubGlobal("matchMedia", undefined); });
+  afterAll(() => vi.unstubAllGlobals());
+  const demo = smallDemo(), model = buildMapModel(demoInput(demo)), tile = [...model.tiles.values()].find(item => item.state === "working")!;
+  const draw = (change: Partial<MapTile>) => <Tile tile={{ ...tile, below: [], ...change }} detail="all" marked={false} actions={actions} onOpenNote={openNote} />;
+  const ring = () => document.querySelector<SVGSVGElement>(".m2-state .m2-mark")!.style.transform;
+  it("goes round in eight steps, all of them in step", () => {
+    render(draw({})); const angles = new Set<string>();
+    for (let n = 0; n < 8; n++) { vi.advanceTimersByTime(225); angles.add(ring()); }
+    expect(angles.size).toBe(8); for (const angle of angles) expect(angle).toMatch(/^rotate\((0|45|90|135|180|225|270|315)deg\)$/);
+    render(<Mark state="working" />); vi.advanceTimersByTime(225);
+    const all = [...document.querySelectorAll<SVGSVGElement>(".m2-mark-working")].map(mark => mark.style.transform); expect(all).toEqual([ring(), ring()]);
+  });
+  it("stands still in every other state, and while the connection to its computer is checked", () => {
+    const { rerender } = render(draw({})); vi.advanceTimersByTime(225); expect(ring()).not.toBe("");
+    for (const change of [{ computer: { ...tile.computer, line: "checking" as const } }, { computer: { ...tile.computer, line: "reconnecting" as const } }, ...STATES.filter(state => state !== "working").map(state => ({ state }))]) {
+      rerender(draw(change)); vi.advanceTimersByTime(450); expect(ring(), JSON.stringify(change)).toBe(""); expect(vi.getTimerCount()).toBe(0);
+    }
+  });
+  it("stands still for who wants less motion, and in a page nobody sees", () => {
+    less(true); render(draw({})); vi.advanceTimersByTime(450); expect(ring()).toBe("");
+    less(false); vi.advanceTimersByTime(225); const angle = ring(); expect(angle).not.toBe("");
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true); vi.advanceTimersByTime(675); expect(ring()).toBe(angle);
+    hidden.mockRestore(); vi.advanceTimersByTime(225); expect(ring()).not.toBe(angle);
+  });
+  it("has no clock while none is in sight, and turns again when one is", () => {
+    inSight = false; render(draw({})); vi.advanceTimersByTime(450); expect(ring()).toBe(""); expect(vi.getTimerCount()).toBe(0);
+    const target = document.querySelector(".m2-state .m2-mark")!; tell([{ target, isIntersecting: true }]); vi.advanceTimersByTime(225); expect(ring()).not.toBe("");
+    tell([{ target, isIntersecting: false }]); expect(vi.getTimerCount()).toBe(0);
+  });
+  it("stands still in a count when not one of the counted is sure to work", () => {
+    const input = demoInput(demo), checked = (which: (id: string) => boolean) => buildMapModel({ ...input, computerOf: session => ({ ...input.computerOf(session), ...(which(session.id) && { line: "checking" as const }) }) });
+    const working = (from: ReturnType<typeof buildMapModel>) => from.projects.flatMap(project => project.counts).filter(({ state }) => state === "working").map(({ still }) => !!still);
+    const first = [...model.tiles.values()].find(item => item.state === "working")!.session.id;
+    expect(working(checked(() => false))).not.toContain(true); expect(working(checked(() => true))).not.toContain(false); expect(working(checked(() => true)).length).toBeGreaterThan(0);
+    expect(working(checked(id => id === first))[0]).toBe(false);
+  });
 });
 describe("without a computer to start on", () => {
   const WHY = "No computer is connected. Start ftown on one first.";

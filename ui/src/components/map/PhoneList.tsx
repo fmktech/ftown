@@ -5,7 +5,7 @@ import { hiddenWaiting } from "./hidden";
 import { Icon, Mark } from "./icons";
 import { NewAgent } from "./NewAgent";
 import { Note, Notes } from "./Note";
-import { ComputerName, FoldButton, ProjectPicture, PullRequestSign, StateLine, Summary, accountOf, computerText, same, workersOf } from "./pieces";
+import { accountOf, AgentSign, ComputerName, computerText, FoldButton, programOf, ProjectPicture, PullRequestSign, same, StateLine, Summary, workersOf } from "./pieces";
 import type { MapActions, MapModel, MapNote, MapProject, MapTile, NoteKind, NoteProps, PhoneListProps } from "./types";
 import "./tiles.css";
 
@@ -20,8 +20,8 @@ const Row = memo(function Row({ tile, actions, onOpenNote }: RowProps) {
   const computer = !children.length || tile.computer.path === "offline" || tile.computer.line ? tile.computer : undefined, account = accountOf(session);
   return <>
     <div className={`m2-row m2-is-${tile.state}`}>
-      <button type="button" className="m2-row-open" data-open="" aria-label={`${name}, ${tile.stateText}${children.length ? `, ${workersOf(children.length)}` : ""}${computer ? `, ${computerText(computer)}` : ""}${account ? `, account ${account}` : ""}. Open`} onClick={() => actions.openAgent(session.id)}>
-        <b>{name}</b><StateLine tile={tile} />{computer && <ComputerName computer={computer} />}{account && <span className="m2-row-computer"><Icon name="key" small /><span>{account}</span></span>}{folded ? <Summary below={below} /> : sentence && <span className="m2-row-sentence">{sentence}</span>}
+      <button type="button" className="m2-row-open" data-open="" aria-label={`${name}, ${tile.stateText}, ${programOf(session)}${children.length ? `, ${workersOf(children.length)}` : ""}${computer ? `, ${computerText(computer)}` : ""}${account ? `, account ${account}` : ""}. Open`} onClick={() => actions.openAgent(session.id)}>
+        <b>{name}</b><span className="m2-row-state"><StateLine tile={tile} /><AgentSign session={session} /></span>{computer && <ComputerName computer={computer} />}{account && <span className="m2-row-computer"><Icon name="key" small /><span>{account}</span></span>}{folded ? <Summary below={below} /> : sentence && <span className="m2-row-sentence">{sentence}</span>}
       </button>
       <PullRequestSign session={session} actions={actions} />
       <FoldButton tile={tile} actions={actions} />

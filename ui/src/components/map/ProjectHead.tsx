@@ -12,9 +12,9 @@ export const ProjectHead = memo(function ProjectHead({ project, actions }: Proje
     <header className="m2-project">
       <ProjectPicture name={name} />
       <h2 title={shown}>{shown}</h2>
-      <ul className="m2-counts" aria-label="Its agents">{counts.filter(({ state }) => state !== "done").map(({ state, count }) => {
+      <ul className="m2-counts" aria-label="Its agents">{counts.filter(({ state }) => state !== "done").map(({ state, count, still }) => {
         const text = `${count} ${stateWord(state, count)}`;
-        return <li key={state} className={isBad(state) ? "m2-bad" : undefined} title={text}><Mark state={state} /><span aria-hidden="true">{count}</span><span className="m2-unseen">{text}</span></li>;
+        return <li key={state} className={isBad(state) ? "m2-bad" : undefined} title={text}><Mark state={state} still={still} /><span aria-hidden="true">{count}</span><span className="m2-unseen">{text}</span></li>;
       })}</ul>
       <div className="m2-project-tools">
         {boards > 0 && !board && <button type="button" className="m2-button" aria-label={`Board of ${name}`} title="Board" onClick={() => actions.openBoard(name)}><Icon name="board" /></button>}

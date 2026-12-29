@@ -53,7 +53,7 @@ export function StageBar({ tile, color, look, now, actions, onBack, others, else
           <Icon name="map" />{waiting && <b aria-hidden="true">{count}</b>}
         </button>}
         <div className="m2-stage-title">
-          <Mark state={away ? "offline" : tile.state} />
+          <Mark state={away ? "offline" : tile.state} still={!!problem} />
           <h2 title={tile.name}>{tile.name}</h2>
           {keys && <span className="m2-stage-keys" role="img" aria-label="Has the keyboard" title="Has the keyboard. Ctrl ; goes to the other terminal"><Icon name="keyboard" small /></span>}
           {/* A line that does not carry typed text comes before what the agent does. */}

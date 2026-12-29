@@ -1,6 +1,6 @@
 import { parsePullRequestUrl } from "@/lib/pull-request-url";
-import type { Session, ShellType } from "@/types";
-import { harnessLabel } from "../HarnessIcon";
+import type { Session } from "@/types";
+import { HarnessGlyph, harnessLabel } from "../HarnessIcon";
 import { usePullRequestStatus } from "../PullRequestStatusProvider";
 import { Icon, Mark, type IconName } from "./icons";
 import type { MapActions, MapComputer, MapTile, TileState } from "./types";
@@ -26,19 +26,17 @@ export const stateWord = (state: TileState, count: number) => WORDS[state][count
 export const isBad = (state: TileState) => state === "stuck" || state === "failed";
 export const workersOf = (count: number) => `${count} ${count === 1 ? "worker" : "workers"}`;
 
-const SIGNS: Record<ShellType, string> = {
-  claude: "CC", cursor: "Cu", codex: "Cx", shell: "$_", zai: "Z", kimi: "Ki", opencode: "Oc", deepseek: "Ds", fireworks: "Fw", grok: "Gk", pi: "Pi", omp: "Om", "kimi-code": "Kc", muse: "Mu", antigravity: "Ag",
-};
-/** Two letters for the agent program. */
+export const programOf = ({ shellType, model }: Session) => `${harnessLabel(shellType)}${model && shellType !== "shell" ? `, ${model}` : ""}`;
+/** The symbol of the agent program. */
 export function AgentSign({ session }: { session: Session }) {
-  const name = `${harnessLabel(session.shellType)}${session.model && session.shellType !== "shell" ? `, ${session.model}` : ""}`;
-  return <span className="m2-sign" role="img" aria-label={name} title={name}>{(session.shellType && SIGNS[session.shellType]) ?? "?"}</span>;
+  const name = programOf(session);
+  return <span className="m2-sign" role="img" aria-label={name} title={name}><HarnessGlyph harness={session.shellType} /></span>;
 }
 
 export function StateLine({ tile }: { tile: MapTile }) {
   // "working" and ", 3 of 5" apart: from far away one of the two is enough, or only the mark.
   const text = tile.stateText, [word, extra, rest = ""] = tile.state === "handed" ? ["with ", "its ", "manager"] : [text.split(/, | until /)[0], /(, | until ).*/.exec(text)?.[0] ?? ""];
-  return <span className={`m2-state${isBad(tile.state) ? " m2-bad" : ""}${tile.state === "stuck" && extra ? " m2-timed" : ""}`} title={text}><Mark state={tile.state} /><b><i>{word}</i><em>{extra}</em>{rest}</b></span>;
+  return <span className={`m2-state${isBad(tile.state) ? " m2-bad" : ""}${tile.state === "stuck" && extra ? " m2-timed" : ""}`} title={text}><Mark state={tile.state} still={!!tile.computer.line} /><b><i>{word}</i><em>{extra}</em>{rest}</b></span>;
 }
 
 /** The account it runs with, when that is not the usual one. */
@@ -50,7 +48,7 @@ export function AccountSign({ session }: { session: Session }) {
 
 /** What the workers do who are folded away. */
 export function Summary({ below }: { below: MapTile["below"] }) {
-  return <span className={`m2-sum${below.length > 3 ? " m2-sum-many" : ""}`}>{below.map(({ state, count }) => <span key={state} className={isBad(state) ? "m2-bad" : undefined} title={`${count} ${stateWord(state, count)}`}><Mark state={state} /><b>{count}</b> <em>{state === "handed" ? "with manager" : stateWord(state, count)}</em></span>)}</span>;
+  return <span className={`m2-sum${below.length > 3 ? " m2-sum-many" : ""}`}>{below.map(({ state, count, still }) => <span key={state} className={isBad(state) ? "m2-bad" : undefined} title={`${count} ${stateWord(state, count)}`}><Mark state={state} still={still} /><b>{count}</b> <em>{state === "handed" ? "with manager" : stateWord(state, count)}</em></span>)}</span>;
 }
 
 const PATHS: Record<MapComputer["path"], [icon: IconName, text: string]> = { local: ["computer", "connected"], direct: ["direct", "connected directly"], relay: ["relay", "connected through the relay"], offline: ["off", "offline"] };

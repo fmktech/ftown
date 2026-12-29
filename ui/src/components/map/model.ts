@@ -50,8 +50,9 @@ function stateOf(session: Session, activity: SessionActivity | undefined, asks: 
   return card?.state === "working" && activity?.activity !== "idle" ? "working" : "idle";
 }
 
-function count(states: readonly TileState[]) {
-  return STATES.flatMap(state => { const n = states.filter(other => other === state).length; return n ? [{ state, count: n }] : []; });
+/** `still`: they worked when their computers were last heard, and now the connection of every one of these is being checked. */
+function count(agents: ReadonlyArray<{ state: TileState; computer: MapComputer }>) {
+  return STATES.flatMap(state => { const own = agents.filter(agent => agent.state === state); return own.length ? [{ state, count: own.length, ...(state === "working" && own.every(agent => agent.computer.line) && { still: true }) }] : []; });
 }
 
 /** Everything the map shows, from what the page knows already. */
@@ -72,6 +73,7 @@ export function buildMapModel({ sessions, activity, inbox, projects, hidden, las
 
   const waiting: MapModel["waiting"] = { question: [], review: [], stuck: [] };
   const states = new Map<string, TileState>(), ownNotes = new Map<string, MapNote[]>(), computers = new Map<string, MapComputer>();
+  const agentOf = (id: string) => ({ state: states.get(id)!, computer: computers.get(id)! });
   const tiles = new Map<string, MapTile>(), place = new Map<string, string>(), projectOf = new Map<string, string>();
 
   function read(session: Session, counted = true): void {
@@ -102,7 +104,7 @@ export function buildMapModel({ sessions, activity, inbox, projects, hidden, las
     const progress = session.card?.progress && session.card.progress.total > 0 ? session.card.progress : undefined;
     const reset = state === "stuck" && session.block ? blockResetClock(session.block) : undefined;
     const doing = activity.get(id), ago = lastActive.get(id);
-    return { session, project: projectOf.get(id) ?? session.projectName ?? "", name: agentName(session), state, computer: computers.get(id)!, children, below: count(below.map(from => states.get(from)!)), unfolded: open, ...(progress && { progress }),
+    return { session, project: projectOf.get(id) ?? session.projectName ?? "", name: agentName(session), state, computer: computers.get(id)!, children, below: count(below.map(agentOf)), unfolded: open, ...(progress && { progress }),
       stateText: reset ? `stuck until ${reset}` : state === "working" && progress && progress.total > 1 ? `working, ${progress.done} of ${progress.total}`
         : state === "idle" && !doing ? "running" : (state === "idle" || state === "done") && ago ? `${WORDS[state]}, ${ago}` : WORDS[state], // Nothing is known of what it does, a plain shell for example.
       sentence: oneLine(session.card?.headline || (state === "blocked" ? session.card?.blockedOn?.text : undefined) || (state === "working" ? doing?.statusText ?? "" : "")),
@@ -124,7 +126,7 @@ export function buildMapModel({ sessions, activity, inbox, projects, hidden, las
     const { own, all } = readAll(project);
     own.forEach(put);
     const digest = glance?.digests.get(project.name), here = new Set(all), board = digest && boardOf(digest, glance!, id => here.has(id) ? place.get(id) : undefined), talk = digest && talkOf(digest, glance!);
-    return { name: project.name, color: project.color, roots: own, counts: count(all.map(id => states.get(id)!)), boards: project.boards, ...(board && { board }), ...(talk && { talk }) };
+    return { name: project.name, color: project.color, roots: own, counts: count(all.map(agentOf)), boards: project.boards, ...(board && { board }), ...(talk && { talk }) };
   });
   const away = hidden.map(project => ({ name: project.name, sessions: readAll(project).all })), news = [...ownNotes.values()].some(notes => notes.some(note => note.kind === "finished"));
   function tileOf(id: string): MapTile | undefined {
