@@ -25,6 +25,11 @@ const map = ["static/chunks", "static/css"].flatMap(folder => readdirSync(join(d
 const QR_READER = "invertFirst"; // A word that only jsqr has. Not found at all is a fault too: then this check would see nothing.
 const reader = readdirSync(join(dir, "static/chunks"), { recursive: true }).map(name => `static/chunks/${name}`).filter(file => file.endsWith(".js") && read(file).includes(QR_READER));
 say(reader.length > 0 && !reader.some(file => first.has(file)), reader.length ? `the QR reader is ${reader.some(file => first.has(file)) ? "on the first page" : "not on the first page"}` : `no file has the word ${QR_READER}, look for another one of jsqr`);
+/** Words that only these parts have. They load after the first terminal. */
+for (const [name, word] of Object.entries({ "the Skills page": "Show managed skills", "the model routing": "Close model routing" })) {
+  const files = readdirSync(join(dir, "static/chunks"), { recursive: true }).map(file => `static/chunks/${file}`).filter(file => file.endsWith(".js") && read(file).includes(word));
+  say(files.length > 0 && !files.some(file => first.has(file)), files.length ? `${name} is ${files.some(file => first.has(file)) ? "on the first page" : "not on the first page"}` : `no file has the words ${word}, look for other ones`);
+}
 const early = map.filter(file => first.has(file)), size = map.reduce((sum, file) => sum + packed(file), 0);
 say(early.length === 0, early.length ? `today's page loads code of the map: ${early.join(", ")}` : "today's page loads no code of the map");
 say(map.length > 0 && size <= MAP_LIMIT, `the map loads ${size.toFixed(1)} kB later, limit ${MAP_LIMIT}`);

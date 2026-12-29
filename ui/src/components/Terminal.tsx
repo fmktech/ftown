@@ -24,6 +24,7 @@ import { HarnessIcon } from "./HarnessIcon";
 import { PullRequestLink } from "./PullRequestLink";
 import { SCREEN_REDRAWN, SCREEN_RESET } from "@ftown/protocol/terminal-screen";
 import { noteSkippedOutput } from "@/lib/skipped-output-note";
+import { managementSoon } from "@/lib/management-loader";
 import "@xterm/xterm/css/xterm.css";
 
 export interface TerminalHandle {
@@ -260,7 +261,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
     if (!data.startsWith(SCREEN_RESET)) term.write(SCREEN_RESET);
     if (!data) return;
     term.write("", () => { replayingRef.current = true; });
-    term.write(data, () => { replayingRef.current = false; drawnRef.current = true; });
+    term.write(data, () => { replayingRef.current = false; drawnRef.current = true; managementSoon(); });
   }, []);
 
   /** The computer's screen has been drawn: only then a key can be meant for what is shown. */
