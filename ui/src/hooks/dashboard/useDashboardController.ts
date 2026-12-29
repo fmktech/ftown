@@ -14,7 +14,7 @@ import { isPreviewDescriptor } from "@/lib/session-preview";
 import { isWithParent } from "@/components/SessionInbox";
 import { reviewIdentityFor, useSideState } from "@/hooks/dashboard/useSide";
 import { useOpenAgent } from "@/hooks/dashboard/useOpenAgent";
-import { addBeside, empty, focused, goTo, NO_SIDES, openAt, otherPlace, park, placeFor, restore, type Place, type Sides } from "@/hooks/dashboard/sides";
+import { addBeside, besides, empty, focused, goTo, NO_SIDES, openAt, park, placeFor, placesOf, restore, type Place, type Sides } from "@/hooks/dashboard/sides";
 import { useSecondStart } from "@/hooks/dashboard/useSecondStart";
 import { sessionLineage } from "@/lib/session-lineage";
 import { supportsNestedSessionsAndProjectMoves, useBridgeUpdates } from "@/hooks/useBridgeUpdates";
@@ -96,7 +96,8 @@ export function useDashboardController({ client, connectionStatus, connectionErr
   const [postsRead, setPostsRead] = useState<ReadonlyMap<string, string>>(() => new Map());
   const notePostsRead = useCallback((thread: string, at: string) => setPostsRead(before => withPostRead(before, thread, at)), []);
   const [inboxOpen, setInboxOpen] = useState(false);
-  const left = useSideState(), right = useSideState(), side = sides.active ? right : left;
+  const left = useSideState(), right = useSideState(), [spots] = useState([left, right]); spots[0] = left; spots[1] = right;
+  const side = spots[sides.active];
   const { setOpenAttention, openAttentionId, openAttentionPane, mobileTab, setMobileTab, terminalRef, scheduleTerminalRenderAdjustment, workspaceFocusRef } = side;
   /** Deep-linked attention id (plus its session hint) waiting to be opened. Read once so a later URL write cannot drop it. */
   const [pendingAttention, setPendingAttention] = useState<{ attentionId: string; sessionHint: string | null; asked?: number } | null>(() => {
@@ -143,7 +144,7 @@ export function useDashboardController({ client, connectionStatus, connectionErr
   // Resize layout when mobile keyboard opens/closes
   useEffect(() => {
     const seen = window.visualViewport, root = rootRef.current;
-    return seen && root ? followVisibleArea(seen, root, () => { left.terminalRef.current?.refit(); right.terminalRef.current?.refit(); }) : undefined;
+    return seen && root ? followVisibleArea(seen, root, () => { for (const spot of spots) spot.terminalRef.current?.refit(); }) : undefined;
   }, []);
 
   const [isDesktop, setIsDesktop] = useState(false);
@@ -264,8 +265,8 @@ export function useDashboardController({ client, connectionStatus, connectionErr
   const lockedComputer = workspaceComputers?.find(computer => computer.needsUnlock);
   const openComputers = workspaceComputers?.filter(computer => computer.path);
   const boardComputer = openBoard && workspaceById?.get(openBoard.bridgeId);
-  const names = useRef<[string, string]>(["", ""]);
-  for (const place of [0, 1] as const) {
+  const names = useRef<string[]>([]);
+  for (const place of placesOf(sides)) {
     const session = sides.ids[place] && sessions.find(row => row.id === sides.ids[place]);
     if (session) names.current[place] = session.name || session.prompt?.slice(0, 36) || "The open agent";
   }
@@ -277,11 +278,11 @@ export function useDashboardController({ client, connectionStatus, connectionErr
     // On the map nobody types for them. It is said only when text for one of them is lost.
     const told = places.filter(place => inFront || transport?.inputWaits?.(ids[place]!)), noneLeft = ids.every((id, place) => !id || places.includes(place as Place));
     if (view?.Face && told.length) setGone({ names: told.map(place => names.current[place]),
-      keyboard: inFront && (noneLeft || places.some(place => (place === active && (!at || at === document.body)) || !!(place ? right : left).workspaceFocusRef.current?.contains(at))) });
+      keyboard: inFront && (noneLeft || places.some(place => (place === active && (!at || at === document.body)) || !!spots[place].workspaceFocusRef.current?.contains(at))) });
     setSides(before => places.reduce(empty, before));
-  }, [view?.Face, view?.atMap, transport, left.workspaceFocusRef, right.workspaceFocusRef]);
+  }, [view?.Face, view?.atMap, transport, spots]);
   useEffect(() => {
-    leave(([0, 1] as const).filter(place => sides.ids[place] && !kept.some(session => session.id === sides.ids[place])));
+    leave(placesOf(sides).filter(place => sides.ids[place] && !kept.some(session => session.id === sides.ids[place])));
   }, [kept, sides, leave]);
   const { canReply, inbox, shownInbox, inboxRef, waitingCount, openAttentionBySession, jumpIds, describeClosed, replyToInbox, answerInbox, answerChildAttention, dismissChildAttention, replyChildAttention } = useAttentionActions({
     account: accountId ?? userId, sendCommand: rpc.sendCommand, securityRuntime, commandReadyIds, bridges, peerRoutes, bridgeIdentities, sessions, kept, projectSessions, sessionActivity,
@@ -310,7 +311,7 @@ export function useDashboardController({ client, connectionStatus, connectionErr
   }, [markSessionIdle]);
   const shared = { sessions, inbox, inboxRef, inboxOpen, isDesktop, describeClosed, previewDismissal, askedBelow: !!view?.Face,
     offlineBridges, bridgeIdentities, workspaceById, transport, requestStop, retrySession, markInterruptIdle };
-  const both = [{ ...useOpenAgent({ side: left, selectedSessionId: sides.ids[0], ...shared }), setUsageViewSessionId: setUsageLeft }, { ...useOpenAgent({ side: right, selectedSessionId: sides.ids[1], ...shared }), setUsageViewSessionId: setUsageRight }] as const;
+  const both = [{ ...useOpenAgent({ side: left, selectedSessionId: sides.ids[0], ...shared }), setUsageViewSessionId: setUsageLeft }, { ...useOpenAgent({ side: right, selectedSessionId: sides.ids[1], ...shared }), setUsageViewSessionId: setUsageRight }];
   const open = both[sides.active];
   const latest = useRef({ sides, both }); latest.current = { sides, both };
   const { selectedSession, workspacePath, selectedWaitingEntry, setOpenAttentionFront, selectedHasChildren, userChoseTab } = open;
@@ -329,7 +330,7 @@ export function useDashboardController({ client, connectionStatus, connectionErr
     const ownerBridgeId = rawSessions.find((s) => s.id === sessionId)?.bridgeId;
     const ownerOnline = ownerBridgeId !== undefined && (commandReadyIds.has(ownerBridgeId) || (!accountId && activeBridgeIds.has(ownerBridgeId)));
     removeSession(sessionId, onlyIfFinished, ownerOnline);
-    leave(([0, 1] as const).filter(place => latest.current.sides.ids[place] === sessionId));
+    leave(placesOf(latest.current.sides).filter(place => latest.current.sides.ids[place] === sessionId));
   }, [removeSession, leave, rawSessions, activeBridgeIds, commandReadyIds, accountId]);
 
   const handleCreateSessionOnBridge = useCallback((bridgeId: string) => {
@@ -354,7 +355,7 @@ export function useDashboardController({ client, connectionStatus, connectionErr
       then?.(agent);
     };
     const { ids, active, parked } = latest.current.sides, standing = ids[place];
-    if (id && standing && standing !== id && ids[0] && ids[1] && (place !== active || !parked) && waits(standing)) setReplacing({ standing, go }); else go();
+    if (id && standing && standing !== id && besides(latest.current.sides).length && (place !== active || !parked) && waits(standing)) setReplacing({ standing, go }); else go();
   }, [view?.opened, waits]);
   /** `view.bring`, but nothing that comes by itself takes the place of an agent whose text waits. */
   const Face = view?.Face, viewBring = view?.bring, viewOffer = view?.offerIt;
@@ -381,26 +382,26 @@ export function useDashboardController({ client, connectionStatus, connectionErr
   /** After a reload or a step in the browser's history: `first` has the keyboard, `second` stood beside it. Whoever stands somewhere stays there: a terminal that moves gives up its text. */
   const restoreSides = useCallback((first: string, second: string, place: Place) => {
     const { ids } = latest.current.sides;
-    if (ids[0] || ids[1]) {
+    if (ids.some(Boolean)) {
       // Beside the second one, if that place is free: a third agent may wait there, hidden.
       handleSelectSession(first, ids.includes(second) && ids.includes(null));
       if (ids.includes(second)) setSides(now => now.ids.includes(first) ? { ...now, parked: false } : now);
       return;
     }
-    setGone(null); setSides(now => restore(now, place ? [null, first] : [first, null], place)); latest.current.both[place].enter(first); view?.opened(first);
+    setGone(null); setSides(now => restore(now, now.ids.map((_, at) => at === place ? first : null), place)); latest.current.both[place].enter(first); view?.opened(first);
   }, [view?.opened, handleSelectSession]);
   const besideLater = useCallback((id: string) => setSides(now => addBeside(now, id)), []);
-  const besideId = sides.ids[otherPlace(sides.active)], apart = !Face || !!view?.atMap;
-  // Behind the map only one agent stays open. The other one goes too, as soon as nothing typed for it waits any more.
-  useEffect(() => { if (apart && besideId) setSides(park); }, [apart, besideId]);
+  const standBeside = besides(sides).length > 0, apart = !Face || !!view?.atMap;
+  // Behind the map only one agent stays open. The others go too, each as soon as nothing typed for it waits any more.
+  useEffect(() => { if (apart && standBeside) setSides(park); }, [apart, standBeside]);
   useEffect(() => {
-    if (!sides.parked || !besideId) return;
-    const look = () => { if (!waits(besideId)) setSides(now => now.parked ? empty(now, otherPlace(now.active)) : now); }, timer = window.setInterval(look, 1_000);
+    if (!sides.parked) return;
+    const look = () => setSides(now => now.parked ? besides(now).filter(place => !waits(now.ids[place])).reduce(empty, now) : now), timer = window.setInterval(look, 1_000);
     look();
     return () => window.clearInterval(timer);
-  }, [sides.parked, besideId, waits]);
+  }, [sides.parked, sides.ids, waits]);
   /** Two terminals are seen. */
-  const pair = !!Face && wide && !!besideId && !sides.parked;
+  const pair = !!Face && wide && standBeside && !sides.parked;
   /** A second one can be opened beside the first. */
   const canBeside = !!Face && isDesktop && wide && !apart && !!selectedSessionId && !pair;
   const rightStarted = useSecondStart(sides.ids[1], both[0], transport);

@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { addBeside, empty, focused, goTo, NO_SIDES, openAt, otherPlace, park, placeFor, restore, type Sides } from "./sides";
+import { addBeside, besides, empty, focused, goTo, nextPlace, NO_SIDES, noSides, openAt, otherPlace, park, placeFor, restore, type Sides } from "./sides";
 
 const two = openAt(openAt(NO_SIDES, "fig"), "plum", true);
 
@@ -46,5 +46,42 @@ it("whatever happens, nobody stands twice and the active place is not the empty 
     // Hidden, it is left alone: only going there, or closing it, changes it.
     if (before.parked && sides.parked) expect(sides.ids[otherPlace(sides.active)]).toBe(before.ids[otherPlace(before.active)]);
     expect(placeFor(sides, id)).toBe(sides.ids.includes(id) ? sides.ids.indexOf(id) : sides.active);
+  }
+});
+
+/* Four places: left, right, below right, below left. */
+const four = ["plum", "pear", "date"].reduce((sides, id) => openAt(sides, id, true), openAt(noSides(4), "fig"));
+it("four: the third opens below the right one, the fourth below the left one, and nobody moves", () => {
+  expect(four).toMatchObject({ ids: ["fig", "plum", "pear", "date"], active: 3 });
+  const third = openAt(goTo(openAt(openAt(noSides(4), "fig"), "plum", true), 0), "pear", true); expect(third).toMatchObject({ ids: ["fig", "plum", "pear", null], active: 2 });
+});
+it("four: one more opens in the place with the keyboard, beside or not", () => {
+  for (const beside of [false, true]) expect(openAt(goTo(four, 1), "lime", beside)).toMatchObject({ ids: ["fig", "lime", "pear", "date"], active: 1 });
+});
+it("four: who closes one is at the neighbour that takes the room, above or below first", () => {
+  for (const [place, heir] of [[0, 3], [1, 2], [2, 1], [3, 0]] as const) expect(empty(goTo(four, place), place).active).toBe(heir);
+  expect(empty(goTo(empty(four, 3), 0), 0)).toMatchObject({ ids: [null, "plum", "pear", null], active: 1 });
+  expect(empty(goTo(four, 1), 3).active).toBe(1);
+});
+it("four: the key goes round over those that are there", () => {
+  const round = (sides: Sides) => { const seen = [sides.active as number]; for (let now = goTo(sides, nextPlace(sides)); now.active !== seen[0]; now = goTo(now, nextPlace(now))) seen.push(now.active); return seen; };
+  expect(round(goTo(four, 0))).toEqual([0, 1, 2, 3]); expect(round(goTo(empty(four, 1), 0))).toEqual([0, 2, 3]); expect(nextPlace(openAt(noSides(4), "fig"))).toBe(0);
+});
+it("four: behind the map each hidden one can go alone, the rest stays hidden", () => {
+  const parked = park(goTo(four, 0)); expect(besides(parked)).toEqual([1, 2, 3]);
+  const less = empty(parked, 2); expect(less).toMatchObject({ ids: ["fig", "plum", null, "date"], active: 0, parked: true });
+  expect(empty(empty(less, 1), 3)).toMatchObject({ ids: ["fig", null, null, null], active: 0, parked: false });
+});
+it("four: whatever happens, nobody stands twice, and the active place is never empty beside another", () => {
+  let sides = noSides(4), seed = 11;
+  const pick = (count: number) => (seed = (seed * 48_271) % 2_147_483_647) % count, names = ["fig", "plum", "pear", "date", "lime"];
+  for (let step = 0; step < 20_000; step++) {
+    const id = names[pick(5)], place = pick(4) as 0 | 1 | 2 | 3, before = sides;
+    sides = [() => openAt(sides, id), () => openAt(sides, id, true), () => goTo(sides, place), () => focused(sides, place), () => empty(sides, place), () => park(sides), () => addBeside(sides, id)][pick(7)]();
+    const there = sides.ids.filter(Boolean); expect(sides.ids).toHaveLength(4); expect(new Set(there).size).toBe(there.length);
+    if (there.length) expect(sides.ids[sides.active]).not.toBeNull();
+    if (sides.parked) expect(besides(sides).length).toBeGreaterThan(0);
+    // A hidden one keeps its agent, or is emptied. It never gets another one.
+    if (before.parked && sides.parked) for (const at of besides(sides)) expect(sides.ids[at]).toBe(before.ids[at]);
   }
 });
