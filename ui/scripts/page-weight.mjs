@@ -33,6 +33,15 @@ for (const [name, word] of Object.entries({ "the Skills page": "Show managed ski
   const low = files.some(file => { const id = /^static\/chunks\/(\d+)[.-]/.exec(file)?.[1]; return id && [...first].some(page => page.endsWith(".js") && read(page).includes(`e(${id},"low")`)); });
   say(low, `${name} is ${low ? "" : "not "}fetched with low priority`);
 }
+/** Words that a package has once. Twice on one page: webpack has packed it in two forms, because two paths lead to it. */
+const chunks = readdirSync(join(dir, "static/chunks"), { recursive: true }).map(file => `static/chunks/${file}`).filter(file => file.endsWith(".js"));
+for (const [name, word] of Object.entries({ zod: '"$ZodDiscriminatedUnion"', react: ".useSyncExternalStore=", "react-dom": "rendererPackageName", xterm: "xterm-helper-textarea",
+  centrifuge: "unsupported transport", marked: "https://github.com/markedjs/marked", uuid: "crypto.getRandomValues() not supported" })) {
+  const times = file => read(file).toString().split(word).length - 1;
+  if (!chunks.some(times)) { say(false, `no file has the words ${word}, look for other ones of ${name}`); continue; }
+  const twice = Object.keys(LIMITS).filter(page => (pages[page] ?? []).filter(file => file.endsWith(".js")).reduce((sum, file) => sum + times(file), 0) > 1);
+  say(!twice.length, `${name} is ${twice.length ? `twice on ${twice.join(" and ")}. An old build cache, or two paths to the package` : "on no page twice"}`);
+}
 const early = map.filter(file => first.has(file)), size = map.reduce((sum, file) => sum + packed(file), 0);
 say(early.length === 0, early.length ? `today's page loads code of the map: ${early.join(", ")}` : "today's page loads no code of the map");
 say(map.length > 0 && size <= MAP_LIMIT, `the map loads ${size.toFixed(1)} kB later, limit ${MAP_LIMIT}`);
