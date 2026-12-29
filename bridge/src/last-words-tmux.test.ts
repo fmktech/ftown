@@ -192,7 +192,7 @@ test('Ctrl-Z does not stop a program that is not in a shell with jobs, Ctrl-C en
   assert.deepEqual(await c.ended(), ['Process exited with code 5']); assert.match((await c.lines()).at(-1)!, /the last sentence$/);
 });
 
-for (const [name, kill] of [['zsh', '$$']] as const) {
+for (const [name, kill] of [['zsh', '$$'], ['fish', '$fish_pid']] as const) {
   const file = (process.env.PATH ?? '').split(':').map(dir => join(dir, name)).find(path => existsSync(path));
   test(`with ${name} as the login shell too, the last sentence stays and the end is told`, { ...options, skip: options.skip || (file ? false : `${name} is not installed`) }, async t => {
     const { bridge, sessions } = await tmuxOfItsOwn(t);

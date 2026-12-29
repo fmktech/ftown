@@ -142,15 +142,19 @@ export async function createTmuxSession(options: CreateTmuxSessionOptions): Prom
     .join('\n');
   writeFileSync(envFile, exports + '\n', { mode: 0o600 });
 
+  const shell = resolveSessionShellForTest(), unwanted = 'NO_COLOR FORCE_COLOR FTOWN_BACKGROUND_BRIDGE FTOWN_STARTED_BY_UPDATE';
   // Capture the real exit code so it survives the tmux attach client, whose
   // own exit code is unrelated. An EXIT trap fires even on explicit `exit`.
+  // fish has neither this trap nor `unset`; the shell that stays behind says how it ended.
   const inner = [
     // buildEnv strips these, but the tmux server env may still carry them.
-    'unset NO_COLOR FORCE_COLOR FTOWN_BACKGROUND_BRIDGE FTOWN_STARTED_BY_UPDATE',
+    shell.kind === 'fish' ? `set -e ${unwanted}` : `unset ${unwanted}`,
     `. ${shellQuote(envFile)}`,
     `command rm -f ${shellQuote(envFile)}`,
-    `__ftown_exit_file=${shellQuote(exitFilePath(options.sessionId))}`,
-    `trap 'printf "%s" "$?" > "$__ftown_exit_file"' EXIT`,
+    ...(shell.kind === 'fish' ? [] : [
+      `__ftown_exit_file=${shellQuote(exitFilePath(options.sessionId))}`,
+      `trap 'printf "%s" "$?" > "$__ftown_exit_file"' EXIT`,
+    ]),
     options.command,
   ].join('\n');
 
@@ -167,7 +171,7 @@ export async function createTmuxSession(options: CreateTmuxSessionOptions): Prom
   // outer string is parsed by POSIX sh; the resolved login shell receives the
   // script as one literal `-c` argument. It is an argument of the shell that
   // stays behind too, so that its quotes are not quoted a second time.
-  args.push(`exec /bin/sh -c ${shellQuote(stayBehind(name))} ftown ${sessionShellCommandLine(resolveSessionShellForTest(), inner)}`);
+  args.push(`exec /bin/sh -c ${shellQuote(stayBehind(name))} ftown ${sessionShellCommandLine(shell, inner)}`);
   if (options.run) args.push(';', 'set-option', '-t', name, RUN_OPTION, options.run);
 
   await execFileAsync('tmux', args, { env: options.env });
