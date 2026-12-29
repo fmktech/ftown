@@ -11,7 +11,7 @@ export const projectDirectoryEntry = z.object({
 });
 export type ProjectDirectoryEntry = z.infer<typeof projectDirectoryEntry>;
 
-export type ProjectBoardCommand = 'list_projects' | 'get_project_board' | 'get_project_discussion' | 'mutate_project_discussion' | 'get_ticket_comments' | 'mutate_project_board';
+export type ProjectBoardCommand = 'list_projects' | 'get_project_digests' | 'get_project_board' | 'get_project_discussion' | 'mutate_project_discussion' | 'get_ticket_comments' | 'mutate_project_board';
 
 export function boardCommandForPath(path: string): ProjectBoardCommand | undefined {
   switch (path) {
