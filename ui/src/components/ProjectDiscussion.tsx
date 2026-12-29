@@ -311,7 +311,7 @@ export function ProjectDiscussion({ project, online, connection = 0, unavailable
   const posts = usePage<DiscussionPost>(call, online && !!thread, "posts", "threadId", thread?.id ?? "", String(connection), true);
   const shown = posts.rows.at(-1);
   // Behind another window or tab nothing is loaded.
-  useEffect(() => { if (shown && shown.threadId === thread?.id) onRead?.(shown.threadId, shown.createdAt); }, [shown, thread?.id, onRead]);
+  useEffect(() => { if (shown) onRead?.(shown.threadId, shown.createdAt); }, [shown, onRead]);
   const projectSessions = sessions.filter(s => s.projectName === project.name);
   const versionError = projectDatabaseError(channels.error) || projectDatabaseError(thread ? posts.error : threads.error) || projectDatabaseError(error);
   const writableChannel = !!channel && !channel.archived;
