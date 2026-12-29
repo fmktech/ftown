@@ -76,7 +76,10 @@ test('setup and chromium projects share browser security settings; chromium depe
   assert.equal(env.XDG_CONFIG_HOME, path.join(home, '.config'));
   assert.equal(env.XDG_CACHE_HOME, path.join(home, '.cache'));
   assert.deepEqual(Array.from(chromium.use.launchOptions.args), [
-    '--disable-features=WebRtcHideLocalIpsWithMdns', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream',
+    '--disable-features=WebRtcHideLocalIpsWithMdns',
+    // Only the machine's main address: no direct line over a network that somebody else removes.
+    '--force-webrtc-ip-handling-policy=default_public_interface_only', '--webrtc-ip-handling-policy=default_public_interface_only',
+    '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream',
   ]);
   assert.equal(config.use.trace, 'retain-on-failure');
   assert.equal(config.use.video, 'retain-on-failure');

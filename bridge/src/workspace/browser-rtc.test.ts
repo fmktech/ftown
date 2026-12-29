@@ -5,7 +5,7 @@ import { cleanup, PeerConnection, type DataChannel } from 'node-datachannel';
 import { BROWSER_SESSION_CHANNEL, createBrowserRtcAnswerer, carryLocal, validBrowserSdp } from './browser-rtc.js';
 import type { SessionContext } from './browser-session.js';
 import type { ByteCarrier } from './pq/carrier.js';
-import { listenForLibraryFault, noteLibraryFault, openDespiteLibraryFault } from '../library-fault.test.js';
+import { connectInOrder, listenForLibraryFault, noteLibraryFault, openDespiteLibraryFault } from '../library-fault.test.js';
 import { waitUntil } from '../wait-until.test.js';
 
 // node-datachannel's cleanup() dereferences every DataChannel wrapper whose native close callback has not run; one that
@@ -50,9 +50,7 @@ function answerer(t: TestContext, limits = {}, makeRoom?: (memberId: string) => 
 async function connect(t: TestContext, { rtc, carriers }: ReturnType<typeof answerer>, member = 'member-a', applied: (peer: Awaited<ReturnType<typeof device>>, attempt: number) => void = () => {}) {
   return openDespiteLibraryFault(async attempt => {
     const before = carriers.length, peer = await device(t);
-    const answer = await rtc.acceptOffer(session(member), `offer-${attempt}`, peer.offer);
-    assert.ok(answer);
-    peer.pc.setRemoteDescription(answer.sdp, 'answer');
+    const answer = await connectInOrder(peer.pc, peer.offer, offer => rtc.acceptOffer(session(member), `offer-${attempt}`, offer));
     applied(peer, attempt);
     await waitUntil(() => carriers.length > before || ['failed', 'closed'].includes(peer.pc.state()));
     if (carriers.length > before) return { ...peer, dc: peer.dcs[0], answer, ...carriers[before] };
@@ -67,6 +65,21 @@ test('a connection that the library broke is opened again, any other failure is 
   assert.equal(own.carriers.length, 1); assert.equal(own.carriers[0].carrier, carrier); assert.equal(own.rtc.size(), 1);
   await assert.rejects(connect(t, own, 'member-b', peer => peer.pc.close()), /not by the known fault/);
   await assert.rejects(connect(t, own, 'member-c', peer => { peer.pc.close(); noteLibraryFault(); }), /three times in a row/);
+});
+
+test('nobody can connect while an answer is still being applied, however long that takes', async t => {
+  const { rtc, carriers } = answerer(t), { pc, offer } = await device(t);
+  let meanwhile = '';
+  await connectInOrder({
+    setRemoteDescription(sdp, type) {
+      pc.setRemoteDescription(sdp, type);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200); // The library's own threads go on.
+      meanwhile = pc.state();
+    },
+    addRemoteCandidate: (address, mid) => pc.addRemoteCandidate(address, mid),
+  }, offer, sdp => rtc.acceptOffer(session('member-a'), 'offer', sdp));
+  assert.equal(meanwhile, 'connecting');
+  await waitUntil(() => carriers.length === 1 || ['failed', 'closed'].includes(pc.state()));
 });
 
 test('offer, answer and a ByteCarrier that round-trips bytes both ways', async t => {
@@ -152,11 +165,7 @@ for (const [name, channels] of [
   test(`${name} closes the connection`, async t => {
     const { rtc, carriers } = answerer(t);
     const peer = await device(t, channels.map(channel => ({ ...channel })));
-    const answer = await rtc.acceptOffer(session('member-a'), 'offer', peer.offer);
-    assert.ok(answer);
-    const states: string[] = [];
-    peer.pc.onStateChange(state => states.push(state));
-    peer.pc.setRemoteDescription(answer.sdp, 'answer');
+    await connectInOrder(peer.pc, peer.offer, offer => rtc.acceptOffer(session('member-a'), 'offer', offer));
     await waitUntil(() => rtc.size() === 0);
     // A carrier, if it was handed out before the second channel arrived, is closed with the connection.
     for (const { carrier } of carriers) await assert.rejects(carrier.write(new Uint8Array(1)));

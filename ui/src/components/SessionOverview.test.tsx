@@ -1,11 +1,14 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Command, CommandResponse, Session, SessionCard } from "@/types";
 import type { SessionActivity } from "@/hooks/useAllSessionEvents";
 import { PullRequestStatusProvider } from "./PullRequestStatusProvider";
 import { SessionOverview, childSessionsOf, orderPlan, partitionChildren, type AttentionOwner, type OpenAttentionCount, type OverviewEntry, type OverviewSnapshot, type PlanItem, type PlanView, type SessionOverviewProps, type SnapshotCard } from "./SessionOverview";
 import { SessionWorkspace } from "./SessionWorkspace";
+import { loadManagement } from "@/lib/management-loader";
+
+beforeAll(async () => { await loadManagement(); }, 60_000);
 
 afterEach(cleanup);
 

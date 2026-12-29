@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { OwnIds } from "@/lib/own-id";
 import { useOpenAgent } from "@/hooks/dashboard/useOpenAgent";
 import { useSideState } from "@/hooks/dashboard/useSide";
@@ -9,6 +9,9 @@ import type { Session } from "@/types";
 import type { InboxEntry } from "./SessionInbox";
 import { PreviewConversation } from "./PreviewConversation";
 import { SessionWorkspace } from "./SessionWorkspace";
+import { loadManagement } from "@/lib/management-loader";
+
+beforeAll(async () => { await loadManagement(); }, 60_000);
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 const agent = (id: string, more: Partial<Session> = {}): Session => ({ id, bridgeId: "bridge", name: id, status: "running", createdAt: "", updatedAt: "", ...more });

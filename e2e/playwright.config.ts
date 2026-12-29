@@ -59,6 +59,10 @@ const chromiumUse: NonNullable<PlaywrightTestConfig["use"]> = {
       // The bridge cannot resolve Chromium's mDNS host candidates. This lets
       // Test A exercise the direct WebRTC path without disabling TLS checks.
       "--disable-features=WebRtcHideLocalIpsWithMdns",
+      // Only the machine's main address. Left to itself Chromium may take a docker network of somebody else, and
+      // the direct line dies when that network is removed. Two names: the headless shell, and the whole browser.
+      "--force-webrtc-ip-handling-policy=default_public_interface_only",
+      "--webrtc-ip-handling-policy=default_public_interface_only",
       "--use-fake-ui-for-media-stream",
       "--use-fake-device-for-media-stream",
       ...(spki ? [`--ignore-certificate-errors-spki-list=${spki}`] : []),

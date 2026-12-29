@@ -10,7 +10,8 @@ import { useSessionPreview, type SessionPreviewAuthoritySubscriber } from '@/hoo
 import { usePreviewScroll } from '@/hooks/usePreviewScroll';
 import { usePreviewConversation } from '@/hooks/usePreviewConversation';
 import { PreviewConversation } from './PreviewConversation';
-import { PullRequestReview } from './PullRequestReview';
+import { useManagement } from '@/hooks/useManagement';
+import { StillLoading } from './Later';
 import type { SessionActivity } from '@/hooks/useAllSessionEvents';
 import type { AttentionAnswerEntry } from '../../../bridge/src/attention-prompt-protocol';
 import type { AttentionAnswerSubmitResult } from './AttentionAnswerForm';
@@ -18,7 +19,7 @@ import { InboxItemBody, inboxItemKey, useKeptDrafts, type DescribeClosed, type I
 import { SessionOverview, childSessionsOf, type OpenAttentionCount } from './SessionOverview';
 import { childSessionPrompts, mergeChildAttentionItems, type ChildAttentionItem } from './child-attention';
 import { useSessionBoard } from "@/hooks/useSessionBoard";
-import { clampPreviewRatio, isPreviewDescriptor, markdownPreviewDocument, previewDocument, previewRatioBounds } from '@/lib/session-preview';
+import { clampPreviewRatio, isPreviewDescriptor, previewDocument, previewRatioBounds } from '@/lib/session-preview';
 import { previewScrollOwnerKey } from '@/lib/preview-scroll-protocol';
 
 /** One slot of the workspace view switcher. "overview" only exists for sessions with children. */
@@ -524,6 +525,9 @@ export function SessionWorkspace({ session, computerName, client, userId, readab
   const tabbed = compact || reviewOpen;
   const terminalVisible = !activeExpanded && (!hasAux || !compact || view === 'terminal' || view === 'overview');
   const reviewVisible = reviewOpen && view === 'review';
+  // Both load after the first terminal: the review, and what makes a page of Markdown.
+  const markdown = previewVisible && selectedFile?.kind === 'markdown';
+  const later = useManagement(!!reviewOpen || markdown), noMarkdown = markdown && !later.parts, PullRequestReview = later.parts?.PullRequestReview;
   return <div ref={mainRef} className="session-workspace" onKeyDown={event => {
     if (activeExpanded && event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); setExpanded(false); }
   }}>
@@ -578,12 +582,12 @@ export function SessionWorkspace({ session, computerName, client, userId, readab
           </div>;
         })}
         {showPreview && !attentionShown && <div className="session-preview-content">
-          {state.kind === 'ready' && scroll.display ? (() => {
+          {state.kind === 'ready' && scroll.display && noMarkdown ? <div className="session-preview-message"><StillLoading failed={later.failed} again={later.again} /></div> : state.kind === 'ready' && scroll.display ? (() => {
             const docId = scroll.display.documentId;
             const html = scroll.display.html;
             const bundledPage = selectedFile?.bundled ? selectedFile.fileName : undefined;
-            const srcDoc = selectedFile?.kind === 'markdown'
-              ? markdownPreviewDocument(html, selectedFile.fileName, docId, fileNames, bundledPage)
+            const srcDoc = selectedFile?.kind === 'markdown' && later.parts
+              ? later.parts.markdownPreviewDocument(html, selectedFile.fileName, docId, fileNames, bundledPage)
               : previewDocument(html, docId, fileNames, bundledPage);
             return <><iframe ref={scroll.iframeRef} key={scroll.display.key} title={`Preview: ${selectedFile?.fileName ?? ''}`} sandbox="allow-scripts" referrerPolicy="no-referrer" srcDoc={srcDoc} />{state.updating && <span className="session-preview-updating">Updating preview…</span>}</>;
           })() : <div className="session-preview-message" role="status"><span>{state.kind === 'loading' || state.kind === 'ready' ? 'Loading preview…' : state.kind === 'offline' ? offlineNotice || 'Reconnect to load preview' : state.kind === 'unregistered' ? 'No preview registered' : state.kind === 'unavailable' ? nameComputer(previewErrorMessage(state.reason, selectedFile?.fileName ?? ''), computerName) : selectedFile ? nameComputer(previewErrorMessage('unavailable', selectedFile.fileName), computerName) : 'Preview unavailable'}</span>{state.kind !== 'loading' && state.kind !== 'ready' && state.kind !== 'unregistered' && <button type="button" className="btn-ghost" onClick={refresh}>Retry</button>}</div>}
@@ -595,7 +599,8 @@ export function SessionWorkspace({ session, computerName, client, userId, readab
       {switcherColumn && overviewMounted && <div id={own("session-overview-panel")} role="tabpanel" aria-label="Overview" tabIndex={-1} style={{ flex: 1, minHeight: 0, display: view === 'overview' ? 'flex' : 'none' }}>
         {overview}
       </div>}
-      {reviewOpen && <PullRequestReview session={session} computerName={computerName} client={client} userId={userId} visible={reviewVisible} readable={readable} securityGeneration={securityGeneration} sendCommand={sendCommand} subscribeAuthority={subscribeAuthority} onClose={onCloseReview} expanded={activeExpanded} onExpand={() => setExpanded(value => !value)} />}
+      {reviewOpen && !PullRequestReview && <section id={own("session-review-panel")} role="tabpanel" aria-label="PR review" hidden={!reviewVisible} className="session-review-pane"><div className="session-preview-message"><StillLoading failed={later.failed} again={later.again} close={onCloseReview} /></div></section>}
+      {reviewOpen && PullRequestReview && <PullRequestReview session={session} computerName={computerName} client={client} userId={userId} visible={reviewVisible} readable={readable} securityGeneration={securityGeneration} sendCommand={sendCommand} subscribeAuthority={subscribeAuthority} onClose={onCloseReview} expanded={activeExpanded} onExpand={() => setExpanded(value => !value)} />}
       </div>}
     </div>
   </div>;

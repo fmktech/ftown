@@ -7,7 +7,7 @@ import { cleanup, type DataChannel, initLogger, PeerConnection } from 'node-data
 import { AddressedListener, type AddressedConnection } from './direct-transport/addressed-listener.js';
 import { ADDRESSED_UFRAG_PREFIX } from './direct-transport/contract.js';
 import { PEER_LINK_LABEL, PeerLinks } from './peer-link.js';
-import { LIBRARY_FAULT, noteLibraryFault, openDespiteLibraryFault } from './library-fault.test.js';
+import { connectInOrder, LIBRARY_FAULT, noteLibraryFault, openDespiteLibraryFault } from './library-fault.test.js';
 import type { LedgerBridge } from './security/ledger/protocol.js';
 import { closeChannel, heldChannels, lostChannelCount, retainChannel, retainReceivedChannel } from './webrtc-channels.js';
 import { remoteEnrollmentPeer } from './workspace/remote-enrollment-peer.js';
@@ -40,7 +40,7 @@ async function offerChannels(labels: string[], answer: (sdp: string) => Promise<
   pc.onStateChange(state => { if (state === 'connected') connected = true; });
   const channels = labels.map(label => pc.createDataChannel(label));
   for (const channel of channels) channel.onClosed(() => { closed++; });
-  pc.setRemoteDescription(await answer(await described(pc)), 'answer');
+  await connectInOrder(pc, await described(pc), async sdp => ({ sdp: await answer(sdp) }));
   await until('connected', () => connected);
   await until('a channel closed by the bridge', () => closed > 0);
   pc.close();
@@ -61,8 +61,10 @@ async function received(): Promise<{ device: PeerConnection; bridge: PeerConnect
   const channels: DataChannel[] = [];
   for (let i = 0; i < COUNT; i++) deviceChannel(device, 'any');
   bridge.onDataChannel(channel => { channels.push(channel); });
-  bridge.setRemoteDescription(await described(device), 'offer');
-  device.setRemoteDescription(await described(bridge), 'answer');
+  await connectInOrder(device, await described(device), async sdp => {
+    bridge.setRemoteDescription(sdp, 'offer');
+    return { sdp: await described(bridge) };
+  });
   await until('all channels', () => channels.length === COUNT);
   return { device, bridge, channels };
 }
@@ -102,7 +104,7 @@ const scenarios: Record<string, () => Promise<void>> = {
     });
     const device = new PeerConnection('device', { iceServers: [] });
     deviceChannel(device, PEER_LINK_LABEL);
-    device.setRemoteDescription((await links.accept(peer, 'pair', await described(device))).sdp, 'answer');
+    await connectInOrder(device, await described(device), sdp => links.accept(peer, 'pair', sdp));
     await until('the channel', () => !!own);
     connection!.close();
     closedMeanwhile(own!);

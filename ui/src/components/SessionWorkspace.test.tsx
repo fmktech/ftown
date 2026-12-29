@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { useLayoutEffect, useState, type ReactNode } from 'react';
 import type { Command, CommandResponse, Session } from '@/types';
 import type { MessageClient, MessageEvents, MessageSubscription } from '@/lib/message-client';
@@ -9,6 +9,9 @@ import type { AttentionAnswerSubmitResult } from './AttentionAnswerForm';
 import { AttentionDraftsProvider } from './AttentionDrafts';
 import { SessionInboxPage, type InboxEntry } from './SessionInbox';
 import { PREVIEW_CSP } from '@/lib/session-preview';
+import { loadManagement } from '@/lib/management-loader';
+
+beforeAll(async () => { await loadManagement(); }, 60_000);
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers(); vi.restoreAllMocks(); });
 

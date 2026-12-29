@@ -6,10 +6,11 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import type { SessionActivity } from "@/hooks/useAllSessionEvents";
 import type { MessageClient } from "@/lib/message-client";
 import type { Session } from "@/types";
+import { loadManagement } from "@/lib/management-loader";
 import { Dashboard } from "../Dashboard";
 
 // The page loads the map late. Without this the first test would wait for its files too, on a busy machine longer than its limit.
-beforeAll(async () => { await import("@/components/map"); }, 60_000);
+beforeAll(async () => { await import("@/components/map"); await loadManagement(); }, 60_000);
 
 const state = vi.hoisted(() => ({
   sessions: [] as unknown[], activity: new Map<string, unknown>(), usage: null as string | null, focus: vi.fn(),
