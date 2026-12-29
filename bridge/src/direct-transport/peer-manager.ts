@@ -69,6 +69,8 @@ export interface DirectPeerManagerOptions {
   peerConnectionFactory?: PeerConnectionFactory;
   /** Injectable clock for keepalive/teardown timers (defaults to Date.now). */
   now?: () => number;
+  /** The stops of this computer so far, see own-stop.ts. */
+  stops?: () => number;
 }
 
 const MAX_MISSED_PINGS = 2;
@@ -261,7 +263,7 @@ class DirectPeer {
     if (!this.manager.security) { this.manager.teardown(this.pairId); return; }
     this.secure = new EncryptedPeerChannel(this.manager.security, { transport: 'webrtc', channel: `direct:webrtc:${this.manager.bridgeId}:${this.pairId}`,
       bridgeId: this.manager.bridgeId, pairId: this.pairId }, json => { if (dc.isOpen()) dc.sendMessage(json); },
-      (frame, device) => this.handleFrame(JSON.stringify(frame), device), () => this.authenticated(), () => this.manager.teardown(this.pairId), this.manager.onCommand, undefined, !!this.manager.writers);
+      (frame, device) => this.handleFrame(JSON.stringify(frame), device), () => this.authenticated(), () => this.manager.teardown(this.pairId), this.manager.onCommand, this.manager.stops, !!this.manager.writers);
     dc.onMessage((msg) => {
       if (typeof msg !== 'string') return;
       return this.secure?.receive(msg);
@@ -396,6 +398,7 @@ export class DirectPeerManager {
   readonly security?: BridgeSecurityService;
   readonly bridgeId: string;
   readonly onCommand?: DirectCommands;
+  readonly stops?: () => number;
   private readonly sendSignalCb: (msg: SignalMessage) => void;
   readonly writers?: InputWriters;
   private readonly onInputCb: (sessionId: string, data: string) => void;
@@ -411,6 +414,7 @@ export class DirectPeerManager {
     this.security = options.security;
     this.bridgeId = options.bridgeId;
     this.onCommand = options.onCommand;
+    this.stops = options.stops;
     this.sendSignalCb = options.sendSignal;
     this.writers = options.writers;
     this.onInputCb = options.onInput;
