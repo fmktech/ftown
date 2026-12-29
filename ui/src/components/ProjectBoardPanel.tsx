@@ -11,6 +11,7 @@ import { projectDatabaseError, ProjectDatabaseUpdate } from "./ProjectDatabaseUp
 import { ProjectIcon } from "./ProjectIcon";
 import "./project-workspace.css";
 import { ProjectBoardSettingsDialog } from "./ProjectBoardSettingsDialog";
+import type { BoardStart } from "@/hooks/useProjectDirectory";
 import { ProjectDiscussion, TicketThreads } from "./ProjectDiscussion";
 import type { DiscussionThread } from "../../../bridge/src/project-discussion-protocol";
 import { defaultBoardColumns, type BoardColumn } from "../../../bridge/src/board-columns";
@@ -22,6 +23,8 @@ type Found = { is: "saved"; board?: Board } | { is: "missing" | "earlier" } | { 
 type CachedBoard = { board: Board; blocked: string[] };
 type Props = {
   project: Project;
+  start?: BoardStart;
+  onThread?: (id: string) => void;
   online: boolean;
   /** Which connection to the home computer this is. With a new one everything shown is read again at once. */
   connection?: number;
@@ -65,7 +68,7 @@ export function ProjectBoardPanel(props: Props) {
   return <ProjectBoard key={storageKey} {...props} storageKey={storageKey} />;
 }
 
-function ProjectBoard({ project, online, connection = 0, unavailableMessage = "Home computer offline", send, sessions, attentionIds, bridgeNames, onOpenUpdates, onLaunch, onOpenSession, storageKey, close }: Props & { storageKey: string }) {
+function ProjectBoard({ project, start, onThread, online, connection = 0, unavailableMessage = "Home computer offline", send, sessions, attentionIds, bridgeNames, onOpenUpdates, onLaunch, onOpenSession, storageKey, close }: Props & { storageKey: string }) {
   const panel = useRef<HTMLElement>(null);
   const [cached, setCached] = useState(() => readCache(storageKey, project));
   const [fresh, setFresh] = useState(false);
@@ -87,9 +90,11 @@ function ProjectBoard({ project, online, connection = 0, unavailableMessage = "H
   titleNow.current = title;
   const titleField = useMemo<WriteField>(() => ({ text: () => titleNow.current.trim(), clear: () => setTitle("") }), []);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [tab, setTab] = useState<"Tickets" | "Discussion">("Tickets");
+  const [tab, setTab] = useState<"Tickets" | "Discussion">(start?.thread === undefined ? "Tickets" : "Discussion");
   const [thread, setThread] = useState<DiscussionThread | null>(null);
-  const [detailId, setDetailId] = useState<string | null>(null);
+  const threadId = thread?.id;
+  useEffect(() => { if (threadId) onThread?.(threadId); }, [threadId, onThread]);
+  const [detailId, setDetailId] = useState<string | null>(start?.ticket ?? null);
   const [dragTicket, setDragTicket] = useState<string | null>(null);
   const [dropStage, setDropStage] = useState<Ticket["stage"] | null>(null);
   const newTicketId = useRef<string | null>(null);
@@ -435,7 +440,7 @@ function ProjectBoard({ project, online, connection = 0, unavailableMessage = "H
     </nav>
     {tab === "Discussion" ? <ProjectDiscussion project={project} sessions={sessions} bridgeNames={bridgeNames}
       online={online} connection={connection} unavailableMessage={unavailableMessage} onOpenUpdates={onOpenUpdates} send={send} boardEnabled={board?.boardEnabled !== false} tickets={board?.tickets ?? []}
-      initialThread={thread} onThread={setThread} openTicket={id => {
+      startThread={start?.thread ?? undefined} initialThread={thread} onThread={setThread} openTicket={id => {
         setDetailId(id); setTab("Tickets"); setRefresh(n => n + 1);
       }} onTicketCreated={() => setRefresh(n => n + 1)} /> : <div className="ticket-board">
     {!online && <p role="status" className="ticket-board-notice">{unavailableMessage} · {board ? "last saved board" : "no cached board"}</p>}

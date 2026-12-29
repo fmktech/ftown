@@ -18,7 +18,7 @@ import { addBeside, empty, focused, goTo, NO_SIDES, openAt, otherPlace, park, pl
 import { useSecondStart } from "@/hooks/dashboard/useSecondStart";
 import { sessionLineage } from "@/lib/session-lineage";
 import { supportsNestedSessionsAndProjectMoves, useBridgeUpdates } from "@/hooks/useBridgeUpdates";
-import { type HomeProject, useProjectDirectory } from "@/hooks/useProjectDirectory";
+import { type BoardStart, type HomeProject, useProjectDirectory } from "@/hooks/useProjectDirectory";
 import { type ProjectBoardControls, useProjectGroups } from "@/hooks/dashboard/useProjectGroups";
 import { type SessionActivity, useAllSessionEvents } from "@/hooks/useAllSessionEvents";
 import { acts } from "@/lib/person";
@@ -89,7 +89,9 @@ export function useDashboardController({ client, connectionStatus, connectionErr
   const [started] = useState(acts);
   const [usageViews, setUsageViews] = useState<readonly (string | null)[]>([null, null]), usageViewSessionId = usageViews[sides.active];
   const [setUsageLeft, setUsageRight] = useState(() => ([0, 1] as const).map(place => (id: string | null) => setUsageViews(before => before[place] === id ? before : before.map((old, at) => at === place ? id : old))))[0];
-  const [selectedBoard, setOpenBoard] = useState<HomeProject | null>(null);
+  const [selectedBoard, setOpenBoard] = useState<(HomeProject & { /** Where it opens. */ start?: BoardStart }) | null>(null);
+  /** The thread that was open last on a board. */
+  const [threadRead, setThreadRead] = useState<string>();
   const [inboxOpen, setInboxOpen] = useState(false);
   const left = useSideState(), right = useSideState(), side = sides.active ? right : left;
   const { setOpenAttention, openAttentionId, openAttentionPane, mobileTab, setMobileTab, terminalRef, scheduleTerminalRenderAdjustment, workspaceFocusRef } = side;
@@ -184,7 +186,7 @@ export function useDashboardController({ client, connectionStatus, connectionErr
   const projectDirectory = useProjectDirectory(accountId ?? userId, updateIds, rpc.sendCommand, selectedBoard, connections);
   const openBoard = selectedBoard && (projectDirectory.projects.find(p => p.id === selectedBoard.id) ?? selectedBoard);
   useEffect(() => {
-    if (openBoard && (openBoard.homeRevision ?? 0) > (selectedBoard?.homeRevision ?? 0)) setOpenBoard(openBoard);
+    if (openBoard && (openBoard.homeRevision ?? 0) > (selectedBoard?.homeRevision ?? 0)) setOpenBoard({ ...openBoard, start: selectedBoard?.start });
   }, [openBoard, selectedBoard]);
   const ticketProject = launchTicket && (projectDirectory.projects.find(project => project.id === launchTicket.project.id) ?? launchTicket.project);
   const updates = useBridgeUpdates(rpc.sendCommand, updateIds);
@@ -557,7 +559,7 @@ export function useDashboardController({ client, connectionStatus, connectionErr
     openBoard, openInboxFromNotification, openSecurity, peerLastSeen, peerRoutes, projectBridges, projectDirectory, projectGroups, projectOf, projectSessions, shownInbox,
     readyBridges, refreshSessions, renameSession, replyChildAttention, replyToInbox, requestRemove, requestStop, resourcesByBridge, restoreInboxFocusRef, rootRef,
     rpc, securityBridgeId, securityBridges, securityGeneration, securityRuntime, sessionActivity, sessionClipboard, sessionDefaults, sessions, setBoardLinkError,
-    setConfirming, setInboxOpen, setInstructionBridge, setLaunchTicket, setModelRoutingBridgeId, setOpenBoard, setSessionDefaults, setSessionParent,
+    setConfirming, setThreadRead, threadRead, boardStart: selectedBoard?.start, setInboxOpen, setInstructionBridge, setLaunchTicket, setModelRoutingBridgeId, setOpenBoard, setSessionDefaults, setSessionParent,
     setShowBridges, setShowNavigation, setShowNewSession, setShowSecurity, setShowSkills, setShowToken, setShowUserMenu, setUpdateBridgeId,
     showBridges, showNavigation, showNewSession, showSecurity, showSkills, showToken, showUserMenu, stopSession, token, transport, updateBridgeId, updateIds,
     updates, upgradedBridges, userId, userMenuRef, waitingCount, workspaceById, workspaceComputers, workspaceDeviceActions, workspaceEndpointId, workspaceRoster,
