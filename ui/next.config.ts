@@ -20,6 +20,8 @@ const nextConfig: NextConfig = {
   // A phone paints nothing, and WebKit runs no script, while a stylesheet is on its way. On a connection that died
   // right after the page arrived that is a dark screen, so the styles come with the page.
   experimental: { inlineCss: true },
+  // The page reads its own scripts while it is built, to list what is in them. The server does not need them for that.
+  outputFileTracingExcludes: { '/workspace/connect': ['.next/static/**'] },
   webpack(config, { dir }) {
     // What webpack kept from an older build also depends on the paths in tsconfig.json, and Next does not say so. The host
     // keeps it between releases: a path that was changed there stayed the old one, and the page carried zod twice.
