@@ -3,7 +3,7 @@ import { isFinishedNotice } from "../../../../bridge/src/finished-notice";
 import type { Session } from "@/types";
 import { blockReasonLabel, blockResetClock } from "../SessionBlockBadge";
 import { inboxItemKey, isWithParent, type InboxEntry } from "../SessionInbox";
-import { boardOf, talkOf } from "./glance";
+import { boardOf, talkOf } from "./digest-lines";
 import type { MapComputer, MapInput, MapModel, MapNote, MapProject, MapTile, NoteKind, TileState } from "./types";
 
 export const STATES: readonly TileState[] = ["asks", "stuck", "failed", "review", "blocked", "working", "handed", "starting", "idle", "done", "offline"];
