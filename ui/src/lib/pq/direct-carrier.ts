@@ -88,8 +88,7 @@ async function carry(signal: AbortSignal, config: RTCConfiguration, label: strin
       async write(bytes) {
         for (let offset = 0; offset < bytes.length; offset += 16384) {
           if (channel.bufferedAmount > 256 * 1024) await wait(channel, 'bufferedamountlow', () => channel.bufferedAmount <= 65536);
-          const part = new Uint8Array(bytes.subarray(offset, offset + 16384));
-          channel.send(part);
+          channel.send(new Uint8Array(bytes.subarray(offset, offset + 16384)));
         }
       } };
   } catch (error) { close(); throw error; }

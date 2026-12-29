@@ -133,7 +133,12 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
   /** A direct connection from which nothing arrives. `relayed`: when the computer answered over the relay during this silence. */
   let silence: { since: number; returned: boolean; relayed?: number; received?: number; movedAt?: number; roundTripMs?: number; timer?: ReturnType<typeof setTimeout> } | undefined;
   const endSilence = () => { clearTimeout(silence?.timer); silence = undefined; };
-  const counted = async (carrier: DirectCarrier): ReturnType<DirectCarrier['traffic']> => { try { return await carrier.traffic(); } catch { return {}; } };
+  /** A count that does not come back must not keep a dead connection: then it goes on without one. */
+  const counted = async (carrier: DirectCarrier): ReturnType<DirectCarrier['traffic']> => {
+    let late: ReturnType<typeof setTimeout> | undefined;
+    try { return await Promise.race([carrier.traffic(), new Promise<object>(resolve => { late = setTimeout(resolve, LOOK_MS, {}); })]); }
+    catch { return {}; } finally { clearTimeout(late); }
+  };
   /**
    * Ends a silent direct connection once its time is over. Whatever still comes in gives it new time: on a slow connection the answer
    * waits behind a large screen or a large paste. And it has the time of two round trips, which are long when others use the same line.

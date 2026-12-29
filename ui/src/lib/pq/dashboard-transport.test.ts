@@ -217,7 +217,7 @@ async function onDirect() {
   if (!vi.isFakeTimers()) vi.useFakeTimers();
   const controller = new AbortController(), events: string[] = [], reasons: boolean[] = [], answers: Array<() => void> = [];
   let silent!: () => void, dropRelay!: () => void, ended: () => void = () => {};
-  const line = { heardAt: Date.now(), counts: { received: 0 } as { received?: number; roundTripMs?: number }, async traffic() { return { ...this.counts }; }, waitingSince: undefined as number | undefined, onInterrupted(fn: () => void) { silent = fn; } };
+  const line = { heardAt: Date.now(), counts: { received: 0 } as { received?: number; roundTripMs?: number }, async traffic(): Promise<{ received?: number; roundTripMs?: number }> { return { ...this.counts }; }, waitingSince: undefined as number | undefined, onInterrupted(fn: () => void) { silent = fn; } };
   vi.mocked(openDirectCarrier).mockResolvedValueOnce(line as never).mockReturnValue(new Promise(() => {}));
   const unlockState = { unlocked: true, until: Date.now() + 900_000 };
   const direct = { unlockState, rpc: vi.fn(async () => ({ status: 200, body: "reply" })), onLocked() {}, onClose(fn: () => void) { ended = fn; }, close: vi.fn(() => { events.push('closed'); ended(); }),
@@ -316,6 +316,25 @@ it('six computers with typed input waiting in several terminals: each is asked o
     await vi.advanceTimersByTimeAsync(INTERRUPTED_MAX_MS * 2);
     for (const s of all) { expect(s.direct.ping).toHaveBeenCalledOnce(); expect(s.events).toEqual(['silent', 'back']); }
   } finally { for (const s of all) s.controller.abort(); }
+});
+
+it('typed input without an answer: no question when the answer comes while the count is read', async () => {
+  const s = await onDirect(); const counts: (() => void)[] = [];
+  try {
+    s.line.traffic = () => new Promise(done => { counts.push(() => done({ received: 5 })); });
+    s.transport.unanswered(true); await vi.advanceTimersByTimeAsync(100); s.transport.unanswered(false);
+    for (let i = 0; i < 20; i++) { for (const count of counts.splice(0)) count(); await vi.advanceTimersByTimeAsync(LOOK_MS); }
+    expect(s.direct.ping).not.toHaveBeenCalled(); expect(s.events).toEqual([]);
+  } finally { s.controller.abort(); }
+});
+
+it('a browser whose count never comes back: a silent connection is left as without a count', async () => {
+  const s = await onDirect();
+  try {
+    s.line.traffic = () => new Promise(() => {}); s.silent(); await s.viaRelay();
+    await vi.advanceTimersByTimeAsync(INTERRUPTED_WITH_RELAY_MS - 1); expect(s.events).toEqual(['silent']);
+    await vi.advanceTimersByTimeAsync(2 * LOOK_MS); expect(s.events).toEqual(['silent', 'closed', 'Encrypted relay']);
+  } finally { s.controller.abort(); }
 });
 
 it('keeps a silent connection as long as something comes in on it, and leaves it soon after the last of it', async () => {
