@@ -20,7 +20,10 @@ const nextConfig: NextConfig = {
   // A phone paints nothing, and WebKit runs no script, while a stylesheet is on its way. On a connection that died
   // right after the page arrived that is a dark screen, so the styles come with the page.
   experimental: { inlineCss: true },
-  webpack(config) {
+  webpack(config, { dir }) {
+    // What webpack kept from an older build also depends on the paths in tsconfig.json, and Next does not say so. The host
+    // keeps it between releases: a path that was changed there stayed the old one, and the page carried zod twice.
+    if (config.cache?.buildDependencies) config.cache.buildDependencies.tsconfig = [path.join(dir, 'tsconfig.json')];
     // NodeNext shared sources name their emitted .js modules; Next bundles the
     // original TypeScript rather than the bridge's generated output.
     config.resolve.extensionAlias = {
