@@ -510,22 +510,28 @@ async function relaunchFtownSessionImpl(
     session.errorReason = undefined;
   }
   session.updatedAt = new Date().toISOString();
-  await deps.store.saveSession(session);
-  await deps.centrifugo.publishSessionUpdate(deps.userId, session);
+  const noStart = deps.runner.expectStart?.(session.id);
+  try {
+    await deps.store.saveSession(session);
+    await deps.centrifugo.publishSessionUpdate(deps.userId, session);
 
-  await staggerHarnessSpawn(session.shellType);
+    await staggerHarnessSpawn(session.shellType);
 
-  warnIfWslMntWorkdir(deps, session.workingDir);
+    warnIfWslMntWorkdir(deps, session.workingDir);
 
-  const terminalSize = deps.getTerminalSize?.(session.id);
-  deps.runner.run(session.id, command, {
-    ...terminalSize,
-    workingDir: session.workingDir,
-    env: session.env,
-    hookPort: deps.hookPort,
-    hookToken: deps.hookToken,
-    parentSessionId: session.parentSessionId,
-  });
+    const terminalSize = deps.getTerminalSize?.(session.id);
+    deps.runner.run(session.id, command, {
+      ...terminalSize,
+      workingDir: session.workingDir,
+      env: session.env,
+      hookPort: deps.hookPort,
+      hookToken: deps.hookToken,
+      parentSessionId: session.parentSessionId,
+    });
+  } catch (error) {
+    noStart?.();
+    throw error;
+  }
 
   deps.wireTerminalInput(session.id);
   if (mode === 'resume') {
@@ -737,6 +743,7 @@ async function createFtownSessionImpl(
 
   let remotePlanChild: Session | undefined;
   let launched = false;
+  let noStart: (() => void) | undefined;
   try {
     const effectiveInput: CreateFtownSessionInput = { ...effectiveBaseInput, workingDir };
     // Base command (no prompt arg) — persisted on the session and used for the
@@ -778,6 +785,7 @@ async function createFtownSessionImpl(
       ...(worktree ? { worktree } : {}),
     };
 
+    noStart = deps.runner.expectStart?.(sessionId);
     await deps.store.saveSession(session);
     // The owning bridge verifies the persisted edge before binding. Bind before
     // launching so a fast child cannot finish ahead of its plan assignment.
@@ -897,6 +905,7 @@ async function createFtownSessionImpl(
 
     return session;
   } catch (err) {
+    if (!launched) noStart?.();
     if (remotePlanChild && !launched) {
       // An interrupted response may have committed the binding. Release by the
       // qualified child id, which is harmless if the manager rejected the bind.
