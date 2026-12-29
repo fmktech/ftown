@@ -1,5 +1,6 @@
 // After a build: what the browser loads before the first terminal screen, packed, and what comes later: the map and the QR reader.
 // Usage: node scripts/page-weight.mjs [build folder, .next if left out]
+import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -45,4 +46,11 @@ for (const [name, word] of Object.entries({ zod: '"$ZodDiscriminatedUnion"', rea
 const early = map.filter(file => first.has(file)), size = map.reduce((sum, file) => sum + packed(file), 0);
 say(early.length === 0, early.length ? `today's page loads code of the map: ${early.join(", ")}` : "today's page loads no code of the map");
 say(map.length > 0 && size <= MAP_LIMIT, `the map loads ${size.toFixed(1)} kB later, limit ${MAP_LIMIT}`);
+/** The page names its scripts and styles with the SHA-256 of each (src/lib/build-files.ts). Without the list all works, only every update loads everything again. */
+const html = readFileSync(join(dir, "server/app/workspace/connect.html"), "utf8"), words = (/<meta name="ftown-workspace-files" content="([^"]*)"/.exec(html)?.[1] ?? "").split(" ");
+const listed = new Map(words.flatMap((name, at) => at % 2 ? [] : [[`static/${name}`, words[at + 1]]]));
+const sum = file => { try { return createHash("sha256").update(read(file)).digest("base64"); } catch { return "no such file"; } };
+const needed = [...new Set([...html.matchAll(/_next\/(static\/(?:chunks|css)\/[^"'?\\\s]+\.(?:js|css))/g)].map(found => found[1]).concat(map))];
+const missing = needed.filter(file => !listed.has(file)), other = [...listed].filter(([file, hash]) => sum(file) !== hash).map(([file]) => file);
+say(needed.length > map.length && !missing.length && !other.length, missing.length ? `the page's list of its files misses ${missing.join(", ")}` : other.length ? `the page's list has another SHA-256 than the file: ${other.join(", ")}` : `the page lists its ${listed.size} files with the right SHA-256`);
 process.exitCode = wrong ? 1 : 0;
