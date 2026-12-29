@@ -91,10 +91,10 @@ jobs:
 
       # Trusted publishing needs npm >= 11.5.1
       - name: Update npm
-        run: npm install -g npm@latest
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/again.sh" npm install -g npm@latest
 
       - name: Install
-        run: npm ci
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/again.sh" npm ci
 
       - name: Build
         run: npm run build
