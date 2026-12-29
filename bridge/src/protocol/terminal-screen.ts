@@ -13,6 +13,12 @@ export const SCREEN_REDRAWN = '\x1b]7717;redrawn\x07';
 /** In the head of the screen of a program that has ended: nothing that was typed for it may go to this terminal by itself. */
 export const SCREEN_ENDED = '\x1b]7717;ended\x07';
 
+/**
+ * Names the run of the program that a screen or the output behind it belongs to: another one after each start. In the head of a screen, and
+ * in the output before the first of a new run. What was typed for one run never goes to another by itself.
+ */
+export const runMark = (run: string): string => `\x1b]7717;run=${run}\x07`;
+
 /** What the head of a screen says, and what is behind it. */
 export function readScreen(data: string): { ended: boolean; empty: boolean } {
   let rest = data;
