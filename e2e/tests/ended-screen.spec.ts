@@ -23,10 +23,10 @@ test("the last screen of an ended program is still there after the connection ch
     expect(await text()).toBe("[exited]");
 
     await page.reload();
-    const unlock = page.getByRole("button", { name: "Unlock with passkey", exact: true });
-    await expect(unlock.or(terminal).first()).toBeVisible({ timeout: 45_000 });
+    const unlock = page.getByRole("button", { name: "Unlock with passkey", exact: true }), entry = page.getByText(name, { exact: true }).filter({ visible: true });
+    await expect(unlock.or(entry).first()).toBeVisible({ timeout: 45_000 });
     if (await unlock.isVisible()) await unlock.click();
-    if (!await terminal.isVisible()) await open();
+    await open();
     await expect.poll(text, { timeout: 45_000 }).toBe("[exited]");
   });
 });
