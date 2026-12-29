@@ -1,5 +1,6 @@
 "use client";
 
+import { useOwnId } from "@/lib/own-id";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DiffFile, DiffFileStatus } from "@/lib/pr-diff-types";
 import { PR_DIFF_GENERATED_FILE, PR_DIFF_LARGE_FILE_LINES } from "@/lib/pr-diff-types";
@@ -36,6 +37,7 @@ export const FileDiff = memo(function FileDiff({ file, layout, collapsed, viewed
   const forced = forcedFile === file;
   const [copied, setCopied] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const own = useOwnId();
   const mounted = useRef(false);
 
   useEffect(() => {
@@ -79,11 +81,11 @@ export const FileDiff = memo(function FileDiff({ file, layout, collapsed, viewed
   }
   const canLoad = !binary && hunks.length > 0 && note !== null;
 
-  const bodyId = prReviewFileBodyDomId(index);
+  const bodyId = own(prReviewFileBodyDomId(index));
   const className = ["pr-review-file", active ? "is-active" : "", viewed ? "is-viewed" : "", collapsed ? "is-collapsed" : ""].filter(Boolean).join(" ");
 
   return (
-    <section id={prReviewFileDomId(index)} className={className} aria-label={path}>
+    <section id={own(prReviewFileDomId(index))} className={className} aria-label={path}>
       <div className="pr-review-file-header">
         <button
           type="button"

@@ -41,16 +41,32 @@ export function StateLine({ tile }: { tile: MapTile }) {
   return <span className={`m2-state${isBad(tile.state) ? " m2-bad" : ""}${tile.state === "stuck" && extra ? " m2-timed" : ""}`} title={text}><Mark state={tile.state} /><b><i>{word}</i><em>{extra}</em>{rest}</b></span>;
 }
 
+/** The account it runs with, when that is not the usual one. */
+export const accountOf = ({ account }: Session) => account && account !== "default" ? account : undefined;
+export function AccountSign({ session }: { session: Session }) {
+  const account = accountOf(session);
+  return account ? <span className="m2-account" role="img" aria-label={`Account: ${account}`} title={`Account: ${account}`}><Icon name="key" small /><span>{account}</span></span> : null;
+}
+
 /** What the workers do who are folded away. */
 export function Summary({ below }: { below: MapTile["below"] }) {
   return <span className={`m2-sum${below.length > 3 ? " m2-sum-many" : ""}`}>{below.map(({ state, count }) => <span key={state} className={isBad(state) ? "m2-bad" : undefined} title={`${count} ${stateWord(state, count)}`}><Mark state={state} /><b>{count}</b> <em>{state === "handed" ? "with manager" : stateWord(state, count)}</em></span>)}</span>;
 }
 
 const PATHS: Record<MapComputer["path"], [icon: IconName, text: string]> = { local: ["computer", "connected"], direct: ["direct", "connected directly"], relay: ["relay", "connected through the relay"], offline: ["off", "offline"] };
+const LINES = { checking: "checking connection", reconnecting: "reconnecting" } as const;
+const signOf = ({ line, path }: MapComputer): IconName => line ? "test" : PATHS[path][0];
+/** Its name, how it is reached and, when it is away, since when. */
+export function computerText({ name, path, line, lastSeen: at }: MapComputer): string {
+  return `${name}: ${line ? LINES[line] : PATHS[path][1]}${path === "offline" && at !== undefined ? `, last seen ${lastSeen(at)}` : ""}`;
+}
+/** On a row of the phone: the whole name, and no button of its own. */
+export function ComputerName({ computer }: { computer: MapComputer }) {
+  return <span className={`m2-row-computer${computer.path === "offline" ? " m2-bad" : ""}`}><Icon name={signOf(computer)} small /><span>{computer.name}{computer.line && `, ${LINES[computer.line]}`}</span></span>;
+}
 export function ComputerSign({ computer, actions }: { computer: MapComputer; actions: MapActions }) {
-  const [icon, how] = PATHS[computer.path], seen = computer.path === "offline" && computer.lastSeen !== undefined ? `, last seen ${lastSeen(computer.lastSeen)}` : "";
-  const text = `${computer.name}: ${how}${seen}`;
-  return <button type="button" className={`m2-computer${computer.path === "offline" ? " m2-bad" : ""}`} aria-label={`Computer ${text}`} title={text} onClick={actions.openComputers}><Icon name={icon} /><span>{computer.name}</span></button>;
+  const text = computerText(computer);
+  return <button type="button" className={`m2-computer${computer.path === "offline" ? " m2-bad" : ""}`} aria-label={`Computer ${text}`} title={text} onClick={actions.openComputers}><Icon name={signOf(computer)} /><span>{computer.name}</span></button>;
 }
 function lastSeen(at: number): string {
   const day = new Date(at), today = new Date().toDateString() === day.toDateString();

@@ -1,13 +1,16 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { createWorkspacePairingLink } from '../../../../../bridge/src/workspace/pq/pairing-link';
 import jsQR from 'jsqr';
 import { PasteInvitation } from './PasteInvitation';
+import { loadQrReader, type ReadQr } from './invitation-qr';
 
 const dims = vi.hoisted(() => ({ width: 10, height: 10 }));
 const decoded = vi.hoisted(() => ({ value: null as string | null }));
 vi.mock('jsqr', () => ({ default: vi.fn(() => decoded.value === null ? null : { data: decoded.value }) }));
+
+vi.mock('./invitation-qr', async original => { const real = await original<typeof import('./invitation-qr')>(); return { ...real, loadQrReader: vi.fn(real.loadQrReader) }; });
 
 const id = (c: string) => c.repeat(42) + 'A';
 function invite(origin = window.location.origin) {
@@ -27,8 +30,10 @@ function deferred<T>() {
 let getUserMedia: ReturnType<typeof vi.fn>;
 let frames: FrameRequestCallback[];
 
+// The page loads the reader late. Without this the first scan would wait for it too, on a busy machine longer than its limit.
+beforeAll(async () => { await loadQrReader(); }, 60_000);
 beforeEach(() => {
-  decoded.value = null; frames = []; clock = 0; dims.width = 10; dims.height = 10; vi.mocked(jsQR).mockClear();
+  decoded.value = null; frames = []; clock = 0; dims.width = 10; dims.height = 10; vi.mocked(jsQR).mockClear(); vi.mocked(loadQrReader).mockClear();
   getUserMedia = vi.fn();
   Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia } });
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => frames.push(callback));
@@ -238,6 +243,7 @@ it('ignores a file result that finishes after unmount or a newer choice', async 
   const view = render(<PasteInvitation open={open} />);
   const input = screen.getByLabelText('Choose QR image') as HTMLInputElement;
   fireEvent.change(input, { target: { files: [new File(['x'], 'slow.png', { type: 'image/png' })] } });
+  await waitFor(() => expect(bitmaps).toHaveBeenCalledTimes(1));
   decoded.value = null;
   fireEvent.change(input, { target: { files: [new File(['x'], 'fast.png', { type: 'image/png' })] } });
   expect((await screen.findByRole('alert')).textContent).toMatch(/No QR code/);
@@ -264,4 +270,78 @@ it('ignores a file result when a camera scan starts meanwhile', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Scan QR code' }));
   await act(async () => { slow.resolve({ width: 10, height: 10, close: vi.fn() } as unknown as ImageBitmap); await slow.promise; });
   expect(open).not.toHaveBeenCalled();
+});
+
+const picture = (name = 'qr.png') => fireEvent.change(screen.getByLabelText('Choose QR image'), { target: { files: [new File(['x'], name, { type: 'image/png' })] } });
+const scanButton = () => screen.getByRole('button', { name: 'Scan QR code' });
+/** The reader's file is on its way until the test lets it come or fail. */
+function slowReader() { const file = deferred<ReadQr>(); vi.mocked(loadQrReader).mockReturnValueOnce(file.promise); return file; }
+const settle = (act_: () => void) => act(async () => { act_(); await Promise.resolve(); });
+
+it('asks for the reader with the tap and says that it loads once the camera is there', async () => {
+  const camera = deferred<MediaStream>(), reader = slowReader(), { stream, track } = fakeStream(); getUserMedia.mockReturnValue(camera.promise);
+  const open = vi.fn(); render(<PasteInvitation open={open} />); fireEvent.click(scanButton());
+  expect(loadQrReader).toHaveBeenCalled(); expect(screen.getByRole('status').textContent).toBe('Starting camera…');
+  await settle(() => camera.resolve(stream));
+  await waitFor(() => expect(screen.getByRole('status').textContent).toBe('Loading the QR reader…')); expect(frames).toHaveLength(0);
+  const link = invite(); await settle(() => reader.resolve(() => link)); await waitFor(() => expect(frames).toHaveLength(1)); expect(screen.queryByRole('status')).toBeNull();
+  runFrame(); expect(open).toHaveBeenCalledWith(new URL(link).hash); expect(track.stop).toHaveBeenCalled();
+});
+it('has no time limit for the reader on a slow line', async () => {
+  vi.useFakeTimers();
+  try {
+    const reader = slowReader(), { stream, track } = fakeStream(); getUserMedia.mockResolvedValue(stream);
+    render(<PasteInvitation open={vi.fn()} />); fireEvent.click(scanButton());
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(screen.getByRole('status').textContent).toBe('Loading the QR reader…'); expect(screen.queryByRole('alert')).toBeNull(); expect(track.stop).not.toHaveBeenCalled();
+    await act(async () => { reader.resolve(() => null); await vi.advanceTimersByTimeAsync(0); }); expect(screen.queryByRole('status')).toBeNull(); expect(screen.getByRole('button', { name: 'Cancel scan' })).toBeTruthy();
+  } finally { vi.useRealTimers(); }
+});
+it('switches the camera off when the reader does not come, and the next tap asks again', async () => {
+  const reader = slowReader(), first = fakeStream(); getUserMedia.mockResolvedValue(first.stream);
+  render(<PasteInvitation open={vi.fn()} />); fireEvent.click(scanButton());
+  await screen.findByText('Loading the QR reader…'); await settle(() => reader.reject(new Error('ChunkLoadError')));
+  expect((await screen.findByRole('alert')).textContent).toBe('The QR reader did not arrive. Check the connection and try again, or load the page again.');
+  expect(first.track.stop).toHaveBeenCalled(); expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+  getUserMedia.mockResolvedValue(fakeStream().stream); fireEvent.click(scanButton());
+  await waitFor(() => expect(frames).toHaveLength(1)); expect(screen.queryByRole('alert')).toBeNull();
+});
+it('keeps the camera\'s own message when both are missing', async () => {
+  const reader = slowReader(); getUserMedia.mockRejectedValue(Object.assign(new Error('denied'), { name: 'NotAllowedError' }));
+  render(<PasteInvitation open={vi.fn()} />); fireEvent.click(scanButton());
+  expect((await screen.findByRole('alert')).textContent).toMatch(/Camera access was denied/);
+  await settle(() => reader.reject(new Error('ChunkLoadError'))); expect(screen.getByRole('alert').textContent).toMatch(/Camera access was denied/);
+});
+it.each(['comes', 'fails'])('does nothing when the scan was cancelled before the reader %s', async how => {
+  const reader = slowReader(), { stream, track } = fakeStream(); getUserMedia.mockResolvedValue(stream);
+  const open = vi.fn(); render(<PasteInvitation open={open} />); fireEvent.click(scanButton());
+  await screen.findByText('Loading the QR reader…'); fireEvent.click(screen.getByRole('button', { name: 'Cancel scan' })); expect(track.stop).toHaveBeenCalled();
+  await settle(() => how === 'comes' ? reader.resolve(() => invite()) : reader.reject(new Error('ChunkLoadError')));
+  expect(frames).toHaveLength(0); expect(open).not.toHaveBeenCalled(); expect(screen.queryByRole('alert')).toBeNull(); expect(screen.queryByRole('status')).toBeNull();
+});
+it('does nothing when the page was left before the reader comes', async () => {
+  const reader = slowReader(), open = vi.fn(), view = render(<PasteInvitation open={open} />); picture(); expect(screen.getByRole('status').textContent).toBe('Loading the QR reader…');
+  view.unmount(); await settle(() => reader.resolve(() => invite())); expect(createImageBitmap).not.toHaveBeenCalled(); expect(open).not.toHaveBeenCalled();
+});
+it('reads only the newer picture when both waited for the reader', async () => {
+  const reader = deferred<ReadQr>(); vi.mocked(loadQrReader).mockReturnValueOnce(reader.promise).mockReturnValueOnce(reader.promise);
+  const link = invite(), open = vi.fn(); render(<PasteInvitation open={open} />); picture('old.png'); picture('new.png');
+  await settle(() => reader.resolve(() => link)); await waitFor(() => expect(open).toHaveBeenCalledTimes(1));
+  expect(vi.mocked(createImageBitmap).mock.calls.map(([file]) => (file as File).name)).toEqual(['new.png']); expect(screen.queryByRole('status')).toBeNull();
+});
+it('keeps the picture when the reader did not come, and reads it with "Try again"', async () => {
+  const reader = slowReader(), link = invite(), open = vi.fn(); decoded.value = link; render(<PasteInvitation open={open} />); picture('kept.png');
+  await settle(() => reader.reject(new Error('ChunkLoadError')));
+  expect(screen.queryByRole('status')).toBeNull(); expect(screen.getByRole('alert').textContent).toMatch(/^The QR reader did not arrive/); expect(createImageBitmap).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' })); await waitFor(() => expect(open).toHaveBeenCalledWith(new URL(link).hash));
+  expect((vi.mocked(createImageBitmap).mock.calls[0][0] as File).name).toBe('kept.png'); expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull(); expect(screen.queryByRole('alert')).toBeNull();
+});
+it('forgets a kept picture when the camera is used instead', async () => {
+  const reader = slowReader(); getUserMedia.mockReturnValue(new Promise(() => {})); render(<PasteInvitation open={vi.fn()} />); picture();
+  await settle(() => reader.reject(new Error('ChunkLoadError'))); expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
+  fireEvent.click(scanButton()); expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+});
+it('does not blame the reader for a picture that cannot be read', async () => {
+  vi.mocked(createImageBitmap).mockRejectedValueOnce(new Error('broken')); render(<PasteInvitation open={vi.fn()} />); picture();
+  expect((await screen.findByRole('alert')).textContent).toBe('That image could not be read. Try another photo.'); expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
 });

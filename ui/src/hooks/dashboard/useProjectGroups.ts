@@ -127,6 +127,14 @@ export function useProjectGroups({ boards, sessions, onMoveSessionToProject, pro
       return next;
     });
   }
+  /** Unlike `toggleProject` it does the same whatever was there before. */
+  function setProjectsHidden(names: readonly string[], hidden: boolean) {
+    setHiddenProjects(previous => {
+      const next = new Set(previous);
+      for (const name of names) if (hidden) next.add(name); else next.delete(name);
+      return next;
+    });
+  }
   /** Without home computers a project is only a name in this browser. `adopting` gives an existing project its board. */
   async function createProject(typed: string, home: string, adopting: boolean) {
     const name = typed.trim();
@@ -137,10 +145,10 @@ export function useProjectGroups({ boards, sessions, onMoveSessionToProject, pro
       setSavedProjects(previous => new Set([...previous].filter(p => p !== name)));
       if (adopting) boards.open(project);
     } else setSavedProjects(previous => new Set(previous).add(name));
-    if (hiddenProjects.has(name)) toggleProject(name);
+    setProjectsHidden([name], false);
   }
 
   return { projects, projectOf, locations, visibleProjects, hiddenProjects, collapsedProjects, setCollapsedProjects, moveError, setMoveError,
-    canMoveToProject, moveToProject, changeProject, reorderProject, toggleProject, createProject };
+    canMoveToProject, moveToProject, changeProject, reorderProject, toggleProject, setProjectsHidden, createProject };
 }
 export type ProjectGroups = ReturnType<typeof useProjectGroups>;

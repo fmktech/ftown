@@ -378,8 +378,11 @@ event ID.
 
 On a notice without a question, **Send reply** queues the text as a session message. The dashboard and an updated bridge use a reply ID to confirm a retry. “Queued” means the owner saved the message in the session inbox.
 
-Delivery: a live waiter receives the answer; otherwise it arrives as ftown mail
-from "You" starting with `[ftown attention answer id=...]`. When the parent
+Delivery: a waiting command (`--wait`) in the session that asked prints the
+answer; otherwise it arrives as ftown mail
+from "You" starting with `[ftown attention answer id=...]`. If a waiting command
+is stopped before it prints the answer, the answer arrives as mail. If the mail
+was faster, the command prints the answer with a line that says it is the same one. When the parent
 answers, the same delivery applies but the mail sender is the parent session.
 
 Claude Code `AskUserQuestion` calls inside an FTown session are answered from

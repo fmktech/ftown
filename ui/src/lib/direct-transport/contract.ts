@@ -135,6 +135,10 @@ export interface TerminalTransportApi {
   showTerminal?(sessionId: string, bridgeId: string, terminal: HeldInputTerminal): () => void;
   /** Input that waits for the person: its text to look at or copy, sending it, forgetting it. */
   heldText?(sessionId: string): string;
+  /** Something typed for this session has not reached it, and would be given up if its terminal closed. */
+  inputWaits?(sessionId: string): boolean;
+  /** A terminal on the page has no screen yet, though its computer is connected. */
+  isOpening?(): boolean;
   sendHeld?(sessionId: string): void;
   discardHeld?(sessionId: string): void;
   /** Input was typed while the computer was offline and not attached: `getInputNotice` returns it from now on. */

@@ -456,7 +456,7 @@ test('attention --wait with no deadline still receives and prints an answer afte
     assert.equal(await runSessions(['attention', '--message', 'Which?', '--option', 'Alpha', '--option', 'Beta', '--wait']), 0);
     const polled = requests.filter(({ url }) => url.includes('/attention/evt-1'));
     assert.equal(polled.length, 25);
-    assert.ok(polled.every(request => request.url.endsWith('/api/sessions/self-id/attention/evt-1?waitSeconds=25')));
+    assert.ok(polled.every(request => request.url.endsWith('/api/sessions/self-id/attention/evt-1?waitSeconds=25&receipt=1')));
     assert.ok(output.includes('Waiting for an answer (attention evt-1)...'));
     assert.ok((output.at(-1) ?? '').includes('Beta'), output.at(-1));
     assert.ok(!output.some((line) => line.includes('"event"')), 'POST response is not printed with --wait');
@@ -496,10 +496,10 @@ test('attention-status covers answered, dismissed, pending and --wait', async ()
     item = { ...answeredItem, id: 'evt-9', answer: { answers: [{ selected: [0] }], answeredAt: 'now' } };
     assert.equal(await runSessions(['attention-status', 'evt-9']), 0);
     assert.ok((output.at(-1) ?? '').includes('Alpha'));
-    assert.ok(requests.at(-1)?.url.endsWith('/api/sessions/self-id/attention/evt-9'));
+    assert.ok(requests.at(-1)?.url.endsWith('/api/sessions/self-id/attention/evt-9?receipt=1'));
     item = { id: 'evt-9', resolvedAt: 'now', resolution: 'session_end' };
     assert.equal(await runSessions(['attention-status', 'evt-9', '--session-id', 'other']), 2);
-    assert.ok(requests.at(-1)?.url.endsWith('/api/sessions/other/attention/evt-9'));
+    assert.ok(requests.at(-1)?.url.endsWith('/api/sessions/other/attention/evt-9?receipt=0'));
     item = { id: 'evt-9' };
     assert.equal(await runSessions(['attention-status', 'evt-9']), 3);
     assert.equal(output.at(-1), 'Pending: no answer yet.');

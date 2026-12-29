@@ -64,7 +64,7 @@ function resolveDeps(partial?: Partial<WorktreesCliDeps>): WorktreesCliDeps {
   };
 }
 
-/** Plain `ftown worktrees list` row (single spaces, optional tokens omitted): `<sessionName> <branch> <dirty|clean> ahead:<n> unpushed:<n|-> [merged] [(archived)] <path>`; a failed probe (`status: null`) prints `<sessionName> <branch> error: <message> <path>`. */
+/** Plain `ftown worktrees list` row (single spaces, optional tokens omitted): `<sessionName> <branch> <dirty|clean> ahead:<n> unpushed:<n|-> [merged] [in-no-branch:<n>] [(archived)] <path>`; a failed probe (`status: null`) prints `<sessionName> <branch> error: <message> <path>`. */
 export function formatWorktreeRow(entry: WorktreeListEntry): string {
   if (entry.status === null) {
     return `${entry.sessionName} ${entry.worktree.branch} error: ${entry.error ?? 'unknown error'} ${entry.worktree.path}`;
@@ -79,6 +79,7 @@ export function formatWorktreeRow(entry: WorktreeListEntry): string {
     `unpushed:${entry.status.unpushed === null ? '-' : entry.status.unpushed}`,
   ];
   if (entry.status.mergedIntoBase) parts.push('merged');
+  if (entry.status.notInBranch > 0) parts.push(`in-no-branch:${entry.status.notInBranch}`);
   if (entry.archived) parts.push('(archived)');
   parts.push(path);
   return parts.join(' ');

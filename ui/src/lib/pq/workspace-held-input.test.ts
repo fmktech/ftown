@@ -485,6 +485,16 @@ it("calls the line quiet when the terminal is drawn and nobody has typed for two
   term.close(); await wait(0); const none = state(); await wait(2500); expect(none.quiet).toBe(false); await wait(750); expect(none.quiet).toBe(true);
 });
 
+it("says whether the line became quiet, stayed busy for 30 seconds, or was ended", async () => {
+  const ask = (stop = new AbortController()) => { const seen: { end?: string } = {}; void router.quiet(stop.signal).then(end => { seen.end = end; }); return { seen, stop }; };
+  const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+  const drawn = ask(); await wait(0); expect(drawn.seen.end).toBe("quiet");
+  router.remove("b"); const busy = ask(), stopped = ask(); await wait(10_000); expect(busy.seen.end).toBeUndefined();
+  stopped.stop.abort(); await wait(250); expect(stopped.seen.end).toBe("ended"); await wait(20_000); expect(busy.seen.end).toBe("busy");
+  const thrown = ask(); await wait(1000); expect(thrown.seen.end).toBeUndefined(); router.dispose(); await wait(250); expect(thrown.seen.end).toBe("ended");
+  const after = ask(); await wait(0); expect(after.seen.end).toBe("ended");
+});
+
 it("a terminal counts as opening from the connection until its screen is drawn", async () => {
   expect(router.opening()).toBe(false);
   router.remove("b"); expect(router.opening()).toBe(false); // no connection: it may never come

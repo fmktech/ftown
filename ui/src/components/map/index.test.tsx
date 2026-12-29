@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { NO_SIDES } from "@/hooks/dashboard/sides";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { MapFaceProps, TerminalFrame } from "@/hooks/dashboard/useMapView";
@@ -13,15 +14,16 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 function page(change: object = {}) {
   const demo = smallDemo(), { projects } = demoInput(demo), none = () => {}, names = new Map([...["Birch", "Wren", "Heron", "Moss"].entries()].map(([index, name]) => [name.toLowerCase(), { number: index + 1, name }]));
   const byProject = new Map(projects.map(({ name, roots }) => [name, roots.map(id => ({ session: demo.sessions.find(session => session.id === id)! }))]));
-  const known = { userId: "me", sessions: demo.sessions, sessionActivity: demo.activity, inbox: demo.inbox, inboxOpen: false, isDesktop: false, selectedSessionId: "l0", openBoard: null, handleSelectSession: none, terminalRef: { current: null },
+  const side = () => ({ sessionActionProps: null, workspaceFocusRef: { current: null }, terminalRef: { current: null }, keyboardAt: { current: null } });
+  const known = { userId: "me", sessions: demo.sessions, sessionActivity: demo.activity, lastActivity: new Map(), inbox: demo.inbox, inboxOpen: false, isDesktop: false, selectedSessionId: "l0", openBoard: null, handleSelectSession: none, terminalRef: { current: null },
     hasBridges: true, connecting: false, listing: "done", missingLists: new Map(), refreshSessions: none, bridgeIdentities: names, offlineBridges: new Map(), directlyReachableBridgeIds: new Set(), currentComputerIds: new Set(), securityBridges: [],
     readyBridges: ["birch", "wren", "heron"].map(bridgeId => ({ bridgeId, hostname: bridgeId })), projectGroups: { projects: byProject, visibleProjects: [...byProject.keys()], hiddenProjects: new Set(), locations: new Map() }, projectBridges: new Map(),
-    computerCount: 4, onlineComputers: 3, updateIds: [], updates: { get: () => ({}) }, sessionClipboard: { copyMode: "auto", setCopyMode: none }, localMode: true, ...change };
+    sides: { ...NO_SIDES, ids: ["l0", null] }, both: [side(), side()], pair: false, canBeside: false, gone: null, setGone: none, replacing: null, rightStarted: false, restoreSides: none, besideLater: none, computerCount: 4, onlineComputers: 3, updateIds: [], updates: { get: () => ({}) }, sessionClipboard: { copyMode: "auto", setCopyMode: none }, localMode: true, ...change };
   let frame: TerminalFrame | undefined;
-  const view = { turnOff: none, setCount: none, wanted: null, arrived: none, atMap: false, toMap: none, setFrame: (next: TerminalFrame | undefined) => { frame = next; } };
+  const view = { turnOff: none, setCount: none, wanted: null, wantedPair: null, standing: none, offerIt: none, arrived: none, atMap: false, toMap: none, setFrame: (next: TerminalFrame | undefined) => { frame = next; } };
   const inbox = { entries: [], onClose: none, onOpenSession: none, onDismiss: none, onReply: none, onAnswer: none };
   render(<AttentionDraftsProvider><MapFace {...{ c: known, view, hidden: true, inbox } as unknown as MapFaceProps} /></AttentionDraftsProvider>);
-  render(<>{frame!.bar({ connection: "Local", problem: null, tokens: null })}</>);
+  render(<>{frame!.bar[0]({ connection: "Local", problem: null, tokens: null })}</>);
 }
 
 it("says over the terminal that other computers are away or their agents not known", () => {

@@ -17,8 +17,8 @@ import type { MapActions, MapNote, MapTile, NoteKind } from "./types";
 const drawn = vi.hoisted(() => vi.fn(() => "Agent"));
 vi.mock("../HarnessIcon", () => ({ harnessLabel: drawn }));
 
-const actions = Object.fromEntries(["openAgent", "openPreview", "openReview", "openAgentMenu", "toggleWorkers", "newAgent", "openBoard", "openProjectSettings", "openComputers", "openInbox"].map(name => [name, vi.fn()])) as unknown as MapActions;
-const openNote = vi.fn();
+const actions = Object.fromEntries(["openAgent", "openPreview", "openReview", "openAgentMenu", "toggleWorkers", "newAgent", "openBoard", "openProjectMenu", "showProjects", "openComputers", "openInbox"].map(name => [name, vi.fn()])) as unknown as MapActions;
+const openNote = vi.fn(), showHidden = vi.fn();
 const model = (unfolded: string[] = [], change?: (demo: ReturnType<typeof smallDemo>) => void) => { const demo = smallDemo(); change?.(demo); return buildMapModel(demoInput(demo, unfolded)); };
 const tileOf = (id: string, unfolded: string[] = [], change?: Parameters<typeof model>[1]) => model(unfolded, change).tiles.get(id)!;
 const show = (tile: MapTile, marked = false) => render(<Tile tile={tile} detail="all" marked={marked} actions={actions} onOpenNote={openNote} />);
@@ -118,20 +118,20 @@ describe("notes", () => {
 
 describe("the head of a project", () => {
   const head = (name: string) => render(<ProjectHead project={model().projects.find(project => project.name === name)!} detail="all" actions={actions} />);
-  it("tells what its agents do, without those that are done, and leads to board, settings and a new agent", () => {
+  it("tells what its agents do, without those that are done, and leads to board, menu and a new agent", () => {
     head("Kiosk");
     expect(within(screen.getByRole("list", { name: "Its agents" })).getAllByRole("listitem").map(item => item.title)).toEqual(["1 asks you", "1 stuck", "1 working"]);
-    fireEvent.click(button("Board of Kiosk")); fireEvent.click(button("Settings of Kiosk")); fireEvent.click(button("New agent in Kiosk"));
-    expect(actions.openBoard).toHaveBeenCalledWith("Kiosk"); expect(actions.openProjectSettings).toHaveBeenCalledWith("Kiosk"); expect(actions.newAgent).toHaveBeenCalledWith("Kiosk");
+    fireEvent.click(button("Board of Kiosk")); fireEvent.click(button("More about Kiosk")); fireEvent.click(button("New agent in Kiosk"));
+    expect(actions.openBoard).toHaveBeenCalledWith("Kiosk"); expect(actions.openProjectMenu).toHaveBeenCalledWith("Kiosk", button("More about Kiosk")); expect(actions.newAgent).toHaveBeenCalledWith("Kiosk");
   });
-  it("offers no settings for agents without a project, and says when nobody is there", () => {
+  it("has a menu for agents without a project too, and says when nobody is there", () => {
     render(<ProjectHead project={{ name: "", color: 0, roots: [], counts: [], boards: 0 }} detail="all" actions={actions} />);
-    expect(screen.getByRole("heading", { name: "No project" })).toBeTruthy(); expect(screen.getAllByRole("button")).toHaveLength(1); expect(screen.getByText("No agents yet")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "No project" })).toBeTruthy(); expect(screen.getAllByRole("button").map(item => item.getAttribute("aria-label"))).toEqual(["New agent without a project", "More about No project"]); expect(screen.getByText("No agents yet")).toBeTruthy();
   });
 });
 
 describe("the phone's list", () => {
-  const list = (unfolded: string[] = [], change?: Parameters<typeof model>[1]) => render(<PhoneList model={model(unfolded, change)} actions={actions} onOpenNote={openNote} />);
+  const list = (unfolded: string[] = [], change?: Parameters<typeof model>[1]) => render(<PhoneList onShowHidden={showHidden} model={model(unfolded, change)} actions={actions} onOpenNote={openNote} />);
   const names = () => [...document.querySelectorAll(".m2-row-open > b")].map(item => item.textContent);
   it("begins with what waits, each once, also from folded workers", () => {
     list();
@@ -160,20 +160,68 @@ describe("the phone's list", () => {
     cleanup(); list([], demo => { together(demo); end("k0", "k1", "k2", "k3", "t2", "t3")(demo); demo.inbox.length = 0; });
     expect(names()).not.toContain("Kiosk lead"); expect(button("3 done")).toBeTruthy();
   });
+  const row = (name: string) => [...document.querySelectorAll<HTMLElement>(".m2-row")].find(item => item.querySelector("b")!.textContent === name)!;
+  it("has a menu at each row, which does not open the agent", () => {
+    vi.mocked(actions.openAgent).mockClear(); list(["k0"]);
+    for (const name of names()) expect(within(row(name!)).getByRole("button", { name: `More about ${name}` }).getAttribute("aria-haspopup")).toBe("menu");
+    const more = button("More about Card reader"); more.getBoundingClientRect = () => ({ left: 320, right: 364, bottom: 200 }) as DOMRect; fireEvent.click(more);
+    const [session, x, y] = vi.mocked(actions.openAgentMenu).mock.lastCall!; expect([session.id, x, y]).toEqual(["k2", 364, 200]); expect(actions.openAgent).not.toHaveBeenCalled();
+    // One whose computer is away has it too.
+    fireEvent.click(button("More about Tide tables")); expect(vi.mocked(actions.openAgentMenu).mock.lastCall![0].id).toBe("t1");
+  });
+  it("tells the whole name of the computer, as a part of the row and not as a button", () => {
+    const long = "Workstation in the back room on the second floor"; const all = model(["k0"]), tile = all.tiles.get("k1")!;
+    (all.tiles as Map<string, MapTile>).set("k1", { ...tile, computer: { ...tile.computer, name: long, path: "direct" } });
+    render(<PhoneList onShowHidden={showHidden} model={all} actions={actions} onOpenNote={openNote} />);
+    const line = row("Receipt printer").querySelector(".m2-row-computer")!; expect(line.textContent).toBe(long); expect(line.closest("button")).toBe(button(new RegExp(`^Receipt printer, .*, ${long}: connected directly\\. Open$`)));
+    expect(screen.queryAllByRole("button", { name: /^Computer / })).toHaveLength(0);
+    expect(button(/^Tide tables, offline, Moss: offline, last seen .*\d\d.*\. Open$/)).toBeTruthy();
+  });
   it("shows the computer of a manager too when it is away", () => {
-    list(); expect(screen.queryAllByRole("button", { name: /^Computer Wren/ })).toHaveLength(0);
+    list(); expect(row("Kiosk lead").querySelector(".m2-row-computer")).toBeNull();
     cleanup();
     const away = model(), tile = away.tiles.get("k0")!;
     (away.tiles as Map<string, MapTile>).set("k0", { ...tile, computer: { ...tile.computer, path: "offline" } });
-    render(<PhoneList model={away} actions={actions} onOpenNote={openNote} />);
-    expect(button("Computer Wren: offline")).toBeTruthy(); expect(button("Show the 3 workers of Kiosk lead")).toBeTruthy();
+    render(<PhoneList onShowHidden={showHidden} model={away} actions={actions} onOpenNote={openNote} />);
+    expect(row("Kiosk lead").querySelector(".m2-row-computer")!.textContent).toBe("Wren"); expect(button(/^Kiosk lead, .*, 3 workers, Wren: offline\. Open$/)).toBeTruthy(); expect(button("Show the 3 workers of Kiosk lead")).toBeTruthy();
+  });
+  it("ends what waits with those in hidden projects, also when nobody else waits", () => {
+    const input = demoInput(smallDemo()), only = (shown: string[]) => buildMapModel({ ...input, projects: input.projects.filter(({ name }) => shown.includes(name)), hidden: input.projects.filter(({ name }) => !shown.includes(name)) });
+    for (const [shown, lines, words] of [[["Lantern", "Tidepool"], 2, "2 waiting agents are in a hidden project"], [["Lantern"], 1, "3 waiting agents are in hidden projects"]] as const) {
+      render(<PhoneList onShowHidden={showHidden} model={only([...shown])} actions={actions} onOpenNote={openNote} />);
+      const all = within(screen.getByRole("region", { name: "Waits for you" })).getAllByRole("button"); expect(all).toHaveLength(lines);
+      expect(all.at(-1)!.getAttribute("aria-label")).toBe(`${words}. Show them`);
+      showHidden.mockClear(); fireEvent.click(all.at(-1)!); expect(showHidden).toHaveBeenCalledOnce(); cleanup();
+    }
+  });
+  it("shows the computer of a manager too when its line is not sure", () => {
+    const unsure = model(), tile = unsure.tiles.get("k0")!; (unsure.tiles as Map<string, MapTile>).set("k0", { ...tile, computer: { ...tile.computer, line: "reconnecting" } });
+    render(<PhoneList onShowHidden={showHidden} model={unsure} actions={actions} onOpenNote={openNote} />);
+    expect(row("Kiosk lead").querySelector(".m2-row-computer")!.textContent).toBe("Wren, reconnecting"); expect(button(/^Kiosk lead, .*, Wren: reconnecting\. Open$/)).toBeTruthy();
+  });
+  it("tells an account that is not the usual one, also of a manager", () => {
+    list([], demo => { demo.sessions.find(({ id }) => id === "k0")!.account = "studio"; demo.sessions.find(({ id }) => id === "t2")!.account = "default"; });
+    expect(row("Kiosk lead").querySelector(".m2-row-computer")!.textContent).toBe("studio"); expect(button(/^Kiosk lead, .*, account studio\. Open$/)).toBeTruthy(); expect(screen.queryByRole("button", { name: /account default/ })).toBeNull();
   });
   it("says when there is nobody", () => {
-    render(<PhoneList model={{ projects: [], tiles: new Map(), seenAt: () => undefined, tileOf: () => undefined, waiting: { question: [], review: [], stuck: [] } }} actions={actions} onOpenNote={openNote} />);
+    render(<PhoneList onShowHidden={showHidden} model={{ projects: [], tiles: new Map(), seenAt: () => undefined, tileOf: () => undefined, waiting: { question: [], review: [], stuck: [] }, hidden: [], news: false }} actions={actions} onOpenNote={openNote} />);
     expect(screen.getByText("No agents yet")).toBeTruthy();
   });
 });
 
+describe("a computer's line that is not sure", () => {
+  it.each([["checking", "checking connection"], ["reconnecting", "reconnecting"]] as const)("%s: is told in words, on a tile and on the phone", (line, words) => {
+    const computer = { id: "wren", name: "Wren", path: "direct" as const, line }, tile = { ...tileOf("t3"), computer };
+    show(tile); expect(button(`Computer Wren: ${words}`).title).toBe(`Wren: ${words}`); cleanup();
+    const all = model(); (all.tiles as Map<string, MapTile>).set("t3", tile); render(<PhoneList onShowHidden={showHidden} model={all} actions={actions} onOpenNote={openNote} />);
+    expect(screen.getByText(`Wren, ${words}`)).toBeTruthy(); expect(button(`Shell, running, Wren: ${words}. Open`)).toBeTruthy();
+  });
+});
+it("shows the account on a tile only when it is not the usual one", () => {
+  const with_ = (account?: string) => { const tile = tileOf("t3"); show({ ...tile, session: { ...tile.session, account } }); };
+  with_("studio"); const sign = screen.getByRole("img", { name: "Account: studio" }); expect(sign.title).toBe("Account: studio"); expect(sign.textContent).toBe("studio"); expect(sign.previousElementSibling!.className).toBe("m2-computer"); cleanup();
+  for (const none of ["default", undefined]) { with_(none); expect(screen.queryByRole("img", { name: /^Account/ })).toBeNull(); cleanup(); }
+});
 it("compares deeply, and leaves out what no tile shows", () => {
   expect(same({ a: [1, { b: 2 }], usage: 1 }, { a: [1, { b: 2 }], usage: 2, updatedAt: "x" })).toBe(true);
   for (const [a, b] of [[{ a: 1 }, { a: 2 }], [{ a: 1 }, { b: 1 }], [{ a: undefined }, { b: undefined }], [[1], [1, 2]], [[], {}], [null, {}], [1, "1"]]) expect(same(a, b)).toBe(false);
@@ -194,9 +242,9 @@ describe("without a computer to start on", () => {
   const WHY = "No computer is connected. Start ftown on one first.";
   const without = (part: React.ReactNode) => render(<div className="m2"><NoStart.Provider value={WHY}>{part}</NoStart.Provider></div>);
   const model = buildMapModel(demoInput(smallDemo())), project = model.projects[0];
-  const bars = <Bars waiting={model.waiting} news={false} online={0} computers={2} actions={actions} onNext={vi.fn()} onFit={vi.fn()} onZoom={vi.fn()} onSearch={vi.fn()} onMenu={vi.fn()} />;
+  const bars = <Bars waiting={model.waiting} news={false} hidden={{ projects: [], sessions: [] }} onShowHidden={showHidden} online={0} computers={2} actions={actions} onNext={vi.fn()} onFit={vi.fn()} onZoom={vi.fn()} onSearch={vi.fn()} onMenu={vi.fn()} />;
   it.each([["the bar", bars, "New agent"], ["the head of a project", <ProjectHead key="h" project={project} detail="all" actions={actions} />, "New agent in Lantern"],
-    ["the phone's list", <PhoneList key="p" model={model} actions={actions} onOpenNote={openNote} />, "New agent in Lantern"]])("a new agent is off in %s, and a press says why", (_, part, name) => {
+    ["the phone's list", <PhoneList onShowHidden={showHidden} key="p" model={model} actions={actions} onOpenNote={openNote} />, "New agent in Lantern"]])("a new agent is off in %s, and a press says why", (_, part, name) => {
     without(part); const press = button(`${name}. ${WHY}`);
     expect(press.getAttribute("aria-disabled")).toBe("true"); expect(press.title).toBe(WHY); expect(screen.queryByRole("status")).toBeNull();
     fireEvent.click(press); expect(actions.newAgent).not.toHaveBeenCalled(); expect(screen.getByRole("status").textContent).toBe(WHY);

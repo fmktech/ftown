@@ -36,6 +36,9 @@ describe("the menu of the map", () => {
     expect(screen.getAllByRole("button").map(b => b.textContent?.slice(0, 9)).filter(Boolean)).toEqual(["opener", "Computers", "Back to t"]);
   });
 
+  it("has words for hidden agents without a project", () => {
+    const actions = openMenu({ hiddenProjects: ["", "Orchard"] }); fireEvent.click(screen.getByRole("button", { name: /^No project/ })); expect(actions.showProject).toHaveBeenCalledExactlyOnceWith("");
+  });
   it("says what is away and what can be updated, and shows a hidden project again as text", () => {
     const actions = openMenu({ computers: 6, offline: 2, updates: 1, hiddenProjects: ["<b>Old</b> shop"] });
     expect(screen.getByRole("button", { name: /^Computers/ }).textContent).toContain("4 of 6 in reach, 1 can be updated");
