@@ -143,6 +143,8 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
   private disposed = false;
   /** Somebody opened a terminal of this computer or typed into it while it is not connected. */
   wanted?: (bridgeId: string) => void;
+  /** Typed input of a terminal of this computer gets no answer, or something arrives again. */
+  unanswered?: (bridgeId: string, waits: boolean) => void;
 
   constructor(private readonly workspaceId?: string) {
     this.notes = workspaceId === undefined || typeof window === 'undefined' ? null : new OwnNotes(workspaceId, {
@@ -789,7 +791,10 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
         if (shown?.held.view?.state === 'holding' && this.silent.has(bridgeId)) shown.terminal.drawn(() => shown.held.screenChanged());
       },
       onScreen: data => { if (current()) { handlers.onScreen(data); this.noteOutput(sessionId); this.screenCame(sessionId, transport); this.compare(sessionId, transport); } },
-      onInputEvent: event => this.fromConnection(sessionId, event),
+      onInputEvent: event => {
+        this.fromConnection(sessionId, event);
+        if (event === 'stalled' || event === 'responding') this.unanswered?.(bridgeId, event === 'stalled');
+      },
       writer: this.writer(sessionId),
       inputPending: () => this.inputPending(sessionId),
       earlier: this.earlierOf(sessionId, bridgeId),

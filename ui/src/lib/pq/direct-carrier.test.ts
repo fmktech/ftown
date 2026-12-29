@@ -53,3 +53,13 @@ it("knows when something last arrived", async () => {
     vi.setSystemTime(9_000); expect(carrier.heardAt).toBe(5_000);
   } finally { vi.useRealTimers(); }
 });
+
+it("knows how much has left the queue of the browser", async () => {
+  const carrier = await open(), { channel } = Peer.last;
+  expect(carrier.passed).toBe(0);
+  channel.send.mockImplementation((part: Uint8Array) => { channel.bufferedAmount += part.length; });
+  await carrier.write(new Uint8Array(40_000)); expect(carrier.passed).toBe(0);
+  channel.bufferedAmount = 10_000; expect(carrier.passed).toBe(30_000);
+  await carrier.write(new Uint8Array(5_000)); expect(carrier.passed).toBe(30_000);
+  channel.bufferedAmount = 0; expect(carrier.passed).toBe(45_000);
+});

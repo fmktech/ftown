@@ -19,6 +19,8 @@ export const INTERRUPTED_WITH_RELAY_MS = 3_500;
 export const INTERRUPTED_MAX_MS = 30_000;
 /** What arrives sooner after a silence began may have waited for the page. Later it shows that the connection is only busy. */
 export const STALE_MS = 1_000;
+/** Typed input got no answer, and for so long nothing has come in or gone out on the direct connection: it is asked whether it is still there. */
+export const STILL_MS = 2_000;
 /** Without a relay, a direct connection that is just being prepared has this long to get ready before the relay is dialled again. */
 export const PREPARE_ALONE_MS = 3_000;
 
@@ -158,6 +160,23 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
       endSilence();
       options.interrupted?.(false);
     }, () => undefined);
+  };
+  let still: ReturnType<typeof setTimeout> | undefined;
+  /**
+   * A terminal waits for the answer to typed input, or does not any more. The browser may still call a dead connection alive, so it is
+   * asked. But not while something moves on it: then the answer only waits behind a large screen or a large paste.
+   */
+  const unanswered = (waits: boolean) => {
+    if (!waits) { clearTimeout(still); still = undefined; return; }
+    const session = direct, carrier = line;
+    if (still || !session || !carrier || signal.aborted) return;
+    let { heardAt, passed } = carrier, movedAt = Date.now();
+    const look = () => {
+      still = undefined;
+      if (carrier.heardAt !== heardAt || carrier.passed !== passed) ({ heardAt, passed } = carrier, movedAt = Date.now());
+      if (Date.now() - movedAt >= STILL_MS) interrupt(session); else still = setTimeout(look, STILL_MS / 4);
+    };
+    still = setTimeout(look, STILL_MS / 4);
   };
   /** Set while the relay has not answered since the page came back. */
   let relayProof: object | undefined;
@@ -334,12 +353,13 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
   document.addEventListener('visibilitychange', wake);
   signal.addEventListener('abort', () => {
     stopBack();
-    clearTimeout(timer); clearTimeout(unlockTimer); clearTimeout(askTimer); endSilence(); window.removeEventListener('online', wake); window.removeEventListener('pageshow', wake);
+    clearTimeout(timer); clearTimeout(unlockTimer); clearTimeout(askTimer); clearTimeout(still); endSilence(); window.removeEventListener('online', wake); window.removeEventListener('pageshow', wake);
     document.removeEventListener('visibilitychange', wake); direct?.close(); relay?.close();
   }, { once: true });
   schedule(0);
   return {
     hurry,
+    unanswered,
     /** True while an authenticated session (direct or relayed) is open. */
     get open() { try { current(); return true; } catch { return false; } },
     /** When something proven last came from this very computer, over either connection. */

@@ -2,7 +2,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import type { DeviceConnection } from './workspace-connection';
 import { openDirectCarrier } from './direct-carrier';
-import { INTERRUPTED_MAX_MS, INTERRUPTED_WITH_RELAY_MS, SILENT_RELAY_MS, PREPARE_ALONE_MS, STALE_MS, workspaceDashboardTransport } from './dashboard-transport';
+import { INTERRUPTED_MAX_MS, INTERRUPTED_WITH_RELAY_MS, SILENT_RELAY_MS, PREPARE_ALONE_MS, STALE_MS, STILL_MS, workspaceDashboardTransport } from './dashboard-transport';
 
 const reach = vi.hoisted(() => ({ silent: false, back: new Set<() => void>() }));
 vi.mock('./web-reach', () => ({ webSilent: () => reach.silent, onWebBack(listener: () => void) { reach.back.add(listener); return () => reach.back.delete(listener); } }));
@@ -217,7 +217,7 @@ async function onDirect() {
   vi.useFakeTimers();
   const controller = new AbortController(), events: string[] = [], reasons: boolean[] = [], answers: Array<() => void> = [];
   let silent!: () => void, dropRelay!: () => void, ended: () => void = () => {};
-  const line = { heardAt: Date.now(), waitingSince: undefined as number | undefined, onInterrupted(fn: () => void) { silent = fn; } };
+  const line = { heardAt: Date.now(), passed: 0, waitingSince: undefined as number | undefined, onInterrupted(fn: () => void) { silent = fn; } };
   vi.mocked(openDirectCarrier).mockResolvedValueOnce(line as never).mockReturnValue(new Promise(() => {}));
   const unlockState = { unlocked: true, until: Date.now() + 900_000 };
   const direct = { unlockState, rpc: vi.fn(async () => ({ status: 200, body: "reply" })), onLocked() {}, onClose(fn: () => void) { ended = fn; }, close: vi.fn(() => { events.push('closed'); ended(); }),
@@ -230,7 +230,7 @@ async function onDirect() {
     interrupted: (is, returned) => { events.push(is ? 'silent' : 'back'); if (is) reasons.push(!!returned); } });
   await vi.advanceTimersByTimeAsync(1);
   expect(events.splice(0)).toEqual(['Direct connection']);
-  return { controller, events, reasons, direct, transport, endDirect: () => ended(), silent: () => silent(), dropRelay: () => dropRelay(), relayBack: () => dial.resolve(relay()), hear: () => { line.heardAt = Date.now(); line.waitingSince = undefined; }, send: () => { line.waitingSince ??= Date.now(); },
+  return { controller, events, reasons, direct, line, transport, endDirect: () => ended(), silent: () => silent(), dropRelay: () => dropRelay(), relayBack: () => dial.resolve(relay()), hear: () => { line.heardAt = Date.now(); line.waitingSince = undefined; }, send: () => { line.waitingSince ??= Date.now(); },
     answerFirst: () => { answers.shift()!(); return vi.advanceTimersByTimeAsync(0); },
     answer: () => { line.heardAt = Date.now(); line.waitingSince = undefined; for (const done of answers.splice(0)) done(); return vi.advanceTimersByTimeAsync(0); },
     /** The computer can be reached over the relay. */
@@ -250,6 +250,52 @@ it('keeps a direct connection that answers again, asking at once and only once',
     s.silent(); // counts anew
     await vi.advanceTimersByTimeAsync(INTERRUPTED_WITH_RELAY_MS - 1);
     expect(s.events).toEqual(['silent', 'back', 'silent']);
+  } finally { s.controller.abort(); }
+});
+
+it('typed input without an answer: asks on both connections and goes to the relay when only that one answers', async () => {
+  const s = await onDirect();
+  try {
+    await vi.advanceTimersByTimeAsync(5_000);
+    s.transport.unanswered(true); s.transport.unanswered(true); // two terminals of this computer
+    await vi.advanceTimersByTimeAsync(STILL_MS - 1); expect(s.direct.ping).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1); expect(s.direct.ping).toHaveBeenCalledOnce(); expect(s.events).toEqual(['silent']);
+    await s.viaRelay(); await vi.advanceTimersByTimeAsync(INTERRUPTED_WITH_RELAY_MS);
+    expect(s.events).toEqual(['silent', 'closed', 'Encrypted relay']);
+  } finally { s.controller.abort(); }
+});
+
+it('typed input without an answer: a connection that answers the question stays, and is asked once', async () => {
+  const s = await onDirect();
+  try {
+    await vi.advanceTimersByTimeAsync(5_000);
+    s.transport.unanswered(true); await vi.advanceTimersByTimeAsync(STILL_MS); await s.viaRelay();
+    s.transport.unanswered(true); await vi.advanceTimersByTimeAsync(INTERRUPTED_WITH_RELAY_MS - 1); await s.answer();
+    await vi.advanceTimersByTimeAsync(INTERRUPTED_MAX_MS * 2);
+    expect(s.events).toEqual(['silent', 'back']); expect(s.direct.ping).toHaveBeenCalledOnce();
+  } finally { s.controller.abort(); }
+});
+
+it.each(['arrives', 'leaves'])('typed input without an answer: no question while something still %s on the direct connection', async way => {
+  const s = await onDirect();
+  try {
+    await vi.advanceTimersByTimeAsync(5_000);
+    s.transport.unanswered(true); await vi.advanceTimersByTimeAsync(100); s.transport.unanswered(true); // two terminals of this computer
+    // A large screen or a large paste on a slow line: the answer waits behind it.
+    for (let i = 0; i < 20; i++) { await vi.advanceTimersByTimeAsync(STILL_MS - 500); if (way === 'arrives') s.line.heardAt = Date.now(); else s.line.passed += 10_000; }
+    expect(s.direct.ping).not.toHaveBeenCalled();
+    s.transport.unanswered(false); await vi.advanceTimersByTimeAsync(INTERRUPTED_MAX_MS);
+    expect(s.direct.ping).not.toHaveBeenCalled(); expect(s.events).toEqual([]);
+  } finally { s.controller.abort(); }
+});
+
+it('typed input without an answer: the question comes once nothing moves any more', async () => {
+  const s = await onDirect();
+  try {
+    await vi.advanceTimersByTimeAsync(5_000);
+    s.transport.unanswered(true); await vi.advanceTimersByTimeAsync(STILL_MS - 500); s.line.passed += 10_000;
+    await vi.advanceTimersByTimeAsync(STILL_MS - 500); expect(s.direct.ping).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1_000); expect(s.direct.ping).toHaveBeenCalledOnce();
   } finally { s.controller.abort(); }
 });
 
