@@ -20,16 +20,21 @@ test('a run keeps its name over a restart of the bridge, and the next run has an
   const id = randomUUID(), root = await mkdtemp(join(tmpdir(), 'ftown-run-')), previous = { TMUX_TMPDIR: process.env.TMUX_TMPDIR, HOME: process.env.HOME };
   Object.assign(process.env, { TMUX_TMPDIR: root, HOME: root });
   const runners: ProcessRunner[] = [], tmux = (...args: string[]) => String(execFileSync('tmux', ['-L', 'ftown', ...args], { env: process.env }));
+  const begun: Promise<unknown>[] = [];
   t.after(async () => {
+    await Promise.all(begun); // a session still being created would start the server again after its end
     for (const runner of runners) runner.stopAll();
     try { execFileSync('tmux', ['-L', 'ftown', 'kill-server'], { env: process.env, stdio: 'ignore' }); } catch { /* It never started. */ }
     for (const [name, value] of Object.entries(previous)) if (value === undefined) delete process.env[name]; else process.env[name] = value;
     await rm(root, { recursive: true, force: true });
   });
   const bridge = () => { const runner = new ProcessRunner(), seen: string[] = []; runners.push(runner); runner.on('data', (_id, data) => seen.push(data)); runner.on('error', () => {}); return { runner, seen }; };
-  const run = (runner: ProcessRunner) => runner.run(id, "echo READY; while :; do sleep 1; done", { workingDir: root });
+  const run = (runner: ProcessRunner) => {
+    const ready = new Promise<void>(resolve => { runner.once('ready', () => resolve()); runner.once('error', () => resolve()); }); begun.push(ready);
+    runner.run(id, "echo READY; while :; do sleep 1; done", { workingDir: root }); return ready;
+  };
 
-  const one = bridge(); run(one.runner);
+  const one = bridge(); void run(one.runner);
   const first = one.runner.runOf(id)!; assert.ok(first, 'known before anything is started');
   await waitUntil(() => one.seen.join('').includes('READY'));
   assert.ok(one.seen[0]!.startsWith(runMark(first))); assert.equal(one.seen.join('').split('run=').length, 2, 'said once');
@@ -39,8 +44,7 @@ test('a run keeps its name over a restart of the bridge, and the next run has an
   await waitUntil(() => two.runner.runOf(id) !== undefined);
   assert.equal(two.runner.runOf(id), first); await waitUntil(() => two.seen.length > 0); assert.ok(two.seen[0]!.startsWith(runMark(first)), 'before the first output');
 
-  const ready = new Promise<void>(resolve => two.runner.once('ready', () => resolve()));
-  run(two.runner); const second = two.runner.runOf(id)!; assert.notEqual(second, first);
+  const ready = run(two.runner), second = two.runner.runOf(id)!; assert.notEqual(second, first);
   await ready; await waitUntil(() => two.seen.join('').includes(runMark(second)));
   assert.equal(tmux('show-options', '-v', '-t', tmuxSessionName(id), '@ftown_run').trim(), second);
   two.runner.stopAll();
@@ -151,4 +155,5 @@ for (const settled of [true, false]) for (const end of ['exit 3', 'exit 0']) tes
   const before = shown(); await signOn();
   assert.equal(before, shown(), 'what was typed for this screen goes by itself only when it is the same after signing on again');
   assert.match(before, /READY/);
+  if (end === 'exit 0') assert.match(before, /last words/, 'a normal end leaves the text above');
 });
