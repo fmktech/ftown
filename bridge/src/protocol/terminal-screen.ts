@@ -25,7 +25,8 @@ export function readScreen(data: string): { ended: boolean; empty: boolean } {
   const take = (mark: string): boolean => { const there = rest.startsWith(mark); if (there) rest = rest.slice(mark.length); return there; };
   take(SCREEN_RESET); take(SCREEN_REDRAWN);
   const ended = take(SCREEN_ENDED);
-  return { ended, empty: !rest };
+  // eslint-disable-next-line no-control-regex
+  return { ended, empty: !rest.replace(/^\x1b\]7717;run=[^\x07]*\x07/, '') };
 }
 
 /** Begins the visible screen after a part of the output that was skipped; the empty line above it is where that part is missing. */
