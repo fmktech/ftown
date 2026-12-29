@@ -68,6 +68,32 @@ export async function controlDirect(page: Page, initiallyBlocked = false) {
   };
 }
 
+/** Call before the page is opened. While held, nothing from a computer or the broker reaches the page; it goes on sending. `release` lets all of it in, in order. */
+export async function holdIncoming(page: Page) {
+  await page.addInitScript(() => {
+    let held: (() => void)[] | null = null;
+    const passed = new WeakSet<Event>();
+    // The first listener of each line, so it decides for all others.
+    const watch = (line: EventTarget) => line.addEventListener("message", event => {
+      if (!held || passed.has(event)) return;
+      event.stopImmediatePropagation();
+      const again = new MessageEvent("message", { data: (event as MessageEvent).data });
+      passed.add(again); held.push(() => line.dispatchEvent(again));
+    });
+    window.addEventListener("e2e-hold", () => { held ??= []; });
+    window.addEventListener("e2e-release", () => { const waiting = held ?? []; held = null; for (const run of waiting) run(); });
+    const Peer = window.RTCPeerConnection, Socket = window.WebSocket;
+    if (Peer) window.RTCPeerConnection = class extends Peer {
+      override createDataChannel(...args: Parameters<RTCPeerConnection["createDataChannel"]>) { const channel = super.createDataChannel(...args); watch(channel); return channel; }
+    };
+    window.WebSocket = class extends Socket { constructor(...args: ConstructorParameters<typeof Socket>) { super(...args); watch(this); } };
+  });
+  return {
+    hold: () => page.evaluate(() => { window.dispatchEvent(new Event("e2e-hold")); }),
+    release: () => page.evaluate(() => { window.dispatchEvent(new Event("e2e-release")); }),
+  };
+}
+
 export async function expectTerminalPath(page: Page, name: "Direct connection" | "Encrypted relay") {
   await expect(page.getByTestId("terminal-header").getByText(name, { exact: true })).toBeVisible({ timeout: 45_000 });
 }
@@ -86,12 +112,12 @@ export async function terminalRoundTrip(page: Page) {
   return marker;
 }
 
-export async function withShells<T>(names: string[], run: () => Promise<T>) {
+export async function withShells<T>(names: string[], run: () => Promise<T>, projectName = "E2E") {
   const ids: string[] = [];
   try {
     for (const name of names) {
       const created = await bridgeApiFetch("POST", "/api/sessions", {
-        body: { projectName: "E2E", name, shellType: "shell", command: "exec /bin/bash --norc -i" },
+        body: { projectName, name, shellType: "shell", command: "exec /bin/bash --norc -i" },
       });
       expect(created.status).toBe(201);
       ids.push((created.body as { session: { id: string } }).session.id);

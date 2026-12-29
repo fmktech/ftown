@@ -3,7 +3,7 @@ import type { DashboardController } from "@/hooks/dashboard/useDashboardControll
 import { CHECKING } from "@/lib/pq/checking";
 import { activeStep } from "./active-step";
 import { buildMapModel, keepColors } from "./model";
-import type { MapComputer, MapInput, MapModel } from "./types";
+import type { MapComputer, MapGlance, MapInput, MapModel } from "./types";
 
 const PAUSE_MS = 250, COVERED_MS = 2_000, MINUTE_MS = 60_000;
 
@@ -31,7 +31,7 @@ function readColors(key: string): Record<string, unknown> {
 }
 
 /** The map's model from what the page knows. `wait` is true while a finger moves the map. Covered by a terminal it only keeps the count fresh. */
-export function useMapModel({ sessions, sessionActivity, lastActivity, workspaceById, inbox, projectGroups, boards, bridgeIdentities, offlineBridges, directlyReachableBridgeIds, currentComputerIds }: Known, unfolded: ReadonlySet<string>, seen: ReadonlySet<string>, wait: () => boolean, covered: boolean, colorStore: string): { model: MapModel; colors: ReadonlyMap<string, number>; tileOf: MapModel["tileOf"] } {
+export function useMapModel({ sessions, sessionActivity, lastActivity, workspaceById, inbox, projectGroups, boards, bridgeIdentities, offlineBridges, directlyReachableBridgeIds, currentComputerIds }: Known, unfolded: ReadonlySet<string>, seen: ReadonlySet<string>, wait: () => boolean, covered: boolean, colorStore: string, glance: MapGlance): { model: MapModel; colors: ReadonlyMap<string, number>; tileOf: MapModel["tileOf"] } {
   const { projects, visibleProjects, hiddenProjects } = projectGroups, hiddenNames = [...projects.keys()].filter(name => hiddenProjects.has(name));
   // It changes with nearly every piece of news, and is shown in coarse steps: looked at once a minute, and when the model is made anew anyway.
   const times = useRef(lastActivity), [minute, setMinute] = useState(0);
@@ -59,7 +59,8 @@ export function useMapModel({ sessions, sessionActivity, lastActivity, workspace
   }; }, [sessions, sessionActivity, inbox, JSON.stringify(visibleProjects), lines, minute, lastActivity.size, colors, boards, bridgeIdentities, offlineBridges, directlyReachableBridgeIds, currentComputerIds]);
   const steady = useSteady(input, wait, covered ? COVERED_MS : PAUSE_MS);
   // Folding is an answer to a click: it does not wait.
-  const model = useMemo(() => buildMapModel({ ...steady, unfolded, seen }), [steady, unfolded, seen]);
+  const beside = useSteady(glance, wait);
+  const model = useMemo(() => buildMapModel({ ...steady, unfolded, seen, glance: beside }), [steady, unfolded, seen, beside]);
   // An agent made just now is opened before the map knows it.
   return { model, colors, tileOf: id => model.tileOf(id) ?? buildMapModel({ ...input, unfolded, seen }).tileOf(id) };
 }

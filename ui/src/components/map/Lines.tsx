@@ -1,5 +1,6 @@
 import { memo } from "react";
-import { TILE } from "./layout";
+import { columnsOf } from "./digest-lines";
+import { BOARD, TILE } from "./layout";
 import type { MapLayout, MapModel } from "./types";
 
 type Point = [x: number, y: number];
@@ -29,5 +30,22 @@ export const Lines = memo(function Lines({ model, layout }: { model: MapModel; l
         <path d={path([[side, start], [turn, start], [turn, above], [to.x + 44, above], [to.x + 44, to.y]])} /><circle cx={to.x + 44} cy={to.y - 3} r="7" />
       </g>;
     });
+  })}</svg>;
+});
+
+/** Dashed, from a ticket on a board to the agents that work on it. It lies below the tiles and runs in the gaps between them. */
+export const Ties = memo(function Ties({ model, layout }: { model: MapModel; layout: MapLayout }) {
+  return <svg className="m2-ties" aria-hidden="true">{model.projects.flatMap(({ name, board }) => {
+    const from = layout.boards.get(name);
+    if (!board || !from) return [];
+    const places = columnsOf(board, BOARD.width - 8);
+    return board.columns.flatMap((column, index) => [...new Set(column.tickets.flatMap(ticket => ticket.agents))].flatMap(id => {
+      const to = layout.tiles.get(id);
+      if (!to) return [];
+      const x = from.x + 4 + places[index].x + places[index].w / 2, end = to.x + to.w - 54, below = to.y + to.h, above = from.y - 18;
+      // Right below it there is only one gap; otherwise along the gap beside it.
+      const near = above - below < 40 && above > below, beside = to.x + to.w + 17;
+      return <g key={`${name} ${column.id} ${id}`}><path d={path(near ? [[x, from.y], [x, above], [end, above], [end, below]] : [[x, from.y], [x, above], [beside, above], [beside, below + 20], [end, below + 20], [end, below]])} /><circle cx={end} cy={below + 3} r="7" /></g>;
+    }));
   })}</svg>;
 });

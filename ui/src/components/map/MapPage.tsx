@@ -32,6 +32,7 @@ export interface MapPageProps {
   notes: NotePanelProps["inbox"];
   /** Filled with the way to move the map from outside. */
   surface: React.RefObject<SurfaceHandle | null>;
+  page?: React.RefObject<HTMLDivElement | null>;
   camera?: Camera;
   onCamera?: (camera: Camera) => void;
   /** Computers whose agents are not known, and why the map is empty. */
@@ -42,10 +43,10 @@ export interface MapPageProps {
 }
 
 /** The map with its bars and panels, from plain data: the page and the preview both draw this. */
-export function MapPage({ model, actions, look, hidden = false, phone, menu, onAllWorkers, inboxOpen, inbox, onSearch, notes, surface, camera, onCamera, last, about, empty }: MapPageProps) {
+export function MapPage({ model, actions, look, hidden = false, phone, menu, onAllWorkers, inboxOpen, inbox, onSearch, notes, surface, page: given, camera, onCamera, last, about, empty }: MapPageProps) {
   const [menuOpen, setMenuOpen] = useState(false), [open, setOpen] = useState<{ note: MapNote; opener: HTMLElement }>();
   const onOpenNote = useCallback((note: MapNote, opener: HTMLElement) => setOpen({ note, opener }), []), closeNote = useCallback(() => setOpen(undefined), []);
-  const noStart = useContext(NoStart), page = useRef<HTMLDivElement>(null), turn = useRef<Partial<Record<Kind, string>>>({});
+  const noStart = useContext(NoStart), own = useRef<HTMLDivElement>(null), page = given ?? own, turn = useRef<Partial<Record<Kind, string>>>({});
   const tiles = [...model.tiles.values()], managers = tiles.filter(tile => tile.children.length > 0);
   const workers = managers.some(tile => tile.unfolded) ? "shown" as const : "folded" as const;
   /** In a hidden project, and on the way to its place on the map. `asked`: somebody who does something else meanwhile keeps the front. */

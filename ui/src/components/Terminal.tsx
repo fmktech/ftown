@@ -328,6 +328,8 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
       heldInput: setHeld,
       missedInput: setMissed,
       loading: setLoading,
+      // Nothing is drawn for it: the text that waits says so itself.
+      takesInput: takes => { containerRef.current?.toggleAttribute("data-takes-input", takes); },
       unsent: notice => noteUnsentRef.current(notice),
     });
     return () => { hide(); openedRef.current = false; setHeld(null); setMissed(null); setLoading(false); };

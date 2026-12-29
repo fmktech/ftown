@@ -3,7 +3,8 @@
 import { Fragment, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type FocusEvent, type KeyboardEvent, type MouseEvent, type PointerEvent, type Ref } from "react";
 import { bringIntoView, middleTile, nextTile, zoomAt } from "./camera";
 import { arrangementKey, chooseArrangement, detailAt, fitCamera, layoutMap, type Arrangement } from "./layout";
-import { Lines } from "./Lines";
+import { BoardCard, TalkCard } from "./Glance";
+import { Lines, Ties } from "./Lines";
 import type { Box, Camera, Detail, MapActions, MapModel, MapNote, ProjectHeadProps, TileProps } from "./types";
 import "./surface.css";
 
@@ -59,15 +60,16 @@ export function Surface({ model, actions, onOpenNote, Tile, ProjectHead, camera:
     surface.style.transform = `translate(${x}px, ${y}px) scale(${zoom})`;
     // The dots only shift by a part of their distance: painted once, moved by the browser.
     if (ground.current) ground.current.style.transform = `translate(${(x % 28 + 28) % 28}px, ${(y % 28 + 28) % 28}px)`;
-    // Every tile reads this for its sizes. While the hand still zooms, the picture is only scaled; the sizes follow when it rests.
+    // Every tile reads this for its sizes, and what it shows. While the hand still zooms, the picture is only scaled; both follow when it rests, or one frame would have to lay out the whole map.
     const sizes = () => {
+      setDetail(detailAt(camera.current.zoom));
       const inverse = (Math.ceil(20 / camera.current.zoom) / 20).toFixed(2);
       if (surface.style.getPropertyValue("--m2-iz") !== inverse) surface.style.setProperty("--m2-iz", inverse);
     };
     window.clearTimeout(resting.current);
     if (surface.style.getPropertyValue("--m2-iz") && zoom !== drawn.current) resting.current = window.setTimeout(sizes, 120); else sizes();
     drawn.current = zoom;
-    setDetail(detailAt(zoom));
+    if (Date.now() - wheelAt.current > 200 && pointers.current.size < 2) setDetail(detailAt(zoom));
   }, []);
   const move = useCallback((next: Camera, how: "at once" | "fly" = "at once") => {
     if (next === camera.current) return;
@@ -189,9 +191,9 @@ export function Surface({ model, actions, onOpenNote, Tile, ProjectHead, camera:
   /** Tab can go to what is out of sight. The browser would scroll the map under the camera, so the camera goes there. */
   const focused = (event: FocusEvent<HTMLElement>) => {
     choose(event);
-    const target = event.target, frame = target.closest<HTMLElement>("[data-tile], .m2-area");
+    const target = event.target, frame = target.closest<HTMLElement>("[data-tile], [data-talk], [data-board], .m2-area");
     if (ownFocus.current || !frame || !target.matches(":focus-visible")) return;
-    const tile = layout.tiles.get(frame.dataset.tile ?? ""), at = tile ?? layout.areas.get(frame.dataset.area ?? "");
+    const { tile: id = "", talk = "", board = "" } = frame.dataset, tile = layout.tiles.get(id) ?? layout.talks.get(talk) ?? layout.boards.get(board), at = tile ?? layout.areas.get(frame.dataset.area ?? "");
     if (!at) return;
     // Measured against its frame: the camera may still be on its way.
     const outer = frame.getBoundingClientRect(), inner = target.getBoundingClientRect(), scale = outer.width / at.w || 1;
@@ -227,7 +229,7 @@ export function Surface({ model, actions, onOpenNote, Tile, ProjectHead, camera:
     <div ref={world} className="m2-world" data-detail={detail}>
       {/* Project by project, so that Tab goes from the tools of one to its agents. */}
       {model.projects.map(project => {
-        const { x, y, w, h } = layout.areas.get(project.name)!;
+        const { x, y, w, h } = layout.areas.get(project.name)!, talkAt = layout.talks.get(project.name), boardAt = layout.boards.get(project.name);
         return <Fragment key={project.name}>
           <section className="m2-area" data-area={project.name} data-color={project.color} aria-label={project.name || "No project"} style={{ left: x, top: y, width: w, height: h }}>
             <ProjectHead project={project} detail={detail} actions={actions} />
@@ -236,8 +238,11 @@ export function Surface({ model, actions, onOpenNote, Tile, ProjectHead, camera:
             const id = tile.session.id, place = layout.tiles.get(id)!;
             return <div key={id} className="m2-place" data-tile={id} data-color={project.color} style={{ left: place.x, top: place.y }}><Tile tile={tile} detail={detail} marked={marked === id} actions={actions} onOpenNote={onOpenNote} /></div>;
           })}
+          {project.talk && talkAt && <div className="m2-place" data-talk={project.name} style={{ left: talkAt.x, top: talkAt.y, height: talkAt.h }}><TalkCard project={project} now={project.talk} actions={actions} /></div>}
+          {project.board && boardAt && <div className="m2-place" data-board={project.name} style={{ left: boardAt.x, top: boardAt.y, width: boardAt.w, height: boardAt.h }}><BoardCard project={project} now={project.board} actions={actions} /></div>}
         </Fragment>;
       })}
+      <Ties model={model} layout={layout} />
       <Lines model={model} layout={layout} />
     </div>
   </div>;

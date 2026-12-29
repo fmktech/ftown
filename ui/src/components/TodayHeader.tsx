@@ -20,7 +20,7 @@ function NavigationIcon({ kind }: { kind: "bridge" | "local" | "p2p" | "cloud" |
 /** The header of today's page with its menus. */
 export function TodayHeader({ c, onMap }: { c: DashboardController; onMap: () => void }) {
   const {
-    centrifugoUrl, closeNavigation, computerCount, connectionError, connectionStatus, directlyReachableBridgeIds, hasBridges, isDesktop, localMode, navigationButtonRef,
+    centrifugoUrl, closeNavigation, computerCount, connectionError, connectionStatus, directlyReachableBridgeIds, hasBridges, isDesktop, leaveLabel, localMode, navigationButtonRef,
     navigationRef, onDisconnect, onlineComputers, openSecurity, readyBridges, selectedTransportMode, sessionClipboard, setShowBridges, setShowNavigation,
     setShowNewSession, setShowToken, setShowUserMenu, showNavigation, showToken, showUserMenu, token, userId, userMenuRef, workspaceComputers, workspacePath,
     workspaceStatus,
@@ -268,7 +268,7 @@ export function TodayHeader({ c, onMap }: { c: DashboardController; onMap: () =>
                   e.currentTarget.style.background = "none";
                 }}
               >
-                {workspaceComputers ? "Return to computers" : localMode ? "Forget this browser" : "Disconnect"}
+                {leaveLabel}
               </button>
             </div>
           )}

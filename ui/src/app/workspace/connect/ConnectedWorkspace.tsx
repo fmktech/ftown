@@ -55,7 +55,7 @@ export function ConnectedWorkspace({ workspace, onDisconnect }: {
       connectionError={null}
       token=""
       centrifugoUrl=""
-      localMode onDisconnect={onDisconnect}
+      localMode onDisconnect={onDisconnect} leaveLabel="Return to computers"
       notice={!computers.some(computer => computer.online || computer.needsUnlock) ? <NoComputerAnswers computers={computers} /> : silent && computers.some(computer => computer.online) && <NoInternet computers={computers} />}
       workspaceComputers={computers} onConnectWorkspaceBridge={connect} onHurryComputer={workspace.hurry}
       workspaceRoster={roster} workspaceEndpointId={workspace.device.endpoint.endpoint.id} workspaceDeviceActions={<InviteDevice workspace={workspace} />} />
