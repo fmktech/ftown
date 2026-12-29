@@ -107,23 +107,29 @@ test("after Rerun the keyboard is in the new terminal of that side, on the map a
   test.setTimeout(240_000);
   // These shells leave no exit code behind, so the button says "Retry" here.
   const [fig, plum] = names("Fig", "Plum"), again = page.getByRole("button", { name: /^(Rerun|Retry)/ }).filter({ visible: true }).first();
-  /** The program is new when its prompt stands there again. What is typed sooner is kept, with a button to send it. */
   const rerun = async (name: string) => {
     await page.keyboard.type("exit\n"); await expect.poll(() => text(page, name), { timeout: 45_000 }).toBe("[exited]");
     await again.click({ timeout: 45_000 }); await prompt(page, name); await hasKeyboard(page, name);
   };
+  const waiting = (name: string) => side(page, name).getByTestId("held-input");
+  /** Until the page has signed on to the new program, it keeps what is typed and leaves it to the person to send it. Nothing on the page tells when that is over. */
+  const arrives = (name: string, wanted: string) => expect.poll(async () => {
+    const send = waiting(name).getByRole("button", { name: "Send", exact: true });
+    if (await send.isVisible()) await send.click({ timeout: 5_000 }).catch(() => {}); // not ready yet, or gone meanwhile: looked at again
+    return text(page, name);
+  }, { timeout: 60_000 }).toContain(wanted);
   await loginWorkspace(page, { bridge: "writer" });
   await withShells([fig, plum], async () => {
     await page.getByText(fig, { exact: true }).filter({ visible: true }).first().click();
     await prompt(page, fig); await into(page, fig);
     await rerun(fig);
     await page.keyboard.type("echo list-$((40+2))\n");
-    await expect.poll(() => text(page, fig), { timeout: 45_000 }).toContain("list-42");
+    await arrives(fig, "list-42");
     await pair(page, fig, plum);
     await rerun(plum);
     await page.keyboard.type("echo map-$((40+2))\n");
-    await expect.poll(() => text(page, plum), { timeout: 45_000 }).toContain("map-42");
-    expect(await text(page, fig)).not.toContain("map-");
+    await arrives(plum, "map-42");
+    expect(await text(page, fig)).not.toContain("map-"); await expect(waiting(fig)).toHaveCount(0);
   });
 });
 
