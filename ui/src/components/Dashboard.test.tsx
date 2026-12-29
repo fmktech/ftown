@@ -953,6 +953,35 @@ describe("coordinator attention", () => {
       expect(state.terminalFocus).toHaveBeenCalled(); expect(window.location.search).toBe("");
     });
 
+    const linked = async () => { localStorage.setItem("ftown:overviewClosed", "true"); window.history.replaceState(null, "", "/dashboard?session=child&attention=att-child"); const page = mountDashboard(); await waitFor(() => expect(childPane()).toBeTruthy()); state.terminalFocus.mockClear(); return page; };
+    const answer = () => act(async () => { const send = within(childPane()!).getByRole("button", { name: "Send answer" }); fireEvent.click(within(childPane()!).getByLabelText("SQLite")); send.focus(); fireEvent.click(send); });
+
+    it.each([["waiter", "Answer delivered to Worker.", false], ["failed", "Answer saved, but mail delivery failed. The agent can read it with ftown sessions attention-status.", true]] as const)("an answer that was only saved is said as a warning (%s)", async (delivery, words, warn) => {
+      state.answerSessionAttention.mockResolvedValue({ ok: true, delivery }); await linked(); await answer(); await waitFor(() => expect(childPane()).toBeNull());
+      const said = document.querySelector(".overview-said")!; expect(said.textContent).toBe(words); expect(said.getAttribute("title")).toBe(words); expect(said.hasAttribute("data-warn")).toBe(warn);
+    });
+
+    it("what became of an answer is not said beside another manager", async () => {
+      state.sessions = [...state.sessions, session("chief", "Chief"), session("helper", "Helper", { parentSessionId: "chief" })];
+      await linked(); await answer(); const said = () => document.querySelector(".overview-said")!.textContent; await waitFor(() => expect(said()).toBe("Answer delivered to Worker."));
+      enter(/Chief/); expect(offer()).toBeTruthy(); expect(said()).toBe(""); enter(/Boss/); expect(said()).toBe("Answer delivered to Worker.");
+    });
+
+    it.each(["dismissed", "replied to"])("the keyboard goes to the terminal when an item is %s, and not when that fails", async how => {
+      if (how === "replied to") { const { prompt: _prompt, ...plain } = escalated(); state.activity = new Map([["child", { activity: "idle", attention: plain }]]); state.boardSnapshot = { ...(state.boardSnapshot as object), attention: [] } as typeof state.boardSnapshot; }
+      const { refresh } = await linked(), pane = () => within(childPane()!);
+      const go = () => act(async () => { if (how === "replied to") fireEvent.change(pane().getByLabelText("Reply to Worker"), { target: { value: "Take SQLite" } }); const button = pane().getByRole("button", { name: how === "dismissed" ? "Dismiss" : "Send reply" }); button.focus(); fireEvent.click(button); });
+      if (how === "dismissed") state.clearSessionAttention.mockRejectedValueOnce(new Error("Refused")); else state.replyRefused = true;
+      await go(); expect(childPane()).toBeTruthy(); expect(state.terminalFocus).not.toHaveBeenCalled(); state.replyRefused = false;
+      await go(); state.activity = new Map(); await refresh(); await waitFor(() => expect(childPane()).toBeNull()); full(); expect(state.terminalFocus).toHaveBeenCalled();
+    });
+
+    it("the button brings the Overview in front of the other tabs", () => {
+      localStorage.setItem("ftown:overviewClosed", "true"); boss({ preview: demoPreview, pullRequestUrl: "https://github.com/fmktech/ftown/pull/1" }); mountDashboard(); enter(/Boss/); fireEvent.click(headerAction("Review pull request")!);
+      expect(overview()).toBeNull(); fireEvent.click(offer()!); expect(overview()).toBeTruthy();
+      const tabs = within(screen.getByRole("tablist", { name: "Auxiliary view" })); expect(tabs.getAllByRole("tab").map(tab => tab.textContent)).toEqual(["Overview", "Preview", "PR review"]); expect(tabs.getByRole("tab", { selected: true }).textContent).toBe("Overview");
+    });
+
     it("what became of an answer is said for six seconds", async () => {
       localStorage.setItem("ftown:overviewClosed", "true"); mountDashboard(); enter(/Boss/); fireEvent.click(offer()!);
       fireEvent.click(await screen.findByRole("button", { name: "Answer Worker" })); localStorage.setItem("ftown:overviewClosed", "true");
@@ -974,9 +1003,9 @@ describe("coordinator attention", () => {
       const item = (name: string) => screen.queryByRole("region", { name: `Request from ${name}` });
       try {
         const { refresh } = mountDashboard(); await notify("child", "att-child");
-        let arrive!: (result: { ok: true; delivery: "waiter" }) => void; state.answerAttentionItem.mockReturnValueOnce(new Promise(resolve => { arrive = resolve; }));
+        let arrive!: (result: { ok: true; delivery: "waiter" }) => void; state.answerSessionAttention.mockReturnValueOnce(new Promise(resolve => { arrive = resolve; }));
         fireEvent.click(within(item("Worker")!).getByLabelText("SQLite")); fireEvent.click(within(item("Worker")!).getByRole("button", { name: "Send answer" }));
-        await notify("child2", "att-two"); await act(async () => arrive({ ok: true, delivery: "waiter" })); state.terminalFocus.mockClear();
+        await notify("child2", "att-two"); expect(document.querySelector(".overview-said")!.textContent).toBe(""); await act(async () => arrive({ ok: true, delivery: "waiter" })); expect(document.querySelector(".overview-said")!.textContent).toBe("Answer delivered to Worker."); state.terminalFocus.mockClear();
         within(item("Second")!).getByLabelText("SQLite").focus(); state.activity = new Map(); await refresh();
         expect(item("Second")).toBeNull(); expect(state.terminalFocus).not.toHaveBeenCalled(); full();
       } finally { Reflect.deleteProperty(navigator, "serviceWorker"); }
