@@ -49,7 +49,7 @@ import type { PushNotice } from './push-notifier.js';
 import { AttentionStore, AttentionError, type SubagentIdleSignal } from './attention-store.js';
 import { progressHookActivity, sanitizeAttentionText, sanitizeProgressHook, type AttentionItem } from './attention-events.js';
 import { parseAttentionPrompt } from './attention-prompt.js';
-import { ATTENTION_ITEM_WAIT_MAX_SECONDS, type AttentionPrompt } from './attention-prompt-protocol.js';
+import { ATTENTION_ITEM_WAIT_MAX_SECONDS, type AttentionPrompt, type AttentionReader } from './attention-prompt-protocol.js';
 import type { Session } from './types.js';
 import { MailDeliveryService, parseMailInput, sanitizeMessageText, parseNativeWakeRegistration, NativeWakeRegistrationError, type AcceptMailResult } from './mail-delivery.js';
 import type { ProcessRunner } from './claude-runner.js';
@@ -92,6 +92,8 @@ import {
 } from './coordination/contract-b.js';
 import {
   decideRoute,
+  ANSWER_ALREADY_RECEIVED,
+  answerMailKey,
   queueAttentionAnswer,
   formatParentQuestionMail,
   markArchivedWorktreeRetained,
@@ -1407,9 +1409,9 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
         body.answers,
         undefined,
         { kind: 'session', sessionId: parent.id, name: parent.name },
-        item => queueAttentionAnswer({
-          child, item, sender: { from: parent.id, fromName: parent.name },
-          acceptMail: (session, mailBody) => this.acceptSessionMail(session, mailBody),
+        (item, quiet) => queueAttentionAnswer({
+          child, item, quiet, sender: { from: parent.id, fromName: parent.name },
+          acceptMail: (session, mailBody, quietly) => this.acceptSessionMail(session, mailBody, quietly),
         }),
       );
       jsonResponse(res, 200, { event: item });
@@ -1938,6 +1940,17 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
       return;
     }
 
+    const receivedMatch = path.match(/^\/api\/sessions\/([a-zA-Z0-9_-]+)\/attention\/([A-Za-z0-9_-]{1,100})\/received$/);
+    if (receivedMatch) {
+      const [, id, eventId] = receivedMatch;
+      if (req.method !== 'POST') { jsonResponse(res, 405, { error: 'Method not allowed' }); return; }
+      if (this.readCallerSessionId(req) !== id) { jsonResponse(res, 403, { error: 'Only the session itself can do this', code: 'forbidden' }); return; }
+      if (!await this.store.loadSession(id)) { jsonResponse(res, 404, { error: 'Session not found', code: 'unknown_session' }); return; }
+      if (!this.attention) { jsonResponse(res, 503, { error: 'Attention store not ready', code: 'attention_not_ready' }); return; }
+      jsonResponse(res, 200, { delivery: await this.attention.received(id, eventId,
+        commit => this.mail.takeBackMail(id, answerMailKey(eventId), ANSWER_ALREADY_RECEIVED, commit)) });
+      return;
+    }
     const attentionMatch = path.match(/^\/api\/sessions\/([a-zA-Z0-9_-]+)\/attention(?:\/([A-Za-z0-9_-]+))?$/);
     if (attentionMatch) {
       const id = attentionMatch[1];
@@ -2023,13 +2036,17 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
         const raw = url.searchParams.get('waitSeconds');
         if (raw !== null && (!/^\d+$/.test(raw) || Number(raw) > ATTENTION_ITEM_WAIT_MAX_SECONDS)) throw new BadRequestError('Invalid waitSeconds');
         const waitSeconds = raw === null ? 0 : Number(raw);
+        // Only the session itself can say that the answer reached it.
+        const reader: AttentionReader = !url.searchParams.has('receipt') ? 'older'
+          : url.searchParams.get('receipt') === '1' && this.readCallerSessionId(req) === id ? 'session' : 'onlooker';
         const controller = new AbortController();
         const cancel = () => controller.abort();
         res.on('close', cancel);
         if (res.destroyed) controller.abort();
         try {
-          const item = await this.attention.waitForItem(id, attentionSub, waitSeconds * 1000, controller.signal);
-          if (!res.destroyed) jsonResponse(res, 200, { event: item });
+          const item = await this.attention.waitForItem(id, attentionSub, waitSeconds * 1000, controller.signal, reader);
+          const answerMail = reader === 'session' && item.answer?.delivery === 'mail' ? await this.mailStore?.stateOf(id, answerMailKey(attentionSub)) ?? 'handed_over' : undefined;
+          if (!res.destroyed) jsonResponse(res, 200, { event: item, ...(answerMail && { answerMail }) });
         } finally { res.off('close', cancel); }
         return;
       }
@@ -2986,9 +3003,9 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
   }
 
   /** Queue arbitrary mail (e.g. an attention answer with a threadId) through the durable delivery path. */
-  async acceptSessionMail(session: Session, body: Record<string, unknown>): Promise<AcceptMailResult> {
+  async acceptSessionMail(session: Session, body: Record<string, unknown>, quiet = false): Promise<AcceptMailResult> {
     if (!this.mail.isReady()) return { ok: false, error: 'Mail store not ready' };
-    return this.mail.acceptMail(session, body);
+    return this.mail.acceptMail(session, body, quiet);
   }
 
   /** Best-effort child-idle tree event emission. */
