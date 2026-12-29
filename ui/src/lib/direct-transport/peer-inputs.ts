@@ -17,6 +17,11 @@ const TEXT = /^[^\x00-\x1f\x7f-\x9f]+$/;
 /** Only this waits. A word that comes in one piece, suggested, swiped or spoken, goes at once: nothing follows it soon. */
 const isLetter = (text: string) => text.length <= 2 && [...text].length === 1;
 
+/** All terminals of a computer are on one connection: a fault of one of them must not end it. */
+export function ofOneTerminal(run: () => void): void {
+  try { run(); } catch (error) { console.error('A terminal failed', error); }
+}
+
 /** Everything one connection does about input: it attaches terminals, sends what they type, and finds out what arrived. */
 export class PeerInputs {
   /** Both outlive detach: input typed before the person looked at another session can still be confirmed or lost. */

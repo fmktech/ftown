@@ -27,6 +27,7 @@ import {
   workingDirMissingResponse,
 } from './local-api-server.js';
 import { SessionStore } from './session-store.js';
+import { TerminalManager } from './terminal-manager.js';
 import { saveAccounts } from './accounts.js';
 import { SessionController } from './session-controller.js';
 import { PreviewChatStore } from './preview-chat.js';
@@ -2895,5 +2896,21 @@ describe('LocalApiServer mail that does not reach its reader', () => {
     assert.deepEqual(await reading, ['a']);
     await closing;
     assert.deepEqual(await f.unread(), []);
+  });
+});
+
+describe('LocalApiServer and the last screen of an ended program', () => {
+  it('a cleared terminal shows nothing of it any more', async t => {
+    const home = mkdtempSync(join(tmpdir(), 'ftown-last-screen-')), store = new SessionStore(join(home, 'data')), server = new LocalApiServer(), terminals = new TerminalManager();
+    await store.saveSession({ id: 'done', name: 'Done', command: 'test', shellType: 'shell', status: 'error', bridgeId: 'b', createdAt: '', updatedAt: '' });
+    server.setAuthToken('token');
+    server.setDependencies(store, { isRunning: () => false } as unknown as ProcessRunner, {} as CentrifugoClient, 'user', terminals);
+    const port = await server.start();
+    t.after(() => { server.stop(); rmSync(home, { recursive: true, force: true }); });
+    terminals.write('done', 'last words'); terminals.end('done');
+    await new Promise<void>(resolve => terminals.whenParsed('done', resolve));
+    assert.match(terminals.lastScreen('done'), /last words/);
+    assert.equal((await api(port, 'token', 'DELETE', '/api/sessions/done/screen')).status, 200);
+    assert.equal(terminals.lastScreen('done'), '');
   });
 });

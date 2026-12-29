@@ -1,5 +1,5 @@
 import type { ProcessRunner } from './claude-runner.js';
-import { SCREEN_REDRAWN, SCREEN_RESET } from './protocol/terminal-screen.js';
+import { SCREEN_ENDED, SCREEN_REDRAWN, SCREEN_RESET } from './protocol/terminal-screen.js';
 import type { SessionStore } from './session-store.js';
 import type { TerminalManager } from './terminal-manager.js';
 import { TerminalPump, type TerminalPumpDeps } from './terminal-pump.js';
@@ -19,8 +19,8 @@ const CATCH_UP_RETRY_MS = 50;
 
 export interface TerminalOutputDeps {
   store: TerminalPumpDeps['store'] & Pick<SessionStore, 'setPendingTerminalFlush'>;
-  terminalManager: Pick<TerminalManager, 'write' | 'destroy' | 'serialize' | 'whenParsed' | 'catchUp'>;
-  runner: Pick<ProcessRunner, 'on' | 'stopAll' | 'redraws' | 'redraw'>;
+  terminalManager: Pick<TerminalManager, 'write' | 'end' | 'lastScreen' | 'forgetLast' | 'serialize' | 'whenParsed' | 'catchUp'>;
+  runner: Pick<ProcessRunner, 'on' | 'stopAll' | 'hasEnded' | 'redraws' | 'redraw'>;
   /** Fan-out to direct peers and, when remotely watched, Centrifugo. */
   router: {
     hasAttachedPeers(sessionId: string): boolean;
@@ -58,6 +58,7 @@ export function createTerminalOutput(deps: TerminalOutputDeps): TerminalOutput {
     ...deps.lifecycle,
   });
   pump.attach(runner);
+  runner.on('starting', (sessionId: string) => terminalManager.forgetLast(sessionId));
   // terminal.log readers (screen/grep fallbacks, clear) see pending output too.
   store.setPendingTerminalFlush((sessionId) => pump.flush(sessionId));
 
@@ -68,7 +69,9 @@ export function createTerminalOutput(deps: TerminalOutputDeps): TerminalOutput {
 
     attachScreen(sessionId, deliver) {
       pump.snapshot(sessionId, () => {
-        deliver(head(sessionId) + (terminalManager.serialize(sessionId, ATTACH_SCROLLBACK_LINES) ?? ''));
+        const ended = runner.hasEnded(sessionId), screen = terminalManager.serialize(sessionId, ATTACH_SCROLLBACK_LINES);
+        // A program that ended with an error has no emulator any more. While one runs, the screen of the one before would be wrong.
+        deliver(head(sessionId) + (ended ? SCREEN_ENDED + (screen || terminalManager.lastScreen(sessionId)) : screen));
         runner.redraw(sessionId);
       });
     },

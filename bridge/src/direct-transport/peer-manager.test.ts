@@ -453,6 +453,16 @@ describe('DirectPeerManager DataChannel protocol', async () => {
     assert.deepStrictEqual(resizeCalls, [['sess-1', 80, 24]]);
   });
 
+  it('a fault of one terminal stays with it: the connection and the other terminals go on', async t => {
+    t.mock.method(console, 'error', () => {});
+    const { manager, peers, inputCalls, resizeCalls } = makeManager(id => { if (id === 'bad') throw new Error('gone'); return 'screen'; });
+    const { dc } = await attachPeer(manager, peers, 'bad');
+    resizeCalls.push = () => { throw new Error('gone'); };
+    await dc.receive({ kind: 'resize', sessionId: 'bad', cols: 80, rows: 24 });
+    await dc.receive({ kind: 'attach', sessionId: 'good' }); await dc.receive({ kind: 'input', sessionId: 'good', data: 'y' });
+    assert.deepStrictEqual(inputCalls, [['good', 'y']]); assert.equal(manager.hasAttachedPeers('good'), true);
+  });
+
   it('unknown frame kinds are ignored without throwing and without invoking any callback', async () => {
     const { manager, peers, inputCalls } = makeManager();
     const { dc } = await attachPeer(manager, peers, 'sess-1');
