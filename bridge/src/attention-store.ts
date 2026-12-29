@@ -6,7 +6,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { PushNotice } from './push-notifier.js';
 import { classifyAttentionHook, normalizeAttentionPrompt, promptSchema, sanitizeAttentionText, type Activity, type AttentionItem, type AttentionObservation, type Resolution } from './attention-events.js';
-import { ATTENTION_ITEM_WAIT_MAX_SECONDS, ATTENTION_PROMPT_LIMITS, type AttentionPrompt } from './attention-prompt-protocol.js';
+import { ATTENTION_ITEM_WAIT_MAX_SECONDS, ATTENTION_PROMPT_LIMITS, type AttentionPrompt, type AttentionReader } from './attention-prompt-protocol.js';
 import { OpenCalls } from './open-calls.js';
 import { commandMayAsk } from './turn-over.js';
 import { validateAttentionAnswer } from './attention-prompt.js';
@@ -132,7 +132,7 @@ export class AttentionStore implements AttentionRoutingStoreApi {
   /** Per session: wake callbacks of item waiters, fired whenever any item is resolved. */
   private itemWaiters = new Map<string, Set<() => void>>();
   /** Confirmed long-polls on each open question, with synchronous cancellation detection. */
-  private pollers = new Map<string, Set<{ signal?: AbortSignal }>>();
+  private pollers = new Map<string, Set<{ signal?: AbortSignal; reader: AttentionReader }>>();
   private idleTimers = new Map<string, IdleTimer>();
   /** Start of each session's current work period. In memory only: unknown after a restart until the next prompt. */
   private workStartedAt = new Map<string, string>();
@@ -175,9 +175,11 @@ export class AttentionStore implements AttentionRoutingStoreApi {
   private isExplicit(event: StoredItem): boolean {
     return event.type === 'agent_needs_input' || (event.type === 'ask_user' && !!event.prompt);
   }
+  private livePolls(eventId: string): Array<{ reader: AttentionReader }> {
+    return [...this.pollers.get(eventId) ?? []].filter(poll => !poll.signal?.aborted);
+  }
   hasLiveWaiter(eventId: string): boolean {
-    for (const poll of this.pollers.get(eventId) ?? []) if (!poll.signal?.aborted) return true;
-    return false;
+    return this.livePolls(eventId).length > 0;
   }
 
   private clearIdleTimer(id: string): void {
@@ -517,9 +519,11 @@ export class AttentionStore implements AttentionRoutingStoreApi {
       this.wakeItemWaiters(id);
     });
   }
-  /** Record the answer (human or parent session) and resolve the item. Queue a session message before resolving an unattended question. */
+  /** Record the answer (human or parent session) and resolve the item. The answer is queued as a session message first, so that it cannot
+   * be lost: a waiting command says when it has the answer (see `received`), and then the message is taken back. Only a command that cannot
+   * say so (an older one) gets the answer without a message. `quiet`: a command waits right now. */
   async answer(id: string, eventId: string, answers: unknown, now?: Date, answeredBy: AttentionAnsweredBy = { kind: 'human' },
-    queueMessage?: (item: AttentionItem) => Promise<void>): Promise<AttentionAnswerResult> {
+    queueMessage?: (item: AttentionItem, quiet: boolean) => Promise<void>): Promise<AttentionAnswerResult> {
     return this.withLock(id, async () => {
       const ledger = await this.load(id);
       const event = ledger.events.find(candidate => candidate.id === eventId);
@@ -529,12 +533,16 @@ export class AttentionStore implements AttentionRoutingStoreApi {
       const checked = validateAttentionAnswer(event.prompt, answers);
       if (!checked.ok) throw new AttentionError('invalid_answer', checked.error, 400);
       const at = now ?? new Date(this.notificationOptions.now());
-      const waiterLive = this.hasLiveWaiter(eventId);
+      const polls = this.livePolls(eventId), waiterLive = polls.length > 0;
       const timestamp = at.toISOString();
       event.answer = { answers: checked.value, answeredAt: timestamp };
-      if (!waiterLive && queueMessage) {
+      if (queueMessage && polls.every(poll => poll.reader === 'session')) {
         event.answer.delivery = 'mail';
-        await queueMessage(publicItem(event));
+        try { await queueMessage(publicItem(event), waiterLive); }
+        catch (error) {
+          if (!waiterLive) throw error;
+          delete event.answer.delivery;
+        }
       }
       event.answeredBy = {
         kind: answeredBy.kind,
@@ -554,6 +562,23 @@ export class AttentionStore implements AttentionRoutingStoreApi {
       await this.save(id, ledger);
       this.wakeItemWaiters(id);
       return { item, snapshot: { attention: this.latestExplicit(ledger), sequence: ledger.sequence }, waiterLive };
+    });
+  }
+  /**
+   * A command has read the answer. `takeBack` decides whether the queued message can still be taken back and calls `commit` just before it
+   * does: the ledger is written first, so an interruption between the two leaves the message in the inbox.
+   */
+  async received(id: string, eventId: string, takeBack: (commit: () => Promise<void>) => Promise<'taken' | 'handed_over' | 'none'>): Promise<'waiter' | 'mail'> {
+    return this.withLock(id, async () => {
+      const ledger = await this.load(id);
+      const answer = ledger.events.find(candidate => candidate.id === eventId)?.answer;
+      if (!answer) throw new AttentionError('attention_not_found', 'Unknown attention answer', 404);
+      const outcome = await takeBack(async () => {
+        if (!answer.delivery) return;
+        delete answer.delivery;
+        await this.save(id, ledger);
+      });
+      return outcome === 'taken' ? 'waiter' : answer.delivery ?? 'waiter';
     });
   }
   async setRoute(sessionId: string, eventId: string, fields: AttentionRoutingFields, expectRoute?: AttentionRoute): Promise<AttentionItem | undefined> {
@@ -647,8 +672,8 @@ export class AttentionStore implements AttentionRoutingStoreApi {
       return publicItem(event);
     });
   }
-  /** Long-poll one item: returns when it is resolved, at the deadline (current item), or rejects on abort. */
-  async waitForItem(id: string, eventId: string, waitMs: number, signal?: AbortSignal): Promise<AttentionItem> {
+  /** Long-poll one item: returns when it is resolved, at the deadline (current item), or rejects on abort. An onlooker is no waiter: it cannot stand in for the session. */
+  async waitForItem(id: string, eventId: string, waitMs: number, signal?: AbortSignal, reader: AttentionReader = 'older'): Promise<AttentionItem> {
     const ms = Number.isFinite(waitMs) ? Math.min(Math.max(waitMs, 0), ATTENTION_ITEM_WAIT_MAX_SECONDS * 1000) : 0;
     // A zero-wait read is a status check, not a waiter: it never counts toward liveness.
     if (ms <= 0) return this.readItem(id, eventId);
@@ -658,8 +683,8 @@ export class AttentionStore implements AttentionRoutingStoreApi {
     const waiters = this.itemWaiters.get(id) ?? new Set<() => void>();
     const waiter = () => notify?.();
     waiters.add(waiter); this.itemWaiters.set(id, waiters);
-    const poll = { signal };
-    let pollers: Set<{ signal?: AbortSignal }> | undefined;
+    const poll = { signal, reader };
+    let pollers: Set<{ signal?: AbortSignal; reader: AttentionReader }> | undefined;
     try {
       while (true) {
         if (signal?.aborted) throw new AttentionError('cancelled', 'Attention wait cancelled', 499);
@@ -668,7 +693,7 @@ export class AttentionStore implements AttentionRoutingStoreApi {
         notify = wake;
         const item = await this.readItem(id, eventId);
         if (item.resolvedAt || this.notificationOptions.monotonicNow() >= deadline) return item;
-        if (!pollers) {
+        if (!pollers && reader !== 'onlooker') {
           pollers = this.pollers.get(eventId) ?? new Set();
           pollers.add(poll);
           this.pollers.set(eventId, pollers);
