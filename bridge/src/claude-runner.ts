@@ -21,6 +21,8 @@ import type { SessionRuntime } from './types.js';
 
 export interface ProcessRunnerEvents {
   ready: [sessionId: string];
+  /** A program is about to be started, also when that fails later. */
+  starting: [sessionId: string];
   data: [string, string];
   complete: [string];
   error: [string, Error];
@@ -66,6 +68,7 @@ interface ProcessGeneration {
 
 export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
   private readonly activeProcesses: Map<string, IPty> = new Map();
+  private readonly faulty = new WeakSet<IPty>();
   private readonly runtimes: Map<string, SessionRuntime> = new Map();
   /** stop/detach intent must not transfer to a later launch with the same ID. */
   private readonly generations = new Map<string, ProcessGeneration>();
@@ -103,6 +106,7 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
     this.starts.set(sessionId, this.startOf(sessionId) + 1);
     this.activeProcesses.delete(sessionId);
     this.lastSizes.delete(sessionId);
+    this.emit('starting', sessionId);
 
     console.log(`[ProcessRunner] Spawning command in ${cwd} (${this.getPreferredRuntime()}): ${command}`);
 
@@ -156,8 +160,7 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
     if (!proc) {
       return false;
     }
-    proc.write(data);
-    return true;
+    return this.taken('input', sessionId, proc, () => proc.write(data));
   }
 
   resize(sessionId: string, cols: number, rows: number): boolean {
@@ -173,7 +176,7 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
       else this.lastSizes.delete(sessionId);
       return false;
     }
-    proc.resize(cols, rows);
+    if (!this.taken('size', sessionId, proc, () => proc.resize(cols, rows))) return false;
     this.lastSizes.set(sessionId, { cols, rows });
     return true;
   }
@@ -254,6 +257,18 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
     }
     return true;
   }
+
+  /** The terminal throws between the end of its program and the notice of it: nobody has taken it then. Logged once for each program. */
+  private taken(what: string, sessionId: string, proc: IPty, call: () => void): boolean {
+    try { call(); return true; } catch (error) {
+      if (!this.faulty.has(proc)) console.error(`[ProcessRunner] The terminal of ${sessionId} did not take ${what}: ${(error as NodeJS.ErrnoException).code ?? 'fault'}`);
+      this.faulty.add(proc);
+      return false;
+    }
+  }
+
+  /** No program, and none is being started. */
+  hasEnded(sessionId: string): boolean { return !this.activeProcesses.has(sessionId) && !this.generations.has(sessionId); }
 
   isRunning(sessionId: string): boolean {
     return this.activeProcesses.has(sessionId);
@@ -507,12 +522,12 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
     setTimeout(() => {
       if (this.activeProcesses.get(sessionId) === proc) {
         console.log(`[ProcessRunner] Sending initial input to session ${sessionId}`);
-        proc.write(initialInput);
+        this.write(sessionId, initialInput);
         // Submit separately after the paste settles: composer TUIs (Claude/Cursor) treat a
         // trailing CR inside a bracketed paste of multi-line text as a newline, not a submit.
         setTimeout(() => {
           if (this.activeProcesses.get(sessionId) === proc) {
-            proc.write(submitSuffix ?? '\r');
+            this.write(sessionId, submitSuffix ?? '\r');
           }
         }, 600);
       }

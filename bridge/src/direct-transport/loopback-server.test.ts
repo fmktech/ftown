@@ -1399,3 +1399,24 @@ describe('LoopbackPeerServer and a page that reads too slowly', () => {
     assert.deepEqual(await rest(), ['fresh']);
   });
 });
+
+describe('LoopbackPeerServer and a fault of one terminal', () => {
+  it('stays with that terminal: the connection and the other terminals go on', async t => {
+    const said = t.mock.method(console, 'error', () => {});
+    const gone = () => { throw new Error('gone secret'); };
+    const h = await startHarness({ onAttach: id => id === 'bad' ? gone() : 'screen' });
+    try {
+      const server = h.loopback as unknown as { onInputCb: (id: string, data: string) => void; onResizeCb: (id: string, cols: number, rows: number) => void };
+      const { onInputCb } = server;
+      server.onInputCb = (id, data) => id === 'bad' ? gone() : onInputCb(id, data); server.onResizeCb = gone;
+      const socket = await handshake(h.port), queue = queueFor(socket), say = (message: object) => socket.send(JSON.stringify(message));
+      say({ kind: 'attach', sessionId: 'bad' }); say({ kind: 'resize', sessionId: 'bad', cols: 80, rows: 24 }); say({ kind: 'input', sessionId: 'bad', data: 'x' });
+      say({ kind: 'attach', sessionId: 'good' }); say({ kind: 'input', sessionId: 'good', data: 'y' });
+      await waitUntil(() => h.onInputCalls.length === 1);
+      assert.deepEqual(h.onInputCalls, [['good', 'y']]); assert.equal(h.loopback.hasAttachedPeers('good'), true);
+      assert.equal(socket.readyState, socket.OPEN); void queue;
+      assert.equal(said.mock.callCount(), 1); assert.doesNotMatch(String(said.mock.calls[0]!.arguments), /secret/);
+      socket.terminate();
+    } finally { await stopHarness(h); }
+  });
+});

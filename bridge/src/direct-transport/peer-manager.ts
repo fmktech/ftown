@@ -1,3 +1,4 @@
+import { TerminalFaults } from './terminal-faults.js';
 import { JoinedOutput } from './joined-output.js';
 import type { InputWriters, Written } from './input-writers.js';
 import { PeerConnection } from 'node-datachannel';
@@ -291,6 +292,8 @@ class DirectPeer {
     this.pingTimer.unref?.();
   }
 
+  private readonly faults = new TerminalFaults();
+
   private handleFrame(raw: string, device: string): void {
     let msg: DirectMessage;
     try {
@@ -327,13 +330,13 @@ class DirectPeer {
           this.attached.add(sessionId);
           this.sendScreen(sessionId, screen);
         };
-        const immediate = this.manager.getScreen(sessionId, deliver);
+        const immediate = this.faults.run('attach', sessionId, () => this.manager.getScreen(sessionId, deliver));
         if (typeof immediate === 'string') deliver(immediate);
         return;
       }
       case 'detach': {
         this.attaching.delete(msg.sessionId);
-        this.attached.delete(msg.sessionId);
+        this.attached.delete(msg.sessionId); this.faults.forget(msg.sessionId);
         this.output.detach(msg.sessionId);
         this.seq.delete(msg.sessionId);
         this.manager.writers?.detach(this, msg.sessionId);
@@ -342,13 +345,13 @@ class DirectPeer {
       case 'input': {
         if (!this.helloOk) return;
         if (this.attached.has(msg.sessionId)) this.output.typed(msg.sessionId);
-        const refused = this.manager.deliverInput(this, device, msg);
+        const refused = this.faults.run('input', msg.sessionId, () => this.manager.deliverInput(this, device, msg));
         if (refused) this.refuse(refused);
         return;
       }
       case 'resize': {
         if (!this.helloOk) return;
-        this.manager.deliverResize(msg.sessionId, msg.cols, msg.rows);
+        this.faults.run('resize', msg.sessionId, () => this.manager.deliverResize(msg.sessionId, msg.cols, msg.rows));
         return;
       }
       case 'ping': {

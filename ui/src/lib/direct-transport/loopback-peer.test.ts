@@ -103,6 +103,18 @@ describe('encrypted loopback peer', () => {
     await vi.waitFor(() => expect(f.received.some(app => app.route.kind === 'terminal' && app.route.frameType === 'detach')).toBe(true));
     f.peer.close(); f.runtime.dispose();
   });
+  it('a fault of one terminal stays with it: the connection and the other terminals go on', async () => {
+    const said = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const f = await fixture(); f.socket.open(); await f.connecting;
+    const other = vi.fn(), ended = vi.fn(), broken = () => { throw new Error('broken'); }; f.peer.onClose(ended);
+    f.peer.attach('session-one', { onScreen: broken, onOutput: broken }); f.peer.attach('session-two', { onScreen: other, onOutput: other });
+    for (const [kind, sessionId] of [['screen', 'session-one'], ['output', 'session-one'], ['output', 'session-two']] as const) {
+      await f.respond({ type: 'application', route: { kind: 'terminal', sessionId, frameType: kind, pairId: f.pairId }, data: { kind, sessionId, data: 'text', seq: 1 }, mcp: null }, 'application');
+    }
+    await vi.waitFor(() => expect(other).toHaveBeenCalledExactlyOnceWith('text')); expect(ended).not.toHaveBeenCalled(); expect(said).toHaveBeenCalledTimes(2);
+    said.mockRestore(); f.peer.close(); f.runtime.dispose();
+  });
+
   it('asks how much of the input arrived when it attaches, and takes in the answer', async () => {
     const f = await fixture(); f.socket.open(); await f.connecting;
     const notWritten = vi.fn(), events = vi.fn(), writer = new InputWriter({ screen: () => 'screen', place: () => 1, notWritten, lost: vi.fn(), changed: vi.fn() });

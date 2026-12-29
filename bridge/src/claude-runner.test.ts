@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { IPty } from 'node-pty';
+import { spawn } from 'node-pty';
 import { ProcessRunner } from './claude-runner.js';
 
 function fakePty() {
@@ -447,5 +448,38 @@ describe('ProcessRunner redraw', () => {
     await new Promise<void>(resolve => { setImmediate(resolve); });
     runner.redraw('tmux');
     assert.deepEqual(pty.kills, ['SIGWINCH']);
+  });
+});
+
+describe('ProcessRunner between the end of a program and the notice of it', () => {
+  it('a size for a real program is not taken once its terminal is closed, and does not throw', async t => {
+    const said = t.mock.method(console, 'error', () => {});
+    let program!: IPty;
+    const runner = new ProcessRunner({ spawn: (file, args, options) => program = spawn(file, args, options) });
+    runner.getPreferredRuntime = () => 'direct';
+    assert.equal(runner.hasEnded('s'), true);
+    const started: string[] = []; runner.on('starting', id => started.push(id));
+    // It does not end by itself, so the order is fixed: first the terminal closes, and only then the program ends.
+    const deaf = new Promise<void>(resolve => { runner.on('data', (_id, data) => { if (data.includes('deaf')) resolve(); }); });
+    runner.run('s', "trap '' HUP; echo deaf; while :; do sleep 1; done");
+    const ended = new Promise<void>(resolve => { runner.on('error', () => resolve()); runner.on('complete', () => resolve()); });
+    try {
+      await deaf; // closed before that, the program would end at once
+      assert.deepEqual(started, ['s']); assert.equal(runner.hasEnded('s'), false); assert.equal(runner.resize('s', 90, 30), true);
+      const { _socket: socket } = program as unknown as { _socket: { destroy(): void; once(event: 'close', run: () => void): void } };
+      const closed = new Promise<void>(resolve => socket.once('close', resolve)); socket.destroy(); await closed;
+      assert.throws(() => program.resize(100, 30), 'the case is there');
+      assert.equal(runner.resize('s', 100, 30), false); assert.equal(runner.resize('s', 101, 30), false);
+      assert.equal(said.mock.callCount(), 1); assert.equal(runner.hasEnded('s'), false);
+    } finally { process.kill(program.pid, 'SIGKILL'); }
+    await ended; assert.equal(runner.hasEnded('s'), true);
+  });
+
+  it('a letter that the terminal refuses counts as not taken', t => {
+    t.mock.method(console, 'error', () => {});
+    const { process: program } = fakePty(); program.write = () => { throw new Error('gone'); };
+    const runner = new ProcessRunner({ spawn: () => program });
+    runner.getPreferredRuntime = () => 'direct'; runner.run('s', 'harmless fake command');
+    assert.equal(runner.write('s', 'x'), false);
   });
 });

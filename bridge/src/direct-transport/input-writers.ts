@@ -93,9 +93,12 @@ export class InputWriters {
     }
     const writer = this.devices.get(device)?.get(JSON.stringify([sessionId, id]));
     if (!writer || writer.line !== line || writer.closed) return undefined;
-    if (n === writer.n + 1 && writer.start === this.deps.startOf(sessionId) && this.deps.write(sessionId, data)) { writer.n = n; return undefined; }
+    if (n === writer.n + 1 && writer.start === this.deps.startOf(sessionId) && this.write(sessionId, data)) { writer.n = n; return undefined; }
     return this.refuse(writer);
   }
+
+  /** A fault counts as not written: the page is told, and nothing that follows is taken. */
+  private write(sessionId: string, data: string): boolean { try { return this.deps.write(sessionId, data); } catch { return false; } }
 
   private refuse(writer: Writer): Written {
     writer.closed = true; writer.told = { start: this.deps.startOf(writer.sessionId), read: false };

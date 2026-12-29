@@ -1,6 +1,7 @@
 import type { CentrifugoClient } from './centrifugo-client.js';
 import type { ProcessRunner } from './claude-runner.js';
 import type { SessionStore } from './session-store.js';
+import type { TerminalManager } from './terminal-manager.js';
 import type { Session } from './types.js';
 
 export interface RemoveFtownSessionDeps {
@@ -8,6 +9,7 @@ export interface RemoveFtownSessionDeps {
   runner: ProcessRunner;
   centrifugo: CentrifugoClient;
   userId: string;
+  terminals?: Pick<TerminalManager, 'destroy'>;
 }
 
 export interface RemoveFtownSessionOptions {
@@ -47,6 +49,7 @@ export async function removeFtownSession(
   // record (re-removable) rather than a session lost without an archive entry.
   await deps.store.archiveSession(session);
   await deps.store.deleteSession(sessionId);
+  deps.terminals?.destroy(sessionId); // its last screen too
 
   const removedSession: Session = {
     ...session,

@@ -10,5 +10,17 @@ export const SCREEN_RESET = '\x1bc';
  */
 export const SCREEN_REDRAWN = '\x1b]7717;redrawn\x07';
 
+/** In the head of the screen of a program that has ended: nothing that was typed for it may go to this terminal by itself. */
+export const SCREEN_ENDED = '\x1b]7717;ended\x07';
+
+/** What the head of a screen says, and what is behind it. */
+export function readScreen(data: string): { ended: boolean; empty: boolean } {
+  let rest = data;
+  const take = (mark: string): boolean => { const there = rest.startsWith(mark); if (there) rest = rest.slice(mark.length); return there; };
+  take(SCREEN_RESET); take(SCREEN_REDRAWN);
+  const ended = take(SCREEN_ENDED);
+  return { ended, empty: !rest };
+}
+
 /** Begins the visible screen after a part of the output that was skipped; the empty line above it is where that part is missing. */
 export const OUTPUT_SKIPPED = '\x1b]7717;skipped\x07';
