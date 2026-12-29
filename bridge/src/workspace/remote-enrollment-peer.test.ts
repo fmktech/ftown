@@ -62,3 +62,15 @@ test('an answer that comes into a connection that has just broken: it broke. Any
   assert.throws(() => wrong.peer.accept('answer'), /not a description/);
   wrong.peer.close();
 });
+test('the real library: a connection whose encryption fails after its path was found: it broke', { timeout: 30_000 }, async t => {
+  const stop = new AbortController(); t.after(() => stop.abort());
+  const j = remoteEnrollmentPeer('joining', false, false, stop.signal), writer = remoteEnrollmentPeer('writer', true, false, stop.signal);
+  const offer = await j.gather('offer');
+  const answering = writer.gather('answer');
+  writer.pc.setRemoteDescription(offer, 'offer');
+  // The path does not depend on the fingerprint, the encryption that follows it does.
+  const answer = await answering, wrong = answer.replace(/(a=fingerprint:sha-256 )(..)/i, (_, name: string, first: string) => name + (first === '00' ? '11' : '00'));
+  assert.notEqual(wrong, answer);
+  j.accept(wrong);
+  await assert.rejects(j.channel, { message: CONNECTION_BROKE });
+});
