@@ -13,7 +13,7 @@ const PORTS = "ftown:local:";
 
 const partOfId = (letter: string | undefined) => letter !== undefined && /[\w-]/.test(letter);
 export function belongsTo(key: string, account: string): boolean {
-  if (key.startsWith(PORTS)) return false;
+  if (key.startsWith(PORTS) || SHARED.test(key)) return false;
   for (let at = key.indexOf(account); account && at >= 0; at = key.indexOf(account, at + 1)) {
     if (!partOfId(key[at - 1]) && !partOfId(key[at + account.length])) return true;
   }

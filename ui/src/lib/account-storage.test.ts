@@ -128,9 +128,12 @@ it("on the page of this computer: the lists of all computers there go, the saved
   // Every computer opened there has the account "local".
   rememberDevice({ port: 40123, bridgeId: "one" }, true); rememberDevice({ port: 40124, bridgeId: "two" }, true);
   for (const id of ["one", "two"]) localStorage.setItem(JSON.stringify([`ftown:board:local:${id}:b`, "project-board", id, "b"]), "x");
-  localStorage.setItem("ftown:projects:local", "[]"); localStorage.setItem("ftown:envVars", "[]");
+  localStorage.setItem("ftown:projects:local", "[]");
+  // Shared keys can hold the word too: a Mac is called studio.local.
+  const shared = ["ftown.prReview.viewed.v1:local/repo#1", "ftown:envVars", "ftown:paths:studio.local"];
+  for (const key of shared) localStorage.setItem(key, "[]");
   clearAccount("local"); forgetDevice(40123);
-  expect(left()).toEqual(["ftown:envVars", "ftown:local:device:40124", "ftown:local:port"]);
+  expect(left()).toEqual([...shared, "ftown:local:device:40124", "ftown:local:port"].sort());
 });
 
 it("covers what the page really writes for two accounts", async () => {
