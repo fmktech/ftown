@@ -42,7 +42,7 @@ function device() {
   const worker = (build: string) => {
     const listeners = new Map<string, (event: unknown) => void>();
     runInNewContext(source, { self: { location: new URL(`${origin}/workspace/sw.js?build=${build}`), skipWaiting() {}, clients: { claim() {} }, addEventListener: (type: string, run: (event: unknown) => void) => listeners.set(type, run) },
-      URL, Headers, Response, AbortSignal, AbortController, setTimeout, Uint8Array, crypto: webcrypto, fetch, caches, Request: class extends Request { constructor(url: string, init: RequestInit) { super(new URL(url, origin), init); } } });
+      URL, Headers, Response, AbortSignal, AbortController, setTimeout, Uint8Array, btoa, crypto: webcrypto, fetch, caches, Request: class extends Request { constructor(url: string, init: RequestInit) { super(new URL(url, origin), init); } } });
     const event = (type: string) => { let work: Promise<void> | undefined; listeners.get(type)!({ waitUntil(given: Promise<void>) { work = given; } }); return work!; };
     return { install: () => event('install'), activate: () => event('activate'),
       ask: async (name: string) => { let given: Promise<Response> | undefined; listeners.get('fetch')!({ request: { method: 'GET', mode: name === shell ? 'navigate' : 'cors', url: origin + name }, respondWith(result: Promise<Response>) { given = result; } }); return (await given!).text(); } };

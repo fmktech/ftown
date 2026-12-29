@@ -24,26 +24,53 @@ function request(url, cache = 'reload') {
 /** Scripts and styles whose name carries their content: the last part ends in 16 hex digits. */
 const named = /^\/_next\/static\/(?:chunks|css)\/(?:[^/]+\/)*(?:[^/]*[-.])?[0-9a-f]{16}\.(js|css)$/;
 const types = { js: /^(?:text|application)\/(?:x-)?javascript\b/, css: /^text\/css\b/ };
-/** The page has just loaded most of its files: they are taken from the browser's own copy. Never from an older saved page, or a wrong one would go on for ever. */
-async function file(url) {
+const statics = '/_next/static/';
+/** For each page of a version that is opened here: its scripts and styles with the SHA-256 of each, under the ending that their addresses have in that page. */
+const lists = new Map();
+function listOf(html) {
+  const words = (/<meta name="ftown-workspace-files" content="([^"]*)"/.exec(html)?.[1] ?? '').split(' '), files = new Map();
+  for (let i = 0; i + 1 < words.length; i += 2) if (named.test(statics + words[i]) && /^[A-Za-z0-9+/]{43}=$/.test(words[i + 1])) files.set(statics + words[i], words[i + 1]);
+  return { files, ending: /["']\/_next\/static\/[^"'?\s]+(\?dpl=[a-zA-Z0-9_-]{1,100})["']/.exec(html)?.[1] ?? '' };
+}
+async function sumOf(bytes) { return btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)))); }
+async function olderStores() {
+  try { return (await caches.keys()).filter(name => name.startsWith(stores) && name !== cacheName); } catch { return []; }
+}
+/** The file of this name from saved pages, whatever its address ends with, and only with the right content: a wrong one must not go on from version to version. */
+async function unchanged(url, sum, from) {
+  for (const name of sum ? from : []) {
+    try {
+      const response = await caches.match(url, { cacheName: name, ignoreSearch: true });
+      if (!response?.ok) continue;
+      const bytes = await response.arrayBuffer();
+      if (await sumOf(bytes) === sum) return new Response(bytes, { headers: { 'content-type': response.headers.get('content-type') ?? '' } });
+    } catch { /* The next one, or the host. */ }
+  }
+  return undefined;
+}
+/** From an older saved page, then the browser's own copy, since the page has just loaded most of its files, then the host. */
+async function file(url, sum, from = []) {
   const kind = named.exec(new URL(url).pathname)?.[1];
   const good = response => response.ok && (!kind || types[kind].test(response.headers.get('content-type') ?? ''));
+  const older = await unchanged(url, sum, from);
+  if (older) return older;
   let response = await fetch(request(url, kind ? 'default' : 'reload'));
-  if (kind && !good(response)) response = await fetch(request(url));
+  if (kind && !(good(response) && (!sum || await sumOf(await response.clone().arrayBuffer()) === sum))) response = await fetch(request(url));
   if (!good(response)) throw new Error('Workspace asset unavailable');
   return response;
 }
 /** The largest file by far, the same in many versions, under a name that does not say so. Any copy will do whose content is the one the page names. */
-async function encryption(url, sha256) {
+async function encryption(url, sha256, from) {
   if (!sha256) return file(url);
-  const older = (await caches.keys()).filter(name => name.startsWith(stores) && name !== cacheName);
-  for (const copy of [...older.map(name => () => caches.match(url, { cacheName: name })), () => fetch(request(url, 'force-cache')), () => fetch(request(url))]) {
+  const sum = btoa(sha256.replace(/../g, two => String.fromCharCode(parseInt(two, 16))));
+  const older = await unchanged(url, sum, from);
+  if (older) return older;
+  for (const cache of ['force-cache', 'reload']) {
     try {
-      const response = await copy();
+      const response = await fetch(request(url, cache));
       if (!response?.ok) continue;
       const bytes = await response.arrayBuffer();
-      const found = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), byte => byte.toString(16).padStart(2, '0')).join('');
-      if (found === sha256) return new Response(bytes, { headers: { 'content-type': 'application/wasm' } });
+      if (await sumOf(bytes) === sum) return new Response(bytes, { headers: { 'content-type': 'application/wasm' } });
     } catch { /* The next one. */ }
   }
   throw new Error('Workspace encryption file unavailable');
@@ -66,8 +93,9 @@ async function cacheShell() {
   try {
     // A marker (the shell document) becomes visible only after every required asset has arrived.
     const sha256 = /<meta name="ftown-workspace-encryption" content="([0-9a-f]{64})"/.exec(html)?.[1];
+    const { files, ending } = listOf(html), from = await olderStores();
     // All have ended before a failure deletes the store: none may be put into it afterwards.
-    const saved = await Promise.allSettled(Array.from(resources, async url => cache.put(url, await (new URL(url).pathname === wasm ? encryption(url, sha256) : file(url)))));
+    const saved = await Promise.allSettled(Array.from(resources, async url => cache.put(url, await (new URL(url).pathname === wasm ? encryption(url, sha256, from) : file(url, files.get(new URL(url).pathname), from)))));
     for (const { status, reason } of saved) if (status === 'rejected') throw reason;
     const fonts = new Set();
     // The styles are in the page itself, or in files of their own.
@@ -82,6 +110,13 @@ async function cacheShell() {
     if (fonts.size > 100) throw new Error('Unexpected workspace font count');
     await cache.addAll(Array.from(fonts, url => request(url)));
     await cache.put(shell, response);
+    // What the page loads later, the map for example, goes over to the new version too. The older saved page is deleted soon. An extra, as in saveMore.
+    try {
+      for (const [path, sum] of files) {
+        const url = origin + path + ending, later = resources.has(url) ? undefined : await unchanged(url, sum, from);
+        if (later) await cache.put(url, later);
+      }
+    } catch { /* The page loads and saves them again when it needs them. */ }
   } catch (error) {
     await caches.delete(cacheName);
     throw error;
@@ -112,11 +147,22 @@ async function whole(req, limit) {
   return new Response(body, { status: live.status, headers });
 }
 async function openShell(req) {
-  let saved;
-  try { saved = await (await caches.open(cacheName)).match(shell); } catch { /* Without a saved page there is only the network. */ }
-  try { return saved ? await whole(req, 2500) : await fetch(req); }
-  catch { /* The UI host can be offline while the private bridge is reachable. */ }
-  return saved ?? sorry();
+  let kept;
+  try { kept = await (await caches.open(cacheName)).match(shell); } catch { /* Without a saved page there is only the network. */ }
+  try {
+    if (!kept) return await fetch(req);
+    const live = await whole(req, 2500);
+    // It may be a newer version, and most of its scripts are in the saved page. Its addresses have an ending of their own: an open page of another version does not get them.
+    const { files, ending } = listOf(await live.clone().text());
+    lists.delete(ending); lists.set(ending, files);
+    if (lists.size > 5) lists.delete(lists.keys().next().value);
+    return live;
+  } catch { /* The UI host can be offline while the private bridge is reachable. */ }
+  return kept ?? sorry();
+}
+/** The saved file of this very address, or an unchanged one for a newer page. */
+async function openFile(req, url) {
+  return await (await caches.open(cacheName)).match(req.url) ?? await unchanged(req.url, lists.get(url.search)?.get(url.pathname), [cacheName]) ?? fetch(req);
 }
 
 self.addEventListener('install', event => event.waitUntil(cacheShell().then(() => self.skipWaiting())));
@@ -133,7 +179,7 @@ self.addEventListener('fetch', event => {
   if (req.mode === 'navigate' && url.pathname === shell && known(url)) {
     event.respondWith(openShell(req));
   } else if (asset(req.url, origin)) {
-    event.respondWith((async () => (await (await caches.open(cacheName)).match(req.url)) ?? fetch(req))());
+    event.respondWith(openFile(req, url));
   }
 });
 
