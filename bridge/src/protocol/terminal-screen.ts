@@ -19,6 +19,9 @@ export const SCREEN_ENDED = '\x1b]7717;ended\x07';
  */
 export const runMark = (run: string): string => `\x1b]7717;run=${run}\x07`;
 
+/** Whether this output begins with the name of its run. */
+export const namesRun = (data: string): boolean => data.startsWith('\x1b]7717;run=');
+
 /** What the head of a screen says, and what is behind it. */
 export function readScreen(data: string): { ended: boolean; empty: boolean } {
   let rest = data;
