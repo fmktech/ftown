@@ -79,8 +79,9 @@ export interface MapModel {
 }
 
 export interface Box { x: number; y: number; w: number; h: number }
+export type MapDigest = ProjectDigest & { /** Which project of this name: another computer can have one too. */ projectId?: string };
 /** What the computers said about boards and discussions, by the name of the project. */
-export interface MapGlance { digests: ReadonlyMap<string, ProjectDigest>; /** The two switches of the menu. */ boards: boolean; talks: boolean; now: number; /** Answers that were read, by post. */ read: ReadonlySet<string> }
+export interface MapGlance { digests: ReadonlyMap<string, MapDigest>; /** The two switches of the menu. */ boards: boolean; talks: boolean; now: number; /** Answers that were read, by post. */ read: ReadonlySet<string> }
 export interface MapLayout { areas: ReadonlyMap<string, Box>; tiles: ReadonlyMap<string, Box>; width: number; height: number }
 /** Position of the surface in the window. A point of the map is at `x * zoom + camera.x`. */
 export interface Camera { x: number; y: number; zoom: number }

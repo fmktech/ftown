@@ -293,10 +293,10 @@ export function TicketThreads({ ticketId, open, onOpenUpdates, bridgeName, ...ct
 
 type Props = Context & {
   sessions: Session[]; bridgeNames?: ReadonlyMap<string, string>; tickets: Ticket[]; boardEnabled: boolean;
-  onOpenUpdates?: () => void; /** Opened at the start. */ startThread?: string; initialThread: DiscussionThread | null; onThread: (row: DiscussionThread | null) => void; openTicket: (id: string) => void; onTicketCreated: () => void;
+  onOpenUpdates?: () => void; /** Opened at the start. */ startThread?: string; onRead?: (threadId: string, at: string) => void; initialThread: DiscussionThread | null; onThread: (row: DiscussionThread | null) => void; openTicket: (id: string) => void; onTicketCreated: () => void;
 };
 
-export function ProjectDiscussion({ project, online, connection = 0, unavailableMessage = "Home computer offline", send, sessions, bridgeNames, tickets, boardEnabled, startThread, initialThread: thread, onThread, openTicket, onTicketCreated, onOpenUpdates }: Props) {
+export function ProjectDiscussion({ project, online, connection = 0, unavailableMessage = "Home computer offline", send, sessions, bridgeNames, tickets, boardEnabled, startThread, onRead, initialThread: thread, onThread, openTicket, onTicketCreated, onOpenUpdates }: Props) {
   const call = useCall({ project, online, send });
   const [channelId, setChannelId] = useState(thread?.channelId ?? "general");
   const [channelRev, setChannelRev] = useState(0);
@@ -309,6 +309,9 @@ export function ProjectDiscussion({ project, online, connection = 0, unavailable
   const navigation = useRef(0);
   const [replySaved, setReplySaved] = useState(false);
   const posts = usePage<DiscussionPost>(call, online && !!thread, "posts", "threadId", thread?.id ?? "", String(connection), true);
+  const shown = posts.rows.at(-1);
+  // Behind another window or tab nothing is loaded.
+  useEffect(() => { if (shown && shown.threadId === thread?.id) onRead?.(shown.threadId, shown.createdAt); }, [shown, thread?.id, onRead]);
   const projectSessions = sessions.filter(s => s.projectName === project.name);
   const versionError = projectDatabaseError(channels.error) || projectDatabaseError(thread ? posts.error : threads.error) || projectDatabaseError(error);
   const writableChannel = !!channel && !channel.archived;

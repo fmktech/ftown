@@ -90,8 +90,9 @@ export function useDashboardController({ client, connectionStatus, connectionErr
   const [usageViews, setUsageViews] = useState<readonly (string | null)[]>([null, null]), usageViewSessionId = usageViews[sides.active];
   const [setUsageLeft, setUsageRight] = useState(() => ([0, 1] as const).map(place => (id: string | null) => setUsageViews(before => before[place] === id ? before : before.map((old, at) => at === place ? id : old))))[0];
   const [selectedBoard, setOpenBoard] = useState<(HomeProject & { /** Where it opens. */ start?: BoardStart }) | null>(null);
-  /** The thread that was open last on a board. */
-  const [threadRead, setThreadRead] = useState<string>();
+  /** Threads that were open on a board, and the time of the last post that was shown there. */
+  const [postsRead, setPostsRead] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const notePostsRead = useCallback((thread: string, at: string) => setPostsRead(before => (before.get(thread) ?? "") >= at ? before : new Map(before).set(thread, at)), []);
   const [inboxOpen, setInboxOpen] = useState(false);
   const left = useSideState(), right = useSideState(), side = sides.active ? right : left;
   const { setOpenAttention, openAttentionId, openAttentionPane, mobileTab, setMobileTab, terminalRef, scheduleTerminalRenderAdjustment, workspaceFocusRef } = side;
@@ -559,7 +560,7 @@ export function useDashboardController({ client, connectionStatus, connectionErr
     openBoard, openInboxFromNotification, openSecurity, peerLastSeen, peerRoutes, projectBridges, projectDirectory, projectGroups, projectOf, projectSessions, shownInbox,
     readyBridges, refreshSessions, renameSession, replyChildAttention, replyToInbox, requestRemove, requestStop, resourcesByBridge, restoreInboxFocusRef, rootRef,
     rpc, securityBridgeId, securityBridges, securityGeneration, securityRuntime, sessionActivity, sessionClipboard, sessionDefaults, sessions, setBoardLinkError,
-    setConfirming, setThreadRead, threadRead, boardStart: selectedBoard?.start, setInboxOpen, setInstructionBridge, setLaunchTicket, setModelRoutingBridgeId, setOpenBoard, setSessionDefaults, setSessionParent,
+    setConfirming, notePostsRead, postsRead, boardStart: selectedBoard?.start, setInboxOpen, setInstructionBridge, setLaunchTicket, setModelRoutingBridgeId, setOpenBoard, setSessionDefaults, setSessionParent,
     setShowBridges, setShowNavigation, setShowNewSession, setShowSecurity, setShowSkills, setShowToken, setShowUserMenu, setUpdateBridgeId,
     showBridges, showNavigation, showNewSession, showSecurity, showSkills, showToken, showUserMenu, stopSession, token, transport, updateBridgeId, updateIds,
     updates, upgradedBridges, userId, userMenuRef, waitingCount, workspaceById, workspaceComputers, workspaceDeviceActions, workspaceEndpointId, workspaceRoster,
