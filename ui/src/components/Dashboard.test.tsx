@@ -976,6 +976,14 @@ describe("coordinator attention", () => {
       await go(); state.activity = new Map(); await refresh(); await waitFor(() => expect(childPane()).toBeNull()); full(); expect(state.terminalFocus).toHaveBeenCalled();
     });
 
+    it.each([true, false])("after an own answer the keyboard stays where the person has put it meanwhile (put elsewhere: %s)", async elsewhere => {
+      let arrive!: (result: { ok: true; delivery: "waiter" }) => void; state.answerSessionAttention.mockReturnValueOnce(new Promise(resolve => { arrive = resolve; }));
+      await linked(); await answer(); expect(childPane()).toBeTruthy(); expect(state.answerSessionAttention).toHaveBeenCalledTimes(1);
+      const other = document.querySelector<HTMLElement>("#dashboard-sidebar button[data-session-select]")!; if (elsewhere) { act(() => other.focus()); expect(document.activeElement).toBe(other); }
+      await act(async () => arrive({ ok: true, delivery: "waiter" })); await waitFor(() => expect(childPane()).toBeNull()); full();
+      if (elsewhere) { expect(state.terminalFocus).not.toHaveBeenCalled(); expect(document.activeElement).toBe(other); } else expect(state.terminalFocus).toHaveBeenCalled();
+    });
+
     it("the button brings the Overview in front of the other tabs", () => {
       localStorage.setItem("ftown:overviewClosed", "true"); boss({ preview: demoPreview, pullRequestUrl: "https://github.com/fmktech/ftown/pull/1" }); mountDashboard(); enter(/Boss/); fireEvent.click(headerAction("Review pull request")!);
       expect(overview()).toBeNull(); fireEvent.click(offer()!); expect(overview()).toBeTruthy();
