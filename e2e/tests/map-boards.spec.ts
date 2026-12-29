@@ -39,7 +39,7 @@ test("a board and an answered thread come to the map, open at the right place, a
       await command(["tickets", "create", "--title", ticket, "--link", id, ...on]);
       // The person begins the thread, an agent answers.
       const { id: threadId } = await command<{ id: string }>(["discuss", "post", "general", "--title", title, "--text", "Is it too stiff?", ...on]);
-      await loginWorkspace(page, { bridge: "writer" });
+      await loginWorkspace(page, { face: "classic", bridge: "writer" });
       await mapOn(page);
 
       await expect(board(page).getByRole("button", { name: `Ticket Albums ${mark}`, exact: false })).toContainText(BAD);
@@ -97,7 +97,7 @@ test.describe("on a phone", () => {
       await withShells([name], async () => {
         await command(["tickets", "create", "--title", `Albums ${mark}`, ...on]);
         await command(["discuss", "post", "general", "--title", `Tone ${mark}`, "--text", "Is it too stiff?", ...on]);
-        await loginWorkspace(page, { bridge: "writer" });
+        await loginWorkspace(page, { face: "classic", bridge: "writer" });
         await page.getByRole("button", { name: "Open navigation menu" }).tap();
         await page.getByRole("button", { name: "Map view" }).tap();
         const ticket = page.getByRole("button", { name: new RegExp(`Albums ${mark}`) }), thread = page.getByRole("button", { name: new RegExp(`Tone ${mark}`) });

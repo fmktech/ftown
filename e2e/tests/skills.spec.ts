@@ -50,7 +50,7 @@ test("a skill is deleted on two computers and comes back to exactly the places i
     await mkdir(folder(BRIDGE_HOME, neighbour));
     await writeFile(beside, stays);
 
-    await login(page);
+    await login(page, { face: "classic" });
     await waitForBridgeOnline(page);
     const skills = await openSkills(page);
     const row = skills.getByRole("rowheader").filter({ has: page.getByText(name, { exact: true }) });
@@ -115,7 +115,7 @@ test("the names of skills stay readable with many computers", async ({ page }) =
   try {
     await mkdir(folder, { recursive: true });
     await writeFile(join(folder, "SKILL.md"), `---\nname: ${name}\ndescription: ${"A long description of what this skill does. ".repeat(5)}\n---\n`);
-    await login(page);
+    await login(page, { face: "classic" });
     await waitForBridgeOnline(page);
     const skills = await openSkills(page);
     await expect(skills.getByRole("rowheader").filter({ hasText: name })).toBeVisible();
@@ -181,7 +181,7 @@ test("earlier versions are cleaned up on the ticked computer only, and the last 
     const kept = () => Promise.all([old, young, last, other, skill].map(exists));
     // What goes is moved here first and erased after that, possibly later than the answer.
     const erased = () => expect.poll(() => exists(join(BRIDGE_HOME, ".ftown/skill-backups/.cleaning"))).toBe(false);
-    await login(page);
+    await login(page, { face: "classic" });
     await waitForBridgeOnline(page);
     const skills = await openSkills(page);
     await skills.getByRole("button", { name: "Clean up…", exact: true }).click();

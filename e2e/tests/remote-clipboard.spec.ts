@@ -10,7 +10,7 @@ const memberHome = process.env.E2E_SECOND_BRIDGE_HOME ?? join(E2E_DIR, ".bridge-
 const terminal = (page: Page) => page.locator(".xterm-rows").first();
 
 async function withShell(page: Page, bridgeHome: string | undefined, run: () => Promise<void>): Promise<void> {
-  await login(page);
+  await login(page, { face: "classic" });
   await waitForBridgeOnline(page);
   const name = `clip-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
   await createShellSession(page, name, readBridgePointer(bridgeHome).bridgeId);

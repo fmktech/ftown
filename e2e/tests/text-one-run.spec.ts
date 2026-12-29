@@ -15,7 +15,7 @@ for (const reruns of [0, 1, 2]) {
     const broker = await controlBroker(page), name = "One run " + randomUUID().slice(0, 8), file = test.info().outputPath("ran");
     const rows = page.locator(".xterm:visible .xterm-rows"), held = page.getByTestId("held-input"), ran = () => existsSync(file) ? readFileSync(file, "utf8") : "";
     await withShells([name], async () => {
-      await loginWorkspace(page, { bridge: "writer" });
+      await loginWorkspace(page, { face: "classic", bridge: "writer" });
       await openSession(page, name);
       await expectTerminalPath(page, "Encrypted relay");
       const id = await waitForSessionId(name), screen = async () => JSON.stringify((await bridgeApiFetch("GET", `/api/sessions/${id}/screen`)).body);

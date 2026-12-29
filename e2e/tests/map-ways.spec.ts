@@ -63,7 +63,7 @@ async function saysGone(page: Page, gone: string, other: string) {
 test("a link opens its agent with the map on, and back leads to the map and not to the agent again", async ({ page }) => {
   test.setTimeout(240_000);
   const [linked, other] = names("Linked", "Other");
-  await loginWorkspace(page, { bridge: "writer" });
+  await loginWorkspace(page, { face: "classic", bridge: "writer" });
   await withShells([linked, other], async () => {
     const id = await waitForSessionId(linked);
     await mapOn(page);
@@ -92,7 +92,7 @@ test("a link opens its agent with the map on, and back leads to the map and not 
 test("an open agent that is removed leads back to the map, which says so", async ({ page }) => {
   test.setTimeout(240_000);
   const [here, elsewhere, stays] = names("Here", "Elsewhere", "Stays");
-  await loginWorkspace(page, { bridge: "writer" });
+  await loginWorkspace(page, { face: "classic", bridge: "writer" });
   await withShells([here, elsewhere, stays], async () => {
     const id = await waitForSessionId(elsewhere);
     await mapOn(page);
@@ -119,7 +119,7 @@ test("an open agent that is removed leads back to the map, which says so", async
 test("a reload with an agent open comes back to it, and a reload of the map stays on the map", async ({ page }) => {
   test.setTimeout(240_000);
   const [open, other] = names("Open", "Other");
-  await loginWorkspace(page, { bridge: "writer" });
+  await loginWorkspace(page, { face: "classic", bridge: "writer" });
   await withShells([open, other], async () => {
     await mapOn(page);
     await tile(page, open).click();
@@ -146,7 +146,7 @@ test("a reload with an agent open comes back to it, and a reload of the map stay
 test("an agent that comes late after a reload takes nothing from somebody who types on the map", async ({ page }) => {
   test.setTimeout(240_000);
   const [late, asks] = names("Late", "Asks"), pid = Number(readFileSync(join(E2E_DIR, ".bridge-2.pid"), "utf8")), question = "Which paper width should receipts use?";
-  await loginWorkspace(page);
+  await loginWorkspace(page, { face: "classic" });
   const created = await bridgeApiFetch("POST", "/api/sessions", { bridgeHome: memberHome, body: { projectName: "E2E", name: late, shellType: "shell", command: "exec /bin/bash --norc -i" } });
   expect(created.status).toBe(201);
   const id = (created.body as { session: { id: string } }).session.id;
@@ -192,7 +192,7 @@ test("an agent that comes late after a reload takes nothing from somebody who ty
 test("an agent that is removed while somebody types into its terminal: the letters open nothing", async ({ page }) => {
   test.setTimeout(180_000);
   const [gone, stays] = names("Gone", "Stays");
-  await loginWorkspace(page, { bridge: "writer" });
+  await loginWorkspace(page, { face: "classic", bridge: "writer" });
   await withShells([gone, stays], async () => {
     const id = await waitForSessionId(gone);
     await mapOn(page);
@@ -219,7 +219,7 @@ test("an agent that is removed while somebody types into its terminal: the lette
 test("below a terminal: one question is answered, and a third one comes while the answer to the second is typed", async ({ page }) => {
   test.setTimeout(180_000);
   const [asks] = names("Asks"), questions = ["Which paper width should receipts use?", "Print the logo on top?", "Cut the paper after each receipt?"];
-  await loginWorkspace(page, { bridge: "writer" });
+  await loginWorkspace(page, { face: "classic", bridge: "writer" });
   await withShells([asks], async () => {
     const id = await waitForSessionId(asks), band = page.getByRole("region", { name: "Open question" }), field = band.getByRole("textbox");
     await ask(id, questions[0]);
@@ -258,7 +258,7 @@ for (const [how, open] of [
 ] as const) test(`${how} opens an agent and it stays open, while the page still waits for the one that was open before`, async ({ page }) => {
   test.setTimeout(180_000);
   const [gone, other] = names("Gone", "Other");
-  await loginWorkspace(page, { bridge: "writer" });
+  await loginWorkspace(page, { face: "classic", bridge: "writer" });
   await withShells([gone, other], async () => {
     const id = await waitForSessionId(gone);
     await mapOn(page);

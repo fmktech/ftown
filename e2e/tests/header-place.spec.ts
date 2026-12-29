@@ -45,7 +45,7 @@ test("a press on Computers counts while the words beside it change", async ({ pa
   test.setTimeout(150_000);
   const computers = page.getByRole("dialog", { name: "Computers", exact: true });
   await withProject(async (project, name) => {
-    await login(page); await waitForBridgeOnline(page);
+    await login(page, { face: "classic" }); await waitForBridgeOnline(page);
     const button = header(page).getByRole("button", { name: "Computers", exact: true });
     await expect(words(page)).toHaveText("Workspace");
     const line = /^(Encrypted relay|Direct connection)$/;
@@ -68,7 +68,7 @@ test("the header's buttons have the same places with all words, also on narrow w
   test.setTimeout(150_000);
   const widths = [320, 375, 430, 768, 1280];
   await withProject(async (project, name) => {
-    await login(page); await waitForBridgeOnline(page);
+    await login(page, { face: "classic" }); await waitForBridgeOnline(page);
     const all = async () => {
       const found: Record<number, Awaited<ReturnType<typeof places>>> = {};
       for (const width of widths) { await resize(page, width); found[width] = await places(page); }
@@ -103,7 +103,7 @@ test.describe("over two terminals on the map", () => {
     test.setTimeout(180_000);
     const mark = randomUUID().slice(0, 6), [left, right, asks] = ["Oak", "Elm", "Ash"].map(word => `${word} ${mark}`);
     await withShells([left, right, asks], async () => {
-      await login(page); await waitForBridgeOnline(page);
+      await login(page, { face: "classic" }); await waitForBridgeOnline(page);
       await page.getByRole("button", { name: /^Account: / }).click();
       await page.getByRole("button", { name: "Map view" }).click();
       const side = (name: string) => page.getByRole("region", { name: `Session workspace: ${name}` });

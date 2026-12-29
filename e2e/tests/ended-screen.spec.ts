@@ -7,7 +7,7 @@ import { loginWorkspace } from "../helpers/pq-workspace";
 test("the last screen of an ended program is still there after the connection changed, and after a reload", async ({ page }) => {
   test.setTimeout(150_000);
   const name = `Ended ${randomUUID().slice(0, 6)}`, direct = await controlDirect(page);
-  await loginWorkspace(page, { bridge: "writer" });
+  await loginWorkspace(page, { face: "classic", bridge: "writer" });
   await withShells([name], async () => {
     const terminal = page.locator(".xterm:visible"), rows = terminal.locator(".xterm-rows");
     const text = async () => (await rows.textContent() ?? "").trim();

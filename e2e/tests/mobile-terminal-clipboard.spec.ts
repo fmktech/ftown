@@ -19,7 +19,7 @@ import { UI_BASE_URL } from "../helpers/config";
 test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
 
 async function openMobileShell(page: Page, holder: { sid?: string }): Promise<void> {
-  await login(page);
+  await login(page, { face: "classic" });
   await waitForBridgeOnline(page);
   const name = `mobile-clip-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 

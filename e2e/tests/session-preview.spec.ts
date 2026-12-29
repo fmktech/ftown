@@ -137,7 +137,7 @@ test("real CLI preview is encrypted, interactive, revision-consistent and isolat
     await atomicHtml(otherPath, previewHtml(`OTHER_${suffix}`, 1));
     const target = await fixture.create(targetName);
     const other = await fixture.create(otherName);
-    await login(page);
+    await login(page, { face: "classic" });
     await waitForBridgeOnline(page);
     await selectSession(page, targetName);
     await expect(separator(page)).toHaveCount(0);
@@ -493,7 +493,7 @@ test("multi-file preview with markdown selector and cross-file links", async ({ 
     await atomicHtml(cPath, previewSimpleHtml(`${marker} C`, 1));
 
     const sessionId = await fixture.create(name);
-    await login(page);
+    await login(page, { face: "classic" });
     await waitForBridgeOnline(page);
     await selectSession(page, name);
 
@@ -587,7 +587,7 @@ test("a site directory renders local assets, refreshes edited scripts and links 
       writeFile(join(assets, "icon.png"), Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgLpEDAAETAJZBI38+AAAAAElFTkSuQmCC", "base64")),
     ]);
     const sessionId = await fixture.create(name);
-    await login(page);
+    await login(page, { face: "classic" });
     await waitForBridgeOnline(page);
     await selectSession(page, name);
     const registration = await fixture.cli(sessionId, ["preview", "./dist"]);
@@ -639,7 +639,7 @@ test("six or more files use a native select to switch the preview", async ({ pag
     }
     await atomicHtml(join(fixture.directory, mdName), previewMarkdown(marker));
     const sessionId = await fixture.create(name);
-    await login(page);
+    await login(page, { face: "classic" });
     await waitForBridgeOnline(page);
     await selectSession(page, name);
 
@@ -696,7 +696,7 @@ test("a deleted sibling shows a named error while the other file still renders",
     await atomicHtml(aPath, previewSimpleHtml(marker, 1));
     await atomicHtml(mdPath, previewMarkdown(marker));
     const sessionId = await fixture.create(name);
-    await login(page);
+    await login(page, { face: "classic" });
     await waitForBridgeOnline(page);
     await selectSession(page, name);
 
@@ -753,7 +753,7 @@ test("a file name containing '<' registers and cross-file links still switch", a
     await atomicHtml(aPath, previewSimpleHtml(marker, 1));
     await atomicHtml(weirdPath, previewMarkdown(marker));
     const sessionId = await fixture.create(name);
-    await login(page);
+    await login(page, { face: "classic" });
     await waitForBridgeOnline(page);
     await selectSession(page, name);
 
@@ -799,7 +799,7 @@ test.describe("mobile preview", () => {
     try {
       await atomicHtml(join(fixture.directory, fileName), previewHtml(`MOBILE_${suffix}`, 1));
       const session = await fixture.create(name);
-      await login(page);
+      await login(page, { face: "classic" });
       await waitForBridgeOnline(page);
       await selectSession(page, name);
       await page.locator(".xterm").evaluate((element, value) => element.setAttribute("data-preview-fixture-terminal", value), suffix);
@@ -863,7 +863,7 @@ test.describe("mobile preview", () => {
     try {
       await atomicHtml(join(fixture.directory, fileName), previewHtml(`PINCH_${suffix}`, 1));
       const session = await fixture.create(name);
-      await login(page);
+      await login(page, { face: "classic" });
       await waitForBridgeOnline(page);
       await selectSession(page, name);
       await fixture.register(session, fileName);

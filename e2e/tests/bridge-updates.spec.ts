@@ -6,7 +6,7 @@ import { bridgeApiFetch, readBridgePointer } from "../helpers/bridge-api";
 for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
   test(`bridge update menu displays real status at ${viewport.width}px`, async ({ page }, testInfo) => {
     await page.setViewportSize(viewport);
-    await login(page);
+    await login(page, { face: "classic" });
     await Promise.all([
       page.waitForResponse(response => new URL(response.url()).pathname === "/api/version" && response.ok()),
       reconnectDashboard(page),
@@ -73,7 +73,7 @@ test("application build change requires an explicit reload", async ({ page }) =>
   await page.route("**/api/version", route => route.fulfill({ json: { buildId } }));
 
   // The notice appears as soon as the first bridge opens the dashboard.
-  await login(page, { bridge: "writer" });
+  await login(page, { face: "classic", bridge: "writer" });
   const notice = page.getByRole("dialog", { name: "App update available", exact: true });
   await expect(notice).toBeVisible();
   await expect(notice.getByText(/unsent dialog input may be lost/)).toBeVisible();
@@ -88,7 +88,7 @@ test("application build change requires an explicit reload", async ({ page }) =>
   expect(await page.evaluate(() => performance.timeOrigin)).toBe(originalDocument);
 
   buildId = "e2e-another-build";
-  await login(page, { bridge: "writer" });
+  await login(page, { face: "classic", bridge: "writer" });
   await expect(notice).toBeVisible();
   await Promise.all([
     page.waitForEvent("framenavigated", { predicate: frame => frame === page.mainFrame() }),

@@ -14,7 +14,7 @@ const execute = promisify(execFile);
 const waitingTrigger = (page: Page) => page.getByRole("button", { name: /^Inbox, [1-9]\d* waiting$/ });
 for (const viewport of [{ name: "desktop", width: 1280, height: 900 }, { name: "mobile", width: 320, height: 844 }]) {
   test(`inbox queues a durable reply and dismissal survives reload on ${viewport.name}`, async ({ page }, info) => {
-    test.setTimeout(180_000); await page.setViewportSize({ width: viewport.width, height: viewport.height }); await login(page); await waitForBridgeOnline(page);
+    test.setTimeout(180_000); await page.setViewportSize({ width: viewport.width, height: viewport.height }); await login(page, { face: "classic" }); await waitForBridgeOnline(page);
     const name = `Inbox reply ${Date.now().toString(36)}`; let id = "";
     try {
       const created = await bridgeApiFetch("POST", "/api/sessions", { body: { projectName: "E2E", shellType: "shell", name } }); expect(created.status, JSON.stringify(created.body)).toBe(201);
@@ -48,7 +48,7 @@ for (const viewport of [{ name: "desktop", width: 1280, height: 900 }, { name: "
 test("mail nudge survives agent mail, highlights the trigger and shows the item in the side pane on open", async ({ page }) => {
   test.setTimeout(180_000);
   await page.setViewportSize({ width: 1280, height: 900 });
-  await login(page); await waitForBridgeOnline(page);
+  await login(page, { face: "classic" }); await waitForBridgeOnline(page);
   const stamp = Date.now().toString(36);
   const nameA = `A ${stamp}`, nameB = `B ${stamp}`;
   let idA = ""; let idB = "";
@@ -125,7 +125,7 @@ test("mail nudge survives agent mail, highlights the trigger and shows the item 
 test("replying to one of two open items clears exactly that one", async ({ page }) => {
   test.setTimeout(180_000);
   await page.setViewportSize({ width: 1280, height: 900 });
-  await login(page); await waitForBridgeOnline(page);
+  await login(page, { face: "classic" }); await waitForBridgeOnline(page);
   const stamp = Date.now().toString(36);
   const name = `Two items ${stamp}`; let id = "";
   const FTOWN_CLI = join(E2E_DIR, "..", "bridge", "dist", "ftown-cli.js");
@@ -181,8 +181,8 @@ test("a second page sees reply and dismiss without reload", async ({ page, brows
   let id = "";
   const FTOWN_CLI = join(E2E_DIR, "..", "bridge", "dist", "ftown-cli.js");
   try {
-    await login(page); await waitForBridgeOnline(page);
-    await login(page2); await waitForBridgeOnline(page2);
+    await login(page, { face: "classic" }); await waitForBridgeOnline(page);
+    await login(page2, { face: "classic" }); await waitForBridgeOnline(page2);
     const stamp = Date.now().toString(36);
     const name = `Cross tab ${stamp}`;
     const created = await bridgeApiFetch("POST", "/api/sessions", { body: { projectName: "E2E", shellType: "shell", name } });
@@ -236,7 +236,7 @@ async function page1DismissCurrent(page: Page, id: string): Promise<void> {
 test("an item raised while the terminal is focused shows in the side pane and leaves focus in the terminal", async ({ page }) => {
   test.setTimeout(180_000);
   await page.setViewportSize({ width: 1280, height: 900 });
-  await login(page); await waitForBridgeOnline(page);
+  await login(page, { face: "classic" }); await waitForBridgeOnline(page);
   const stamp = Date.now().toString(36);
   const name = `Focus ${stamp}`;
   let id = "";
@@ -270,7 +270,7 @@ test("an item raised while the terminal is focused shows in the side pane and le
 test("a human prompt typed in the terminal leaves the agent_needs_input item in the Inbox", async ({ page }) => {
   test.setTimeout(180_000);
   await page.setViewportSize({ width: 1280, height: 900 });
-  await login(page); await waitForBridgeOnline(page);
+  await login(page, { face: "classic" }); await waitForBridgeOnline(page);
   const stamp = Date.now().toString(36);
   const name = `Typed prompt ${stamp}`;
   let id = "";
@@ -314,7 +314,7 @@ test("a human prompt typed in the terminal leaves the agent_needs_input item in 
 test("entering a waiting session from the Workspace list on a phone lands on the Waiting tab", async ({ page }) => {
   test.setTimeout(180_000);
   await page.setViewportSize({ width: 390, height: 844 });
-  await login(page); await waitForBridgeOnline(page);
+  await login(page, { face: "classic" }); await waitForBridgeOnline(page);
   const stamp = Date.now().toString(36);
   const name = `Phone item ${stamp}`;
   let id = "";
@@ -349,7 +349,7 @@ test("entering a waiting session from the Workspace list on a phone lands on the
 test("mobile Workspace tab keeps its name with a waiting description", async ({ page }) => {
   test.setTimeout(180_000);
   await page.setViewportSize({ width: 320, height: 844 });
-  await login(page); await waitForBridgeOnline(page);
+  await login(page, { face: "classic" }); await waitForBridgeOnline(page);
   const stamp = Date.now().toString(36);
   const name = `Mobile tab ${stamp}`;
   let id = "";
@@ -377,7 +377,7 @@ test("preview showing switches to the waiting item, file back, reply returns to 
   page.on("console", message => { if (message.text().startsWith("[attention]")) attentionLog.push(`${new Date().toISOString()} ${message.text()}`); });
   const fixture = await createPreviewFixture();
   try {
-    await login(page); await waitForBridgeOnline(page);
+    await login(page, { face: "classic" }); await waitForBridgeOnline(page);
     const stamp = Date.now().toString(36);
     const name = `Pane ${stamp}`;
     await writeFile(join(fixture.directory, "a.html"), previewSimpleHtml(`Pane ${stamp}`, 1), "utf8");
@@ -427,7 +427,7 @@ for (const viewport of [{ name: "desktop", width: 1440 }, { name: "compact", wid
   test(`the inbox puts the longest-waiting question first and finished work in one row on ${viewport.name}`, async ({ page }, info) => {
     test.setTimeout(180_000);
     await page.setViewportSize({ width: viewport.width, height: 844 });
-    await login(page); await waitForBridgeOnline(page);
+    await login(page, { face: "classic" }); await waitForBridgeOnline(page);
     const stamp = Date.now().toString(36);
     const FTOWN_CLI = join(E2E_DIR, "..", "bridge", "dist", "ftown-cli.js");
     const ids: string[] = [];
@@ -480,7 +480,7 @@ for (const viewport of [{ name: "desktop", width: 1440 }, { name: "compact", wid
 test("an open question or request stands before a newer finished note, which follows once it is closed", async ({ page }) => {
   test.setTimeout(180_000);
   await page.addInitScript(() => localStorage.setItem("ftown:debug-attention", "1"));
-  await login(page); await waitForBridgeOnline(page);
+  await login(page, { face: "classic" }); await waitForBridgeOnline(page);
   const cli = join(E2E_DIR, "..", "bridge", "dist", "ftown-cli.js");
   const ids: string[] = [];
   const start = async (name: string, ...question: string[]) => {

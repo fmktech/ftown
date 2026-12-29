@@ -28,7 +28,7 @@ test("retired loop HTTP routes require encryption and return retirement to authe
 for (const storedTab of ["crons", "factory"]) {
   test(`legacy ${storedTab} sidebar state opens ordinary sessions on desktop and mobile`, async ({ page }, testInfo) => {
     await page.addInitScript((tab) => localStorage.setItem("ftown:sidebarTab", tab), storedTab);
-    await login(page);
+    await login(page, { face: "classic" });
     await waitForBridgeOnline(page);
 
     const name = `sunset-session-${storedTab}-${Date.now()}`;

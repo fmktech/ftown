@@ -110,7 +110,7 @@ async function shot(page: Page, testInfo: TestInfo, name: string): Promise<void>
 test("parent overview opens a child question in the side pane, and the child receives the answer", async ({ page }, testInfo) => {
   test.setTimeout(180_000);
   await page.setViewportSize({ width: 1280, height: 900 });
-  await login(page);
+  await login(page, { face: "classic" });
   await waitForBridgeOnline(page);
 
   const suffix = Date.now().toString(36);
@@ -210,7 +210,7 @@ test("parent overview opens a child question in the side pane, and the child rec
 test("a notice and a retired child's item are answered with a typed error, never a timeout", async ({ page }) => {
   test.setTimeout(180_000);
   await page.setViewportSize({ width: 1280, height: 900 });
-  await login(page);
+  await login(page, { face: "classic" });
   await waitForBridgeOnline(page);
 
   const suffix = Date.now().toString(36);
@@ -272,7 +272,7 @@ for (const viewport of [{ name: "desktop", width: 1440 }, { name: "compact", wid
   test(`a child at a permission prompt needs attention, and a child item left behind never takes over the terminal on ${viewport.name}`, async ({ page }) => {
     test.setTimeout(180_000);
     await page.setViewportSize({ width: viewport.width, height: 900 });
-    await login(page);
+    await login(page, { face: "classic" });
     await waitForBridgeOnline(page);
 
     const suffix = Date.now().toString(36);

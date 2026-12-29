@@ -5,7 +5,7 @@ import { login, waitForBridgeOnline } from "../helpers/app";
 test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 }, permissions: ["clipboard-read", "clipboard-write"] });
 
 test("the note about the last starts can be copied from the menu on a phone", async ({ page }) => {
-  await login(page);
+  await login(page, { face: "classic" });
   await waitForBridgeOnline(page);
   await page.reload();
   await waitForBridgeOnline(page);

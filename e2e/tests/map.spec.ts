@@ -42,7 +42,7 @@ async function ask(id: string, title: string) {
 test("map to terminal and back, text not sent, switched off and on, and a reload", async ({ page }) => {
   test.setTimeout(180_000);
   const one = `One ${randomUUID().slice(0, 6)}`, two = `Two ${randomUUID().slice(0, 6)}`;
-  await loginWorkspace(page, { bridge: "writer" });
+  await loginWorkspace(page, { face: "classic", bridge: "writer" });
   await withShells([one, two], async () => {
     await mapOn(page);
     await tile(page, one).click();
@@ -112,7 +112,7 @@ async function loginWorkspaceOnMap(page: Page) {
 test("the connection changes under an open terminal, and the network goes and comes back", async ({ page }) => {
   test.setTimeout(180_000);
   const broker = await controlBroker(page), direct = await controlDirect(page), name = `Way ${randomUUID().slice(0, 6)}`;
-  await loginWorkspace(page, { bridge: "writer" });
+  await loginWorkspace(page, { face: "classic", bridge: "writer" });
   await withShells([name], async () => {
     await mapOn(page);
     await tile(page, name).click();
@@ -140,7 +140,7 @@ test("the connection changes under an open terminal, and the network goes and co
 test("a question on the map, and below its terminal: half an answer stays, and it is answered once", async ({ page }) => {
   test.setTimeout(180_000);
   const asks = `Asks ${randomUUID().slice(0, 6)}`, works = `Works ${randomUUID().slice(0, 6)}`, title = "Which paper width should receipts use?";
-  await loginWorkspace(page, { bridge: "writer" });
+  await loginWorkspace(page, { face: "classic", bridge: "writer" });
   await withShells([asks, works], async () => {
     await ask(await waitForSessionId(asks), title);
     await mapOn(page);
@@ -183,7 +183,7 @@ test("a question on the map, and below its terminal: half an answer stays, and i
 test("a computer that goes away is said in words on the map and over its terminal, and it comes back", async ({ page }) => {
   test.setTimeout(240_000);
   const name = `Away ${randomUUID().slice(0, 6)}`, pid = Number(readFileSync(join(E2E_DIR, ".bridge-2.pid"), "utf8"));
-  await loginWorkspace(page);
+  await loginWorkspace(page, { face: "classic" });
   const created = await bridgeApiFetch("POST", "/api/sessions", { bridgeHome: memberHome, body: { projectName: "E2E", name, shellType: "shell", command: "exec /bin/bash --norc -i" } });
   expect(created.status).toBe(201);
   const id = (created.body as { session: { id: string } }).session.id;
@@ -211,7 +211,7 @@ test("a computer that goes away is said in words on the map and over its termina
 test("on a phone the map is a list, and the bar leads back to it", async ({ page }) => {
   test.setTimeout(180_000);
   const asks = `Asks ${randomUUID().slice(0, 6)}`, works = `Works ${randomUUID().slice(0, 6)}`;
-  await loginWorkspace(page, { bridge: "writer" });
+  await loginWorkspace(page, { face: "classic", bridge: "writer" });
   await withShells([asks, works], async () => {
     await ask(await waitForSessionId(asks), "Which paper width should receipts use?");
     await mapOn(page);
@@ -232,7 +232,7 @@ test("on a phone the map is a list, and the bar leads back to it", async ({ page
 
 test("the map is saved with the page, and is there without internet", async ({ page, context }) => {
   test.setTimeout(120_000);
-  await loginWorkspace(page, { bridge: "writer" });
+  await loginWorkspace(page, { face: "classic", bridge: "writer" });
   await mapOn(page);
   // As after "Save workspace page on this device".
   await page.evaluate(() => localStorage.setItem("ftown.workspace.shell.enabled", "1"));
@@ -256,7 +256,7 @@ test("the map is saved with the page, and is there without internet", async ({ p
 test("a newer question takes nothing from somebody who types: no letter goes to the terminal or to the map", async ({ page }) => {
   test.setTimeout(180_000);
   const asks = `Asks ${randomUUID().slice(0, 6)}`;
-  await loginWorkspace(page, { bridge: "writer" });
+  await loginWorkspace(page, { face: "classic", bridge: "writer" });
   await withShells([asks], async () => {
     const id = await waitForSessionId(asks);
     await ask(id, "Which paper width should receipts use?");

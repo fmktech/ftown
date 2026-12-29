@@ -143,7 +143,7 @@ test("capture real isolated workspace, phone and access panel", async ({ browser
     const desktopContext = await browser.newContext({ baseURL: origin, viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2 });
     contexts.push(desktopContext);
     const desktop = await desktopContext.newPage();
-    await login(desktop);
+    await login(desktop, { face: "classic" });
     bridge = await startIsolatedBridge();
     const pairing = await bridge.pairing();
     await approvePairLink(desktop, pairing.link, pairing.code);
@@ -157,7 +157,7 @@ test("capture real isolated workspace, phone and access panel", async ({ browser
     const phoneContext = await browser.newContext({ baseURL: origin, viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, hasTouch: true, isMobile: true });
     contexts.push(phoneContext);
     const phone = await phoneContext.newPage();
-    await login(phone);
+    await login(phone, { face: "classic" });
     await phone.getByRole("button", { name: "Computers", exact: true }).click();
     await expect(phone.locator(`[data-bridge-row="${bridgeId}"]`)).toBeVisible({ timeout: 60_000 });
     await phone.getByRole("button", { name: "Close computers" }).click();

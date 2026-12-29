@@ -24,7 +24,7 @@ async function asAnotherDevice(page: Page) {
 test("a review and a question on a card are put away for every device, and the next one comes", async ({ page }) => {
   test.setTimeout(240_000);
   const name = `Fig ${randomUUID().slice(0, 6)}`;
-  await loginWorkspace(page, { bridge: "writer" });
+  await loginWorkspace(page, { face: "classic", bridge: "writer" });
   await withShells([name], async () => {
     const id = await waitForSessionId(name);
     const say = async (card: object) => { const answer = await bridgeApiFetch("PUT", `/api/sessions/${id}/card`, { body: card }); expect(answer.status, JSON.stringify(answer.body)).toBeLessThan(300); };

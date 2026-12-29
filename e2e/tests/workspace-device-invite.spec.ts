@@ -15,7 +15,7 @@ test("an authorized browser approves a scanned phone invitation and both devices
   const snapshot = () => ownerCommand<Roster>("workspace", "status");
   const mobile = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
   try {
-    await loginWorkspace(page, { browserLabel: operator });
+    await loginWorkspace(page, { face: "classic", browserLabel: operator });
     const device = (await snapshot()).members.find(m => m.role === "pq-browser" && m.label === operator)!;
     await page.getByRole("button", { name: "Open security", exact: true }).click();
     await page.getByRole("button", { name: "Add device", exact: true }).click();

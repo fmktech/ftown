@@ -20,7 +20,7 @@ test("the Skills page is here after the first terminal, and opens although nothi
   let here = false;
   page.on("response", response => { if (SCRIPTS.test(response.url())) response.text().then(text => { here ||= text.includes(WORDS); }, () => {}); });
   await withShells([name], async () => {
-    await loginWorkspace(page, { bridge: "writer" });
+    await loginWorkspace(page, { face: "classic", bridge: "writer" });
     await page.getByText(name, { exact: true }).filter({ visible: true }).first().click();
     await expect(page.locator(".xterm-rows")).toContainText("$", { timeout: 45_000 });
     await expect.poll(() => here, { timeout: 45_000 }).toBe(true);
@@ -39,7 +39,7 @@ test("who opens the Skills page before it is here sees that it loads, and then h
     if ((await response.text()).includes(WORDS)) await free;
     await route.fulfill({ response });
   });
-  await loginWorkspace(page, { bridge: "writer" });
+  await loginWorkspace(page, { face: "classic", bridge: "writer" });
   const skills = await openSkills(page);
   await expect(skills.getByRole("status")).toHaveText("Loading…"); await expect(skills.getByRole("searchbox")).toHaveCount(0);
   letGo();

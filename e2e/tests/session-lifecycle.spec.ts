@@ -161,7 +161,7 @@ test.describe("session lifecycle", () => {
       expect(usage.body).toMatchObject({ usage: { inputTokens: 1234567, outputTokens: 456789, models: ["claude-sonnet-4-5-20250929"] } });
 
       await page.setViewportSize({ width: 1280, height: 900 });
-      await login(page);
+      await login(page, { face: "classic" });
       await waitForBridgeOnline(page);
       await openSession(page, name);
       const header = page.getByTestId("terminal-header");
@@ -196,7 +196,7 @@ test.describe("session lifecycle", () => {
   });
 
   test("drag project headings to reorder and retain the order after reload", async ({ page }) => {
-    await login(page);
+    await login(page, { face: "classic" });
     const names = ["A", "B", "C"].map(prefix => prefix + randomUUID());
     for (const name of names) {
       await page.getByRole("button", { name: "+ Create project", exact: true }).click();
@@ -225,7 +225,7 @@ test.describe("session lifecycle", () => {
         id, name, bridgeId: readBridgePointer().bridgeId, command: "/bin/sh", shellType: "shell",
         status: "completed", createdAt: stamp, updatedAt: stamp,
       }));
-      await login(page);
+      await login(page, { face: "classic" });
       await waitForBridgeOnline(page);
       const source = page.getByRole("region", { name: "No project", exact: true }).getByRole("button", { name: new RegExp(name) });
       await expect(source).toBeVisible();
@@ -340,7 +340,7 @@ test.describe("session lifecycle", () => {
   });
 
   test("drag a root between two children to enter their subgroup", async ({ page }) => {
-    await login(page);
+    await login(page, { face: "classic" });
     await waitForBridgeOnline(page);
 
     const suffix = Date.now();
@@ -374,7 +374,7 @@ test.describe("session lifecycle", () => {
   });
 
   test("drag a child to another parent and back to the project root", async ({ page }) => {
-    await login(page);
+    await login(page, { face: "classic" });
     await waitForBridgeOnline(page);
 
     const suffix = Date.now();
@@ -415,7 +415,7 @@ test.describe("session lifecycle", () => {
 
   test("create → interact → stop → remove (controller CRUD round-trip)", async ({ page }, testInfo) => {
     test.setTimeout(150_000);
-    await login(page);
+    await login(page, { face: "classic" });
     await waitForBridgeOnline(page);
 
     // --- CREATE + INTERACT (data plane up) ---
@@ -519,7 +519,7 @@ test.describe("session lifecycle", () => {
     // Restart (≤40s presence wait) + two marker round-trips need headroom over the 90s default.
     test.setTimeout(180_000);
 
-    await login(page);
+    await login(page, { face: "classic" });
     await waitForBridgeOnline(page);
 
     // --- CREATE + confirm running (marker round-trips) ---
@@ -563,7 +563,7 @@ test.describe("session lifecycle", () => {
     const name = `Retry fixture ${randomUUID()}`;
     let id = "";
     try {
-      await login(page);
+      await login(page, { face: "classic" });
       await waitForBridgeOnline(page);
       await createShellSession(page, name);
       id = await waitForSessionId(name);

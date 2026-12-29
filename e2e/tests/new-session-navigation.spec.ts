@@ -22,7 +22,7 @@ for (const mobile of [false, true]) {
       expect(prior.status).toBe(201);
       const priorId = (prior.body as { session: SessionRow }).session.id;
       owned.add(priorId);
-      await login(page);
+      await login(page, { face: "classic" });
       await waitForBridgeOnline(page);
       await page.getByRole("button", { name: new RegExp(priorName) }).click();
       await expect(page.locator("main").getByText(priorName, { exact: true })).toBeVisible();

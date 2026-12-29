@@ -38,7 +38,7 @@ for (const viewport of [{ name: "desktop", width: 1280, height: 900 }, { name: "
       await writeFile(join(fakeBin, "codex"), '#!/bin/sh\nprintf "%s" "$CODEX_HOME" > "$ACCOUNT_TEST_RECEIPT"\nprintf "Account fixture ready\n"\nwhile :; do sleep 30; done\n', { mode: 0o755 });
       await accounts("add", accountId, "--harness", "codex", "--config-dir", accountDir, "--label", "Coding subscription", "--no-setup");
       registered = true;
-      await login(page);
+      await login(page, { face: "classic" });
       await waitForBridgeOnline(page);
       if (viewport.name === "mobile") await page.getByRole("tab", { name: "Workspace", exact: true }).click();
       await page.getByRole("button", { name: "Computers", exact: true }).click();

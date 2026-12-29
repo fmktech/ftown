@@ -33,7 +33,7 @@ for (const map of [false, true]) {
     const name = `Fig ${randomUUID().slice(0, 6)}`, file = test.info().outputPath("typed"), typed = () => existsSync(file) ? readFileSync(file, "utf8").trim().split("\n") : [];
     const fixture = await createPreviewFixture();
     try {
-      await loginWorkspace(page, { bridge: "writer" });
+      await loginWorkspace(page, { face: "classic", bridge: "writer" });
       const id = await fixture.create(name);
       await atomicHtml(join(fixture.directory, "plan.html"), previewSimpleHtml("Fig plan", 1));
       if (map) {

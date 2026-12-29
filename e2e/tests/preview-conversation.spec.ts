@@ -28,7 +28,7 @@ test("real encrypted conversation reaches a supported agent inbox and retains CL
   const agent = await makeConversationAgent(fixture.directory);
   const session = await fixture.create(name, { shellType: "codex", command: agent.command });
   const shell = await fixture.create(other); await fixture.register(session, file); await fixture.register(shell, file);
-  await login(page); await waitForBridgeOnline(page); await select(page, name);
+  await login(page, { face: "classic" }); await waitForBridgeOnline(page); await select(page, name);
   await openChat(page);
   const input = page.getByRole("textbox", { name: "Message the agent" });
   await input.fill("First line\nSecond line"); await page.getByRole("button", { name: "Send", exact: true }).click();

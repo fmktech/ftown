@@ -94,7 +94,7 @@ async function inboxMessages(sessionId: string): Promise<InboxPage["messages"]> 
 test("mail question: pick an option, add a note, answer is mailed and recorded", async ({ page }) => {
   test.setTimeout(180_000);
   await page.setViewportSize({ width: 1280, height: 900 });
-  await login(page); await waitForBridgeOnline(page);
+  await login(page, { face: "classic" }); await waitForBridgeOnline(page);
   const name = `Attention mail ${Date.now().toString(36)}`; let id = "";
   try {
     id = await createSession(name);
@@ -130,7 +130,7 @@ test("mail question: pick an option, add a note, answer is mailed and recorded",
 test("waiting CLI receives a multi-select answer directly and no mail is queued", async ({ page }) => {
   test.setTimeout(180_000);
   await page.setViewportSize({ width: 1280, height: 900 });
-  await login(page); await waitForBridgeOnline(page);
+  await login(page, { face: "classic" }); await waitForBridgeOnline(page);
   const name = `Attention wait ${Date.now().toString(36)}`; let id = ""; let waiter: ReturnType<typeof startChild> | undefined;
   try {
     id = await createSession(name);
@@ -161,7 +161,7 @@ for (const waiting of [true, false]) test(waiting
   : "After the AskUserQuestion hook exits, the dashboard answer arrives as a session message", async ({ page }) => {
   test.setTimeout(180_000);
   await page.setViewportSize({ width: 1280, height: 900 });
-  await login(page); await waitForBridgeOnline(page);
+  await login(page, { face: "classic" }); await waitForBridgeOnline(page);
   const name = `Attention hook ${Date.now().toString(36)}`; let id = ""; let hook: ReturnType<typeof startChild> | undefined;
   try {
     id = await createSession(name);
@@ -212,7 +212,7 @@ for (const waiting of [true, false]) test(waiting
 test("answer form has no horizontal overflow at 320 px", async ({ page }, info) => {
   test.setTimeout(180_000);
   await page.setViewportSize({ width: 320, height: 844 });
-  await login(page); await waitForBridgeOnline(page);
+  await login(page, { face: "classic" }); await waitForBridgeOnline(page);
   const name = `Attention narrow ${Date.now().toString(36)}`; let id = "";
   try {
     id = await createSession(name);

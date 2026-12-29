@@ -8,7 +8,7 @@ import { loginWorkspace, type WorkspaceLoginOptions } from "./pq-workspace";
 export { sharedAccountId };
 
 /** Sign this browser installation into the shared PQ workspace. */
-export async function login(page: Page, options: WorkspaceLoginOptions = {}): Promise<void> {
+export async function login(page: Page, options: WorkspaceLoginOptions): Promise<void> {
   await loginWorkspace(page, options);
 }
 

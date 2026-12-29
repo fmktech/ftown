@@ -76,7 +76,7 @@ test.describe("upright", () => {
     test.setTimeout(150_000);
     // Enough for a list that is longer than the screen.
     const agents = names("Fig", "Plum", "Pear", "Lime", "Kiwi", "Date", "Sloe", "Yuzu", "Quince", "Medlar", "Peach", "Mango");
-    await loginWorkspace(page, { bridge: "writer" });
+    await loginWorkspace(page, { face: "classic", bridge: "writer" });
     await withShells(agents, async () => {
       await cover(page, ["top"]);
       await mapOn(page, "Open navigation menu");
@@ -99,7 +99,7 @@ test.describe("lying down", () => {
   test("nothing of the map lies beside the camera of a phone that lies on its side", async ({ page }) => {
     test.setTimeout(150_000);
     const [fig] = names("Fig");
-    await loginWorkspace(page, { bridge: "writer" });
+    await loginWorkspace(page, { face: "classic", bridge: "writer" });
     await withShells([fig], async () => {
       await cover(page, ["left", "right"]);
       await mapOn(page, /^Account: /);
