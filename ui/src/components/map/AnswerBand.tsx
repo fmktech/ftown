@@ -67,7 +67,8 @@ export function AnswerBand({ sessionId, entries, look, describeClosed, onDismiss
   if (!hold) before.current = now;
   const said = hold ? before.current : now;
   const only = said ? <div className="m2 m2-band-host" data-look={look}><p className="m2-band-result" role="status">{said}</p></div> : null;
-  if (hold === "none") return only;
+  // Text somebody began is kept here, though its question is closed: then the line stands already, and goes only when they are done with it.
+  if (hold === "none" && all.length === entries.length) return only;
   // It was answered elsewhere while somebody types here.
   if (hold && !entry && !waits) return <section className="m2 m2-band-host" data-look={look} aria-label="Closed">
     {said && <p className="m2-band-result" role="status">{said}</p>}

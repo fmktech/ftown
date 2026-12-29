@@ -82,6 +82,14 @@ it.each([["preview", { fig: { preview } }], ["worker", { more: [agent("plum", "P
   stop(); expect(row()).toBeTruthy(); expect(screen.getByRole("tab", { name: "Terminal" }).getAttribute("aria-selected")).toBe("true");
   type(); await news({ fig: { preview: undefined }, more: [] }); expect(row()).toBeTruthy(); stop(); expect(row()).toBeNull();
 });
+it("text somebody began stays with its line when the question is closed elsewhere and they go back into the terminal", async () => {
+  const { news } = await open(), withText = (key: string) => { const map = asks(key); Object.assign(map.get("fig")!.attention, { prompt: { questions: [{ question: `Question ${key}`, multiSelect: false, allowText: true, options: [{ label: "SQLite" }, { label: "Postgres" }] }] } }); return map; };
+  await news({ activity: withText("a") }); fireEvent.click(line()!.querySelector(".m2-band-open")!); fireEvent.click(screen.getByRole("button", { name: "Other…" }));
+  const box = () => document.querySelector<HTMLTextAreaElement>(".m2-band-host textarea"); act(() => box()!.focus()); fireEvent.change(box()!, { target: { value: "half an answer" } }); nextFrame();
+  const stands = () => { expect(box()?.value).toBe("half an answer"); expect(line()!.textContent).toContain("you can copy your text"); };
+  await news({ activity: new Map() }); stands(); const same = box(); type(); stands(); await news({}); stands(); stop(); stands();
+  type(); await news({ activity: withText("b") }); expect(line()).toBeTruthy(); await news({ activity: new Map() }); stop(); stands(); expect(box()).toBe(same);
+});
 it("nothing moves while the finger that took the keyboard is still down", async () => {
   const { news } = await open(); type(); await news({ activity: asks("a") });
   fireEvent.pointerDown(document.body); act(() => keys().blur()); nextFrame(); expect(line()).toBeNull();
