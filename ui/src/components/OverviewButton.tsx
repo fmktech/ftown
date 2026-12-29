@@ -6,6 +6,6 @@ export function OverviewButton({ offer }: { offer: OverviewOffer }) {
   return <div className="relative flex shrink-0">
     <span role="status" className="overview-said" data-warn={said?.warn || undefined} title={said?.message}>{said?.message}</span>
     <button type="button" className="btn-ghost overview-open" aria-label={overviewWords(offer)} title="Open Overview" onClick={onOpen}>Overview
-      {count > 0 && <b aria-hidden="true">{count > 99 ? "99+" : count}</b>}{blocked && <i aria-hidden="true">!</i>}</button>
+      <span aria-hidden="true">{count > 0 && <b>{count > 99 ? "99+" : count}</b>}{blocked && <i>!</i>}</span></button>
   </div>;
 }

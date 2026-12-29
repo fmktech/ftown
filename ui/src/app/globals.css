@@ -498,9 +498,11 @@ body {
 .session-aux-head .session-preview-tabs { flex: 1; min-width: 0; border-bottom: 0; }
 .session-aux-head .session-preview-icon { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 44px; height: 44px; margin-right: 4px; padding: 0; }
 /* The closed Overview, in the terminal's header. */
-.overview-open { display: inline-flex; align-items: center; gap: 6px; flex: none; min-height: 32px; padding: 0 10px; font-size: 12px; }
-.overview-open b { min-width: 20px; padding: 0 5px; border-radius: 10px; background: var(--accent); color: var(--bg-void); font-size: 11px; line-height: 20px; text-align: center; }
-.overview-open i { width: 20px; border-radius: 50%; background: var(--status-error); color: var(--bg-void); font: 700 13px/20px var(--font-mono); text-align: center; }
+.overview-open { position: relative; flex: none; min-height: 32px; padding: 0 10px; font-size: 12px; }
+/* On the corner, without room of their own: what arrives must not make the header break into another line. */
+.overview-open span { position: absolute; top: -6px; right: -6px; display: flex; gap: 2px; pointer-events: none; }
+.overview-open b { min-width: 16px; padding: 0 4px; border-radius: 8px; background: var(--accent); color: var(--bg-void); font-size: 10px; line-height: 16px; text-align: center; }
+.overview-open i { width: 16px; border-radius: 50%; background: var(--status-error); color: var(--bg-void); font: 700 11px/16px var(--font-mono); text-align: center; }
 /* It lies over the details beside it for its moment: a header that breaks into two lines would take a row from the terminal. */
 .overview-said { position: absolute; top: 0; right: 100%; z-index: 1; width: max-content; max-width: 40ch; line-height: 32px; background: var(--bg-surface); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
 .overview-said:not(:empty) { padding: 0 8px; }

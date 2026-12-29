@@ -55,11 +55,13 @@ for (const map of [false, true]) {
       await page.reload(); await unlock(page);
       if (!map) await open();
       await expect(offer()).toBeVisible({ timeout: 45_000 }); await terminalRoundTrip(page); await expect(overview).toHaveCount(0);
-      const wide = await width();
+      const wide = await width(), room = async (words = "") => (await offer(words).boundingBox())!.width, plain = await room();
 
       await ask(child);
       await expect(offer(", 1 open request")).toBeVisible({ timeout: 30_000 });
       await expect(overview).toHaveCount(0); expect(await width()).toBe(wide); expect(await high()).toBe(asBefore);
+      // On today's page the header could break into two lines when the button grew.
+      if (!map) expect(await room(", 1 open request")).toBe(plain);
       await expect(page.locator(".xterm:visible textarea")).toBeFocused();
       // The button stands in the header: it covers no text of the terminal.
       const [button, terminal] = await Promise.all([offer(", 1 open request").boundingBox(), page.locator(".xterm:visible").boundingBox()]);
