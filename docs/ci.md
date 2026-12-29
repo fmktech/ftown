@@ -6,6 +6,10 @@ The runner image already provides Docker with Compose v2, passwordless sudo and 
 
 E2E runs the build, isolated local database, security and full Playwright checks with recorded-PID and Docker teardown. The workflow uploads the fixed Playwright report, test-results, UI/bridge logs and failure infrastructure log for seven days even after failure. GitHub-hosted publishing, deployment and production migration remain separate and retain their existing permissions and gates.
 
+## One run per pull request
+
+When a stack is pushed, GitHub tells every layer twice about it: once for its own new head and once for that of its base branch. So each workflow that only checks a pull request has a concurrency group per pull request, and a newer run ends the older one, which is then shown as cancelled. Runs for `main`, by hand and for publishing are never ended. `scripts/ci/workflow-runs.test.mjs` checks this.
+
 ## Downloads
 
 Whatever CI fetches from outside goes through `scripts/ci/again.sh <command>`: when the last lines of the command tell of an outage of the network or of a server, it is run again, up to six times with pauses from 5 to 60 seconds. Any other error ends it at once. `scripts/ci/again.test.mjs` fails when a workflow or CI script fetches something without it. Steps of other people's actions, such as `actions/checkout`, are not covered.
