@@ -1,7 +1,7 @@
 import { defineConfig } from "vitest/config";
 import path from "node:path";
 
-/** Tells src/test-setup.ts of every part that is loaded late, see there. Every `import("…")` of a value counts; one of a type has `typeof` before or a name behind it. */
+/** Tells src/test-setup.ts of every part that is loaded late, see there. Every `import("…")` of a value counts, also with a comment or a new line in it; one of a type has `typeof` before or a name behind it. */
 const lateParts = {
   name: "late-parts", enforce: "pre" as const,
   async transform(this: { resolve(name: string, from: string): Promise<{ id: string } | null> }, code: string, id: string) {
@@ -10,7 +10,7 @@ const lateParts = {
     if (!file.startsWith(src) || file === path.join(src, "test-setup.ts") || !code.includes("import(") && !isTest) return;
     const part = async (name: string) => JSON.stringify(path.relative(__dirname, (await this.resolve(name, file))?.id.split("?")[0] ?? name));
     let out = "", at = 0;
-    for (const found of code.matchAll(/(?<!typeof\s+)\bimport\((["'])([^"'\n]+)\1\)(?!\s*\.\s*[A-Z])/g)) {
+    for (const found of code.matchAll(/(?<!typeof\s+)\bimport\((?:\s|\/\*[\s\S]*?\*\/|\/\/.*\n)*(["'`])([^"'`$\n]+)\1[\s,]*\)(?!\s*\.\s*[A-Z])/g)) {
       out += `${code.slice(at, found.index)}latePart(${await part(found[2])}, ${isTest}, () => ${found[0]})`; at = found.index + found[0].length;
     }
     out += code.slice(at);

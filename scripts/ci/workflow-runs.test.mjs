@@ -5,8 +5,8 @@ import assert from 'node:assert/strict';
 
 const folder = join(import.meta.dirname, '../../.github/workflows');
 const workflows = readdirSync(folder).filter(name => name.endsWith('.yml')).map(name => {
-  const [, head] = /^([\s\S]*?)^jobs:/m.exec(readFileSync(join(folder, name), 'utf8'));
-  return { name, head, forPulls: /^  pull_request:/m.test(head), group: /^concurrency:\n  group: (.*)\n  cancel-in-progress: (.*)$/m.exec(head) };
+  const text = readFileSync(join(folder, name), 'utf8'), [, head] = /^([\s\S]*?)^jobs:/m.exec(text);
+  return { name, text, head, forPulls: /^  pull_request:/m.test(head), group: /^concurrency:\n  group: (.*)\n  cancel-in-progress: (.*)$/m.exec(head) };
 });
 const [pulls, others] = [workflows.filter(({ forPulls }) => forPulls), workflows.filter(({ forPulls }) => !forPulls)];
 
@@ -23,5 +23,6 @@ test('a pull request has one run of each workflow, and other runs have a group o
 
 test('nothing ends a run that publishes, deploys or migrates', () => {
   for (const name of ['publish-bridge.yml', 'migrate.yml', 'deploy-centrifugo.yml', 'release-ui.yml']) assert.ok(others.some(other => other.name === name), name);
-  for (const { name, group } of others) assert.ok(!group || group[2] === 'false', `${name}: ${group?.[2]}`);
+  // In the whole file: a single job can have a group too.
+  for (const { name, text } of others) for (const [, ends] of text.matchAll(/cancel-in-progress: *(.*)/g)) assert.equal(ends, 'false', name);
 });
