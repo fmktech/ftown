@@ -44,9 +44,10 @@ for (const map of [false, true]) {
         await page.getByRole("tab", { name: "Workspace", exact: true }).tap();
         await page.locator("#dashboard-sidebar button[data-session-select]").filter({ has: page.getByText(name, { exact: true }) }).tap();
       }
-      const terminal = page.locator(".xterm:visible"), field = page.getByRole("textbox", { name: "Terminal input" });
+      const terminal = page.locator(".xterm:visible"), field = page.locator('.touch-control-bar input[aria-label="Terminal input"]');
       await expect(terminal.locator(".xterm-rows")).toHaveText(/[$%#>]\s*$/, { timeout: 45_000 });
-      await terminal.tap();
+      // On a phone the letters go through the field of the key bar; the one of the terminal itself is read-only there.
+      await page.getByRole("button", { name: "Show keyboard", exact: true }).tap();
       await expect(field).toBeFocused();
       const size = `echo "$(stty size) said" >> '${file}'`;
       await page.keyboard.type(size); await page.keyboard.press("Enter");
