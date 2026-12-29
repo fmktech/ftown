@@ -104,7 +104,7 @@ export interface CommandRpcDeps extends BoardCommandDeps {
   /** Ask every tab to re-read the attention snapshot after a command resolves it. */
   publishAttentionChanged?: (sessionId: string) => void;
   /** Durable mail path with full mail fields (threadId etc.); used for the answer_session_attention mail fallback. */
-  acceptSessionMail?: (session: Session, body: Record<string, unknown>) => Promise<{ ok: true; id: string } | { ok: false; error: string }>;
+  acceptSessionMail?: (session: Session, body: Record<string, unknown>, quiet?: boolean) => Promise<{ ok: true; id: string } | { ok: false; error: string }>;
   updates?: BridgeUpdateCoordinator;
   /** Where browsers can reach this bridge without signaling; null while the fixed-address listener is off. */
   directAddress?: () => DirectAddress | null;
@@ -408,6 +408,7 @@ export function createCommandHandler(deps: CommandRpcDeps): (command: Command, v
         case 'get_project_discussion':
         case 'mutate_project_discussion':
         case 'list_projects':
+        case 'get_project_digests':
         case 'get_project_board':
         case 'get_ticket_comments':
         case 'mutate_project_board': {
@@ -654,7 +655,7 @@ export function createCommandHandler(deps: CommandRpcDeps): (command: Command, v
           if (!session || session.bridgeId !== bridgeId) throw new AttentionError('session_unavailable', 'This session is no longer available', 404);
           if (!deps.attentionStore) throw new AttentionError('attention_not_ready', 'Attention store is not ready', 503);
           const { snapshot, waiterLive } = await deps.attentionStore.answer(payload.sessionId, payload.eventId, payload.answers, undefined, { kind: 'human' },
-            item => queueAttentionAnswer({ child: session, item, sender: { from: 'browser', fromName: 'You' }, acceptMail: deps.acceptSessionMail }));
+            (item, quiet) => queueAttentionAnswer({ child: session, item, quiet, sender: { from: 'browser', fromName: 'You' }, acceptMail: deps.acceptSessionMail }));
           try { deps.publishAttentionChanged?.(payload.sessionId); } catch (err) { console.warn('[Bridge] Could not publish answered attention:', err instanceof Error ? err.message : err); }
           const delivery = waiterLive ? 'waiter' : 'mail';
           response = { requestId: command.requestId, success: true, data: { sessionId: payload.sessionId, ...snapshot, delivery } };

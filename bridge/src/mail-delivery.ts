@@ -192,6 +192,7 @@ export interface MailDeliveryMailStore {
     leftOver?: string[],
   ): Promise<MailMessage[]>;
   unmarkDelivered(sessionId: string, marked: readonly MailMessage[]): Promise<void>;
+  takeBack(sessionId: string, idempotencyKey: string, note: string, before: () => Promise<void>): Promise<'taken' | 'handed_over' | 'none'>;
   markNudged(sessionId: string, ids: string[], token?: string): Promise<MailMessage[]>;
   unmarkNudged(sessionId: string, ids: string[], token: string): Promise<MailMessage[]>;
 }
@@ -590,8 +591,9 @@ export class MailDeliveryService {
   /**
    * Store incoming mail for a session: validate, append, then either kick the
    * session's long-poll waiter or schedule an idle nudge.
+   * `quiet`: the content is on its way to the session by another way too, so a waiting reader is not handed the mail at once.
    */
-  async acceptMail(session: Session, body: Record<string, unknown>): Promise<AcceptMailResult> {
+  async acceptMail(session: Session, body: Record<string, unknown>, quiet = false): Promise<AcceptMailResult> {
     if (!this.mailStore) {
       return { ok: false, error: 'Mail store not ready' };
     }
@@ -600,14 +602,14 @@ export class MailDeliveryService {
     if (!parsed.ok) return parsed;
     const { discussionProject: _checkedByRoute, ...mail } = parsed.mail;
     const msg = createMailMessage({ ...mail, to: session.id });
-    if (await this.mailStore.append(msg) !== false) await this.notifyAccepted(session, msg);
+    if (await this.mailStore.append(msg) !== false) await this.notifyAccepted(session, msg, quiet);
     // A repeated delivery already produced its events; only make sure the unread original still wakes the session.
     else await this.notifyCommittedMail(session, msg.fromName ?? msg.from);
     return { ok: true, id: msg.id };
   }
 
   /** Emit delivery events and wake the recipient only for newly committed mail. */
-  async notifyAccepted(session: Session, msg: MailMessage): Promise<void> {
+  async notifyAccepted(session: Session, msg: MailMessage, quiet = false): Promise<void> {
     if (this.eventSink) {
       const sink = this.eventSink;
       try {
@@ -618,11 +620,11 @@ export class MailDeliveryService {
         console.error('[MailDelivery] Event sink failed:', err instanceof Error ? err.message : String(err));
       }
     }
-    await this.notifyCommittedMail(session, msg.fromName ?? msg.from);
+    await this.notifyCommittedMail(session, msg.fromName ?? msg.from, false, quiet);
   }
 
   /** Wake existing consumers for committed unread mail without appending it again. */
-  async notifyCommittedMail(session: Session, sender: string, requireRunning = false): Promise<void> {
+  async notifyCommittedMail(session: Session, sender: string, requireRunning = false, quiet = false): Promise<void> {
     const mailStore = this.mailStore;
     if (!mailStore || this.stopped || this.closing) return;
     let hadWaiter = false, pending = false;
@@ -632,7 +634,8 @@ export class MailDeliveryService {
         if (!current || current.status !== 'running' || !this.runner?.isRunning(session.id) || this.stopped) return;
         session = current;
       }
-      const waiter = this.mailWaiters.get(session.id);
+      // A quiet mail is left to the nudge, and to the waiting reader when its poll ends.
+      const waiter = quiet ? undefined : this.mailWaiters.get(session.id);
       hadWaiter = !!waiter;
       if (waiter) {
         const page = choosePage(await mailStore.listUndelivered(session.id));
@@ -666,6 +669,13 @@ export class MailDeliveryService {
       }
       return mailStore.markDelivered(sessionId, ids, 'cli');
     });
+  }
+
+  /** Takes an unread mail back, in turn with every hand-over: exactly one of the two gets it. */
+  async takeBackMail(sessionId: string, idempotencyKey: string, note: string, before: () => Promise<void>): Promise<'taken' | 'handed_over' | 'none'> {
+    const mailStore = this.mailStore;
+    if (!mailStore) return 'none';
+    return this.withSelection(sessionId, () => mailStore.takeBack(sessionId, idempotencyKey, note, before));
   }
 
   private mailFingerprint(message: MailMessage): string {

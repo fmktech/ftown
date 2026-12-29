@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+# One run per pull request (docs/ci.md). Every other run is in a group of its own.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   check-pr-result:
     if: github.event_name == 'push'
