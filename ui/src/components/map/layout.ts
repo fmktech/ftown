@@ -1,14 +1,16 @@
-import type { Box, Camera, Detail, MapLayout, MapModel, MapTile } from "./types";
+import type { Box, Camera, Detail, MapLayout, MapModel, MapProject, MapTile } from "./types";
 
 /* Sizes on the map, before zoom. `tiles.css` uses the same. */
 export const TILE = { width: 340, height: 248 } as const;
+export const BOARD = { width: 714, height: 300 } as const;
 export const NOTE = { height: 82, step: 92, shown: 3, more: 34 } as const;
 const GAP = { x: 34, y: 40 } as const, PAD = 36, HEAD = 88, TEAM = 76, STEP = TILE.width + GAP.x;
 
 /** Columns of each project, and where a new row (or column) of projects begins. Chosen once, so that tiles do not jump. */
 export interface Arrangement { key: string; upright: boolean; columns: number[]; breaks: boolean[] }
+type Point = [x: number, y: number];
 interface Part { w: number; h: number; places: Array<[id: string, box: Box]> }
-interface Area extends Part { filled: number }
+interface Area extends Part { filled: number; board?: Box; talk?: Box }
 
 export function tileHeight({ notes }: Pick<MapTile, "notes">): number {
   const extra = notes.length > NOTE.shown;
@@ -43,23 +45,32 @@ function block(model: MapModel, id: string, folded: boolean, most = 3): Part {
 }
 
 /** A project: everything goes where the columns are shortest, so that little stays empty. */
-function area(model: MapModel, roots: readonly string[], wanted: number, folded: boolean): Area {
+function area(model: MapModel, { roots, board, talk }: MapProject, wanted: number, folded: boolean): Area {
   const parts = roots.map(id => { const part = block(model, id, folded); return { part, span: Math.ceil((part.w + GAP.x) / STEP) }; });
   parts.sort((a, b) => Number(a.span > 1) - Number(b.span > 1));
   const tops = Array<number>(Math.max(wanted, 1, ...parts.map(item => item.span))).fill(HEAD), places: Part["places"] = [];
   let used = 1, filled = 0;
-  for (const { part, span } of parts) {
+  const put = (part: Pick<Part, "w" | "h">, span: number): Point => {
     let column = 0, top = Infinity;
     for (let from = 0; from + span <= tops.length; from++) {
       const y = Math.max(...tops.slice(from, from + span));
       if (y < top) { top = y; column = from; }
     }
-    places.push(...moved(part, PAD + column * STEP, top));
     tops.fill(top + part.h + GAP.y, column, column + span);
     used = Math.max(used, column + span); filled += part.w * part.h;
-  }
-  const bottom = parts.length ? Math.max(...tops) - GAP.y : HEAD + TILE.height / 2;
-  return { w: Math.max(used * STEP - GAP.x + 2 * PAD, 2 * TILE.width), h: bottom + PAD, places, filled };
+    return [PAD + column * STEP, top];
+  };
+  for (const { part, span } of parts) places.push(...moved(part, ...put(part, span)));
+  // After the agents: a board that comes or goes moves none of them.
+  const more: Pick<Area, "board" | "talk"> = {}, extra = (name: "board" | "talk", w: number, h: number, span: number) => {
+    while (tops.length < span) tops.push(HEAD);
+    const [x, y] = put({ w, h }, span);
+    more[name] = { x, y, w, h };
+  };
+  if (talk) extra("talk", TILE.width, TILE.height, 1);
+  if (board) extra("board", BOARD.width, BOARD.height, 2);
+  const bottom = parts.length || board || talk ? Math.max(...tops) - GAP.y : HEAD + TILE.height / 2;
+  return { w: Math.max(used * STEP - GAP.x + 2 * PAD, 2 * TILE.width), h: bottom + PAD, places, filled, ...more };
 }
 
 /** Changes only when a project comes or goes, or the window changes a lot. */
@@ -72,7 +83,7 @@ export function chooseArrangement(model: MapModel, width: number, height: number
   const { projects } = model, known = new Map<number, Area>();
   const at = (index: number, columns: number) => {
     const key = index * 10 + columns;
-    if (!known.has(key)) known.set(key, area(model, projects[index].roots, columns, true));
+    if (!known.has(key)) known.set(key, area(model, projects[index], columns, true));
     return known.get(key)!;
   };
   const value = ({ upright, columns, breaks }: Omit<Arrangement, "key">) => {
@@ -112,10 +123,10 @@ export function chooseArrangement(model: MapModel, width: number, height: number
 
 /** Places of all areas and tiles. The same input always gives the same places. */
 export function layoutMap(model: MapModel, { upright, columns, breaks }: Arrangement): MapLayout {
-  const areas = new Map<string, Box>(), tiles = new Map<string, Box>(), lines: Array<Array<{ name: string; part: Area }>> = [];
+  const areas = new Map<string, Box>(), tiles = new Map<string, Box>(), boards = new Map<string, Box>(), talks = new Map<string, Box>(), lines: Array<Array<{ name: string; part: Area }>> = [];
   model.projects.forEach((project, index) => {
     if (!index || breaks[index]) lines.push([]);
-    lines.at(-1)!.push({ name: project.name, part: area(model, project.roots, columns[index] ?? 2, false) });
+    lines.at(-1)!.push({ name: project.name, part: area(model, project, columns[index] ?? 2, false) });
   });
   const length = (part: Area) => upright ? part.h : part.w, depth = (part: Area) => upright ? part.w : part.h;
   const long = Math.max(0, ...lines.map(line => line.reduce((sum, { part }) => sum + length(part) + GAP.x, -GAP.x)));
@@ -129,12 +140,14 @@ export function layoutMap(model: MapModel, { upright, columns, breaks }: Arrange
       const size = length(part) + grow, [x, y] = upright ? [across, along] : [along, across];
       areas.set(name, upright ? { x, y, w: thick, h: size } : { x, y, w: size, h: thick });
       for (const [id, box] of moved(part, x, y)) tiles.set(id, box);
+      if (part.board) boards.set(name, { ...part.board, x: part.board.x + x, y: part.board.y + y });
+      if (part.talk) talks.set(name, { ...part.talk, x: part.talk.x + x, y: part.talk.y + y });
       along += size + GAP.x;
     }
     across += thick + GAP.x;
   }
   const deep = Math.max(0, across - GAP.x);
-  return { areas, tiles, width: upright ? deep : long, height: upright ? long : deep };
+  return { areas, tiles, boards, talks, width: upright ? deep : long, height: upright ? long : deep };
 }
 
 /** The camera that shows a box as large as possible in the free part of the window. */

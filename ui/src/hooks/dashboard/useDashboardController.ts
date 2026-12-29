@@ -18,7 +18,7 @@ import { addBeside, empty, focused, goTo, NO_SIDES, openAt, otherPlace, park, pl
 import { useSecondStart } from "@/hooks/dashboard/useSecondStart";
 import { sessionLineage } from "@/lib/session-lineage";
 import { supportsNestedSessionsAndProjectMoves, useBridgeUpdates } from "@/hooks/useBridgeUpdates";
-import { type HomeProject, useProjectDirectory } from "@/hooks/useProjectDirectory";
+import { type BoardStart, type HomeProject, useProjectDirectory, withPostRead } from "@/hooks/useProjectDirectory";
 import { type ProjectBoardControls, useProjectGroups } from "@/hooks/dashboard/useProjectGroups";
 import { type SessionActivity, useAllSessionEvents } from "@/hooks/useAllSessionEvents";
 import { acts } from "@/lib/person";
@@ -91,7 +91,10 @@ export function useDashboardController({ client, connectionStatus, connectionErr
   const [started] = useState(acts);
   const [usageViews, setUsageViews] = useState<readonly (string | null)[]>([null, null]), usageViewSessionId = usageViews[sides.active];
   const [setUsageLeft, setUsageRight] = useState(() => ([0, 1] as const).map(place => (id: string | null) => setUsageViews(before => before[place] === id ? before : before.map((old, at) => at === place ? id : old))))[0];
-  const [selectedBoard, setOpenBoard] = useState<HomeProject | null>(null);
+  const [selectedBoard, setOpenBoard] = useState<(HomeProject & { /** Where it opens. */ start?: BoardStart }) | null>(null);
+  /** Threads that were open on a board, and the time of the last post that was shown there. */
+  const [postsRead, setPostsRead] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const notePostsRead = useCallback((thread: string, at: string) => setPostsRead(before => withPostRead(before, thread, at)), []);
   const [inboxOpen, setInboxOpen] = useState(false);
   const left = useSideState(), right = useSideState(), side = sides.active ? right : left;
   const { setOpenAttention, openAttentionId, openAttentionPane, mobileTab, setMobileTab, terminalRef, scheduleTerminalRenderAdjustment, workspaceFocusRef } = side;
@@ -559,7 +562,7 @@ export function useDashboardController({ client, connectionStatus, connectionErr
     openBoard, openInboxFromNotification, openSecurity, peerLastSeen, peerRoutes, projectBridges, projectDirectory, projectGroups, projectOf, projectSessions, shownInbox,
     readyBridges, refreshSessions, renameSession, replyChildAttention, replyToInbox, requestRemove, requestStop, resourcesByBridge, restoreInboxFocusRef, rootRef,
     rpc, securityBridgeId, securityBridges, securityGeneration, securityRuntime, sessionActivity, sessionClipboard, sessionDefaults, sessions, setBoardLinkError,
-    setConfirming, setInboxOpen, setInstructionBridge, setLaunchTicket, setModelRoutingBridgeId, setOpenBoard, setSessionDefaults, setSessionParent,
+    setConfirming, notePostsRead, postsRead, boardStart: selectedBoard?.start, setInboxOpen, setInstructionBridge, setLaunchTicket, setModelRoutingBridgeId, setOpenBoard, setSessionDefaults, setSessionParent,
     setShowBridges, setShowNavigation, setShowNewSession, setShowSecurity, setShowSkills, setShowToken, setShowUserMenu, setUpdateBridgeId,
     showBridges, showNavigation, showNewSession, showSecurity, showSkills, showToken, showUserMenu, stopSession, token, transport, updateBridgeId, updateIds,
     updates, upgradedBridges, userId, userMenuRef, waitingCount, workspaceById, workspaceComputers, workspaceDeviceActions, workspaceEndpointId, workspaceRoster,

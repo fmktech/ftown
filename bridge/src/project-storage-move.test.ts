@@ -221,3 +221,18 @@ test('a recovery that got through ends its wait', async (t) => {
   assert.equal(link.done, 1);
   assert.equal(b.store.projectName(projectId), 'Planner');
 });
+
+test('a project that moves starts without the times of ticket changes, also when it comes back', async t => {
+  const { projectId, a, b } = fixture(t);
+  const ticketId = randomUUID();
+  a.edit('create_ticket', { ticketId, title: 'Work' });
+  assert.equal(a.store.ticketChanges(projectId).size, 1);
+  await a.moves.move(projectId, 'B');
+  assert.deepEqual(b.store.read(projectId).tickets.map(ticket => ticket.title), ['Work']);
+  assert.equal(b.store.ticketChanges(projectId).size, 0);
+  b.edit('update_ticket', { ticketId, title: 'Changed' });
+  assert.equal(b.store.ticketChanges(projectId).size, 1);
+  await b.moves.move(projectId, 'A');
+  assert.deepEqual(a.store.read(projectId).tickets.map(ticket => ticket.title), ['Changed']);
+  assert.equal(a.store.ticketChanges(projectId).size, 0);
+});

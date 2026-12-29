@@ -37,6 +37,8 @@ export interface MenuActions {
   newProject?: () => void;
   showProject: (name: string) => void;
   toggleWorkers: () => void;
+  toggleBoards: () => void;
+  toggleTalks: () => void;
   openList: () => void;
   leave?: () => void;
 }
@@ -46,6 +48,8 @@ export interface MenuProps {
   updates: number;
   hiddenProjects: readonly string[];
   workers: "folded" | "shown";
+  /** Boards and discussions beside the agents, while something happens there. */
+  boards: boolean; talks: boolean;
   /** Today's switches: copying, notifications. */
   settings?: ReactNode;
   /** "Return to computers", "Disconnect", "Disconnect and clear saved data". */
@@ -59,8 +63,12 @@ function Entry({ icon, name, text, onClick }: { icon: IconName; name: string; te
   return <li><button type="button" className="m2-entry" onClick={onClick}><Icon name={icon} /><span><b>{name}</b>{text && <small>{text}</small>}</span></button></li>;
 }
 
+function Switch({ name, text, on, onClick }: { name: string; text: string; on: boolean; onClick: () => void }) {
+  return <button type="button" role="switch" aria-checked={on} className="m2-entry m2-switch" onClick={onClick}><span><b>{name}</b><small>{text}</small></span><i aria-hidden="true" /></button>;
+}
+
 /** The way to everything that has no place on the map. Each entry opens the window of today's page. */
-export function Menu({ computers, offline, updates, hiddenProjects, workers, settings, leaveLabel, actions, onClose }: MenuProps) {
+export function Menu({ computers, offline, updates, hiddenProjects, workers, boards, talks, settings, leaveLabel, actions, onClose }: MenuProps) {
   /** Closed first, so that a window opened by it gives the focus back to the menu button and not to an entry that is gone. */
   const go = (action?: () => void) => action && (() => { onClose(); action(); });
   const reach = offline ? `${computers - offline} of ${computers} in reach` : `All ${computers} in reach`;
@@ -76,7 +84,9 @@ export function Menu({ computers, offline, updates, hiddenProjects, workers, set
       <Entry icon="doc" name="Start details" onClick={go(actions.openStartDetails)} />
     </ul>
     <h3>On the map</h3>
-    <button type="button" role="switch" aria-checked={workers === "shown"} className="m2-entry m2-switch" onClick={actions.toggleWorkers}><span><b>Show all workers</b><small>Otherwise a manager is one tile</small></span><i aria-hidden="true" /></button>
+    <Switch name="Show all workers" text="Otherwise a manager is one tile" on={workers === "shown"} onClick={actions.toggleWorkers} />
+    <Switch name="Show boards" text="When a ticket changed in the last 3 hours" on={boards} onClick={actions.toggleBoards} />
+    <Switch name="Show discussions" text="When somebody wrote in the last 3 hours, or answered you" on={talks} onClick={actions.toggleTalks} />
     {hiddenProjects.length > 0 && <><h3>Hidden projects</h3><ul>{hiddenProjects.map(name => <Entry key={name} icon="revive" name={name || "No project"} text="Show it on the map again" onClick={() => actions.showProject(name)} />)}</ul></>}
     {settings && <><h3>Settings</h3><div className="m2-today">{settings}</div></>}
     <ul className="m2-last">

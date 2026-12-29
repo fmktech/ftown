@@ -2,7 +2,7 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { CHECKING } from "@/lib/pq/checking";
-import { smallDemo } from "./demo";
+import { demoGlance, smallDemo } from "./demo";
 import * as maker from "./model";
 import { useMapModel } from "./useMapModel";
 
@@ -10,13 +10,13 @@ const MINUTE = 60_000;
 beforeEach(() => { localStorage.clear(); vi.useFakeTimers(); });
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
-const none: ReadonlySet<string> = new Set();
+const none: ReadonlySet<string> = new Set(), glance = demoGlance();
 function start(first: object = {}) {
   const demo = smallDemo(), byProject = new Map(demo.names.map(name => [name, demo.sessions.filter(session => session.projectName === name && !session.parentSessionId).map(session => ({ session }))]));
   const known = { sessions: demo.sessions, sessionActivity: demo.activity, lastActivity: new Map(), workspaceById: undefined, inbox: demo.inbox, boards: undefined, bridgeIdentities: new Map(), offlineBridges: new Map(), directlyReachableBridgeIds: none, currentComputerIds: none, ...first };
   const groups = (hidden: string[]) => ({ projects: new Map(byProject), visibleProjects: demo.names.filter(name => !hidden.includes(name)), hiddenProjects: new Set(hidden) });
   const built = vi.spyOn(maker, "buildMapModel"), quiet = () => false;
-  const view = renderHook(({ more, hidden }: { more: object; hidden: string[] }) => useMapModel({ ...known, projectGroups: groups(hidden), ...more } as unknown as Parameters<typeof useMapModel>[0], none, none, quiet, false, "colors"), { initialProps: { more: {}, hidden: [] as string[] } });
+  const view = renderHook(({ more, hidden }: { more: object; hidden: string[] }) => useMapModel({ ...known, projectGroups: groups(hidden), ...more } as unknown as Parameters<typeof useMapModel>[0], none, none, quiet, false, "colors", glance), { initialProps: { more: {}, hidden: [] as string[] } });
   const wait = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
   return { demo, built, wait, model: () => view.result.current.model, set: (more: object, hidden: string[] = []) => { view.rerender({ more, hidden }); wait(300); } };
 }

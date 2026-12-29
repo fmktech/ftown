@@ -293,10 +293,10 @@ export function TicketThreads({ ticketId, open, onOpenUpdates, bridgeName, ...ct
 
 type Props = Context & {
   sessions: Session[]; bridgeNames?: ReadonlyMap<string, string>; tickets: Ticket[]; boardEnabled: boolean;
-  onOpenUpdates?: () => void; initialThread: DiscussionThread | null; onThread: (row: DiscussionThread | null) => void; openTicket: (id: string) => void; onTicketCreated: () => void;
+  onOpenUpdates?: () => void; /** Opened at the start. */ startThread?: string; onRead?: (threadId: string, at: string) => void; initialThread: DiscussionThread | null; onThread: (row: DiscussionThread | null) => void; openTicket: (id: string) => void; onTicketCreated: () => void;
 };
 
-export function ProjectDiscussion({ project, online, connection = 0, unavailableMessage = "Home computer offline", send, sessions, bridgeNames, tickets, boardEnabled, initialThread: thread, onThread, openTicket, onTicketCreated, onOpenUpdates }: Props) {
+export function ProjectDiscussion({ project, online, connection = 0, unavailableMessage = "Home computer offline", send, sessions, bridgeNames, tickets, boardEnabled, startThread, onRead, initialThread: thread, onThread, openTicket, onTicketCreated, onOpenUpdates }: Props) {
   const call = useCall({ project, online, send });
   const [channelId, setChannelId] = useState(thread?.channelId ?? "general");
   const [channelRev, setChannelRev] = useState(0);
@@ -309,6 +309,9 @@ export function ProjectDiscussion({ project, online, connection = 0, unavailable
   const navigation = useRef(0);
   const [replySaved, setReplySaved] = useState(false);
   const posts = usePage<DiscussionPost>(call, online && !!thread, "posts", "threadId", thread?.id ?? "", String(connection), true);
+  const shown = posts.rows.at(-1);
+  // Behind another window or tab nothing is loaded.
+  useEffect(() => { if (shown) onRead?.(shown.threadId, shown.createdAt); }, [shown, onRead]);
   const projectSessions = sessions.filter(s => s.projectName === project.name);
   const versionError = projectDatabaseError(channels.error) || projectDatabaseError(thread ? posts.error : threads.error) || projectDatabaseError(error);
   const writableChannel = !!channel && !channel.archived;
@@ -321,9 +324,17 @@ export function ProjectDiscussion({ project, online, connection = 0, unavailable
     try {
       const { thread: created } = await call("thread", { threadId: id });
       if (!validRow("threads", created) || (created as DiscussionThread).id !== id) throw Error("The computer sent a discussion that could not be read.");
-      if (mounted.current && navigation.current === token) { setError(""); onThread(created as DiscussionThread); }
+      if (mounted.current && navigation.current === token) { setError(""); setChannelId((created as DiscussionThread).channelId); onThread(created as DiscussionThread); }
     } catch (cause) { if (mounted.current && navigation.current === token) setError(message(cause)); }
   }
+  const started = useRef(false);
+  useEffect(() => {
+    if (!startThread || !online || started.current) return;
+    started.current = true;
+    void openById(startThread);
+    // Once, as soon as the computer can be asked.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [startThread, online]);
   const channelButton = (c: DiscussionChannel) => <button key={c.id} aria-pressed={channelId === c.id}
     className="discussion-channel" title={"#" + c.name} aria-label={"#" + c.name}
     onClick={() => selectChannel(c.id)}><span aria-hidden="true">#</span><span>{c.name}</span></button>;

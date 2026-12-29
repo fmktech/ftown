@@ -582,3 +582,14 @@ it("reads the comments of an open ticket at once over a new connection", async (
   await act(async () => { view.rerender(<ProjectBoardPanel {...props} online connection={2} />); });
   expect(screen.getByText("Passed")).toBeTruthy();
 });
+
+it("opens at a ticket, at the discussion or at a thread, and says which posts it has shown", async () => {
+  const project = { id: "p", bridgeId: "home", name: "Tooling" }, onRead = vi.fn(), post = (id: string, seq: number, createdAt: string) => ({ id, threadId: "th", seq, text: id, author: { name: "User" }, createdAt }), thread = { id: "th", channelId: "general", seq: 1, title: "Build log", ticketId: null, author: { name: "User" }, createdAt: "2026-01-01" };
+  const send = vi.fn(async (command: { type: string; payload: object }) => { const { action } = command.payload as { action?: string };
+    return { requestId: "r", success: true, data: command.type === "get_project_board" ? { project, tickets: [{ id: "t", title: "Ship picker", stage: "Review", sessionIds: [] }] } : action === "channels" ? { channels: [{ id: "general", name: "general", archived: false }] } : action === "thread" ? { thread } : { threads: [], posts: [post("one", 1, "2026-01-01T10:00:00.000Z"), post("two", 2, "2026-01-01T11:00:00.000Z")], comments: [] } }; });
+  const open = (start?: object) => { cleanup(); render(<ProjectBoardPanel project={project} send={send as never} online sessions={[]} attentionIds={new Set()} cacheKey="account" close={vi.fn()} start={start} onRead={onRead} />); };
+  open(); await screen.findByText("Ship picker"); expect(screen.queryByRole("dialog")).toBeNull(); expect(screen.getByRole("button", { name: "Tickets" }).getAttribute("aria-pressed")).toBe("true");
+  open({ ticket: "t" }); expect((await screen.findAllByDisplayValue("Ship picker")).length).toBeGreaterThan(0);
+  open({ thread: null }); expect(screen.getByRole("button", { name: "Discussion" }).getAttribute("aria-pressed")).toBe("true"); expect(onRead).not.toHaveBeenCalled();
+  open({ thread: "th" }); await screen.findByLabelText("Your reply"); await screen.findByText("two"); expect(onRead).toHaveBeenCalledExactlyOnceWith("th", "2026-01-01T11:00:00.000Z");
+});

@@ -129,7 +129,7 @@ const FOLLOWED_BY_NEWS = new Set<Command['type']>(['get_session_board', 'get_att
 
 /** Asked by the page itself at each new connection. They go behind the terminal. */
 const EARLY: Partial<Record<Command['type'], EarlyQuestion>> = { list_sessions: 'list', list_projects: 'seen', get_attention_summary: 'seen',
-  get_session_board: 'seen', get_direct_address: 'unseen', get_bridge_update: 'unseen', bridge_exec: 'unseen' };
+  get_session_board: 'seen', get_project_digests: 'unseen', get_direct_address: 'unseen', get_bridge_update: 'unseen', bridge_exec: 'unseen' };
 
 /** Where the news behind this list of sessions begin. 0, the oldest, for a refusal, a computer that does not say it, or a place from before a restart there. */
 function newsPosition(response: CommandResponse, epoch: string | undefined): number {
