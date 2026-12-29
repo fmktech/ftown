@@ -2,7 +2,12 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { IPty } from 'node-pty';
 import { spawn } from 'node-pty';
-import { ProcessRunner } from './claude-runner.js';
+import { ProcessRunner as RealRunner } from './claude-runner.js';
+
+/** No test here asks a real tmux for the name of a run. */
+class ProcessRunner extends RealRunner {
+  constructor(dependencies: ConstructorParameters<typeof RealRunner>[0] = {}) { super({ tmuxRunName: async () => 'one', ...dependencies }); }
+}
 
 function fakePty() {
   let dataInstalled = false;
