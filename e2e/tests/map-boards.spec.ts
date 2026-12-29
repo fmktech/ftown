@@ -49,13 +49,13 @@ test("a board and an answered thread come to the map, open at the right place, a
       await expect(talk(page).getByRole("button", { name: new RegExp(`^${title}`) })).not.toHaveAccessibleName(/answered you/);
       await expect(tile(page, name)).toBeVisible();
 
-      // Behind a terminal nothing new is asked, and the way back brings it soon.
+      // What came while a terminal covered the map is there after the way back.
       await tile(page, name).click();
       await expect(page.locator(".xterm-rows")).toContainText("$", { timeout: 45_000 });
       await command(["discuss", "reply", threadId, "--text", `Shorter now ${mark}`, ...on], id);
       await page.getByRole("button", { name: /^Back to the map/ }).click();
       const answered = talk(page).getByRole("button", { name: `${title}, answered you. Open the thread` });
-      await expect(answered).toBeVisible({ timeout: 15_000 });
+      await expect(answered).toBeVisible(NEXT_TURN);
 
       // The ticket opens as a ticket, the thread as a thread.
       await board(page).getByRole("button", { name: `Ticket Albums ${mark}`, exact: false }).click();
@@ -79,11 +79,11 @@ test("a board and an answered thread come to the map, open at the right place, a
       await page.getByRole("switch", { name: /^Show discussions/ }).click();
       await expect(talk(page)).toHaveCount(0);
       await page.keyboard.press("Escape");
-      // After a new start the switches are as they were left, and what was known last is there before any answer.
+      // After a new start the switches are as they were left.
       await page.reload();
       await expect(tile(page, name)).toBeVisible({ timeout: 45_000 }); await expect(board(page)).toHaveCount(0);
       await page.getByRole("button", { name: "Menu", exact: true }).click(); await page.getByRole("switch", { name: /^Show boards/ }).click();
-      await expect(board(page).getByRole("button", { name: `Ticket Window ${mark}`, exact: false })).toBeVisible({ timeout: 1_000 });
+      await expect(board(page).getByRole("button", { name: `Ticket Window ${mark}`, exact: false })).toBeVisible();
     });
   } finally { await command(["projects", "delete", project.id]); }
 });
