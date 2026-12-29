@@ -3,6 +3,7 @@ import { isFinishedNotice } from "../../../../bridge/src/finished-notice";
 import type { Session } from "@/types";
 import { blockReasonLabel, blockResetClock } from "../SessionBlockBadge";
 import { inboxItemKey, isWithParent, type InboxEntry } from "../SessionInbox";
+import { boardOf, talkOf } from "./digest-lines";
 import type { MapComputer, MapInput, MapModel, MapNote, MapProject, MapTile, NoteKind, TileState } from "./types";
 
 export const STATES: readonly TileState[] = ["asks", "stuck", "failed", "review", "blocked", "working", "handed", "starting", "idle", "done", "offline"];
@@ -54,7 +55,7 @@ function count(states: readonly TileState[]) {
 }
 
 /** Everything the map shows, from what the page knows already. */
-export function buildMapModel({ sessions, activity, inbox, projects, hidden, lastActive, computerOf, unfolded, seen }: MapInput): MapModel {
+export function buildMapModel({ sessions, activity, inbox, projects, hidden, lastActive, computerOf, unfolded, seen, glance }: MapInput): MapModel {
   const byId = new Map(sessions.map(session => [session.id, session]));
   const parentOf = (session: Session): Session | undefined => {
     const parent = session.parentSessionId && session.parentSessionId !== session.id ? byId.get(session.parentSessionId) : undefined;
@@ -122,7 +123,8 @@ export function buildMapModel({ sessions, activity, inbox, projects, hidden, las
   const shown: MapProject[] = projects.map(project => {
     const { own, all } = readAll(project);
     own.forEach(put);
-    return { name: project.name, color: project.color, roots: own, counts: count(all.map(id => states.get(id)!)), boards: project.boards };
+    const digest = glance?.digests.get(project.name), here = new Set(all), board = digest && boardOf(digest, glance!, id => here.has(id) ? place.get(id) : undefined), talk = digest && talkOf(digest, glance!);
+    return { name: project.name, color: project.color, roots: own, counts: count(all.map(id => states.get(id)!)), boards: project.boards, ...(board && { board }), ...(talk && { talk }) };
   });
   const away = hidden.map(project => ({ name: project.name, sessions: readAll(project).all })), news = [...ownNotes.values()].some(notes => notes.some(note => note.kind === "finished"));
   function tileOf(id: string): MapTile | undefined {

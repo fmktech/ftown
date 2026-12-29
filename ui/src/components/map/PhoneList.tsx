@@ -1,4 +1,5 @@
 import { memo, useState } from "react";
+import { GlanceRows } from "./Glance";
 import { HiddenWaits } from "./HiddenLines";
 import { hiddenWaiting } from "./hidden";
 import { Icon, Mark } from "./icons";
@@ -41,10 +42,11 @@ function Project({ project, model, actions, onOpenNote }: { project: MapProject;
   // One that is done but whose workers are not stays where it is.
   const done = roots.filter(id => { const tile = model.tiles.get(id); return tile?.state === "done" && tile.below.every(({ state }) => state === "done"); });
   const together = done.length > 1, rest = together ? roots.filter(id => !done.includes(id)) : roots, parts = { model, actions, onOpenNote };
-  return <section className="m2-phone-project" data-color={project.color} aria-label={shown}>
+  return <section className="m2-phone-project" data-area={name} data-color={project.color} aria-label={shown}>
     <header>
       <ProjectPicture name={name} /><h2>{shown}</h2>
-      {project.boards > 0 && <button type="button" className="m2-button" aria-label={`Board of ${name}`} onClick={() => actions.openBoard(name)}><Icon name="board" /></button>}
+      {project.boards > 0 && !project.board && <button type="button" className="m2-button" aria-label={`Board of ${name}`} onClick={() => actions.openBoard(name)}><Icon name="board" /></button>}
+      {project.boards > 0 && !project.talk && <button type="button" className="m2-button" aria-label={`Discussion of ${name}`} onClick={() => actions.openTalk(name)}><Icon name="chat" /></button>}
       <NewAgent name={name ? `New agent in ${name}` : "New agent without a project"} project={name} actions={actions}><Icon name="plus" /></NewAgent>
       <button type="button" className="m2-button m2-project-more" aria-haspopup="menu" aria-label={`More about ${shown}`} title="More" onClick={event => actions.openProjectMenu(name, event.currentTarget)}><Icon name="more" /></button>
     </header>
@@ -54,6 +56,7 @@ function Project({ project, model, actions, onOpenNote }: { project: MapProject;
       <button type="button" className="m2-done" aria-expanded={open} onClick={() => setOpen(now => !now)}><Mark state="done" />{done.length} done<Icon name={open ? "up" : "down"} small /></button>
       {open && <ul>{done.map(id => <Branch key={id} id={id} {...parts} />)}</ul>}
     </>}
+    <GlanceRows project={project} actions={actions} />
   </section>;
 }
 

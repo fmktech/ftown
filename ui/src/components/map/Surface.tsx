@@ -3,7 +3,8 @@
 import { Fragment, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type FocusEvent, type KeyboardEvent, type MouseEvent, type PointerEvent, type Ref } from "react";
 import { bringIntoView, middleTile, nextTile, zoomAt } from "./camera";
 import { arrangementKey, chooseArrangement, detailAt, fitCamera, layoutMap, type Arrangement } from "./layout";
-import { Lines } from "./Lines";
+import { BoardCard, TalkCard } from "./Glance";
+import { Lines, Ties } from "./Lines";
 import type { Box, Camera, Detail, MapActions, MapModel, MapNote, ProjectHeadProps, TileProps } from "./types";
 import "./surface.css";
 
@@ -189,9 +190,9 @@ export function Surface({ model, actions, onOpenNote, Tile, ProjectHead, camera:
   /** Tab can go to what is out of sight. The browser would scroll the map under the camera, so the camera goes there. */
   const focused = (event: FocusEvent<HTMLElement>) => {
     choose(event);
-    const target = event.target, frame = target.closest<HTMLElement>("[data-tile], .m2-area");
+    const target = event.target, frame = target.closest<HTMLElement>("[data-tile], [data-talk], [data-board], .m2-area");
     if (ownFocus.current || !frame || !target.matches(":focus-visible")) return;
-    const tile = layout.tiles.get(frame.dataset.tile ?? ""), at = tile ?? layout.areas.get(frame.dataset.area ?? "");
+    const { tile: id = "", talk = "", board = "" } = frame.dataset, tile = layout.tiles.get(id) ?? layout.talks.get(talk) ?? layout.boards.get(board), at = tile ?? layout.areas.get(frame.dataset.area ?? "");
     if (!at) return;
     // Measured against its frame: the camera may still be on its way.
     const outer = frame.getBoundingClientRect(), inner = target.getBoundingClientRect(), scale = outer.width / at.w || 1;
@@ -227,7 +228,7 @@ export function Surface({ model, actions, onOpenNote, Tile, ProjectHead, camera:
     <div ref={world} className="m2-world" data-detail={detail}>
       {/* Project by project, so that Tab goes from the tools of one to its agents. */}
       {model.projects.map(project => {
-        const { x, y, w, h } = layout.areas.get(project.name)!;
+        const { x, y, w, h } = layout.areas.get(project.name)!, talkAt = layout.talks.get(project.name), boardAt = layout.boards.get(project.name);
         return <Fragment key={project.name}>
           <section className="m2-area" data-area={project.name} data-color={project.color} aria-label={project.name || "No project"} style={{ left: x, top: y, width: w, height: h }}>
             <ProjectHead project={project} detail={detail} actions={actions} />
@@ -236,8 +237,11 @@ export function Surface({ model, actions, onOpenNote, Tile, ProjectHead, camera:
             const id = tile.session.id, place = layout.tiles.get(id)!;
             return <div key={id} className="m2-place" data-tile={id} data-color={project.color} style={{ left: place.x, top: place.y }}><Tile tile={tile} detail={detail} marked={marked === id} actions={actions} onOpenNote={onOpenNote} /></div>;
           })}
+          {project.talk && talkAt && <div className="m2-place" data-talk={project.name} style={{ left: talkAt.x, top: talkAt.y, height: talkAt.h }}><TalkCard project={project} now={project.talk} actions={actions} /></div>}
+          {project.board && boardAt && <div className="m2-place" data-board={project.name} style={{ left: boardAt.x, top: boardAt.y, width: boardAt.w, height: boardAt.h }}><BoardCard project={project} now={project.board} actions={actions} /></div>}
         </Fragment>;
       })}
+      <Ties model={model} layout={layout} />
       <Lines model={model} layout={layout} />
     </div>
   </div>;
