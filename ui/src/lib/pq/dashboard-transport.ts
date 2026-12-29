@@ -154,8 +154,11 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
     during.timer = setTimeout(async () => {
       const { received, roundTripMs } = await counted(carrier);
       if (silence !== during) return;
-      if (during.received !== undefined && received !== during.received) during.movedAt = Date.now();
-      Object.assign(during, { received, roundTripMs });
+      // A count that failed says nothing: neither that something came in, nor what to compare the next one with.
+      if (received !== undefined) {
+        if (during.received !== undefined && received !== during.received) during.movedAt = Date.now();
+        Object.assign(during, { received, roundTripMs });
+      }
       limitSilence();
     }, Math.min(left, LOOK_MS));
   };

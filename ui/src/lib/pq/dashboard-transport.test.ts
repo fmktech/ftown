@@ -347,6 +347,15 @@ it('keeps a silent connection as long as something comes in on it, and leaves it
   } finally { s.controller.abort(); }
 });
 
+it('a count that fails now and then is not taken for something that came in', async () => {
+  const s = await onDirect();
+  try {
+    let looks = 0; s.line.traffic = async () => looks++ % 2 ? {} : { received: 5 };
+    s.silent(); await s.viaRelay();
+    await vi.advanceTimersByTimeAsync(INTERRUPTED_WITH_RELAY_MS + 2 * LOOK_MS); expect(s.events).toEqual(['silent', 'closed', 'Encrypted relay']);
+  } finally { s.controller.abort(); }
+});
+
 it('gives a silent connection the time of two round trips', async () => {
   const s = await onDirect();
   try {
