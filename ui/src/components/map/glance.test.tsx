@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { afterEach, expect, it, vi } from "vitest";
 import { demoGlance, demoInput, largeDemo, smallDemo } from "./demo";
 import { BoardCard, GlanceRows, TalkCard } from "./Glance";
-import { ACTIVE_MS, columnsOf } from "./glance";
+import { ACTIVE_MS, columnsOf } from "./digest-lines";
 import { BOARD, chooseArrangement, layoutMap } from "./layout";
 import { Ties } from "./Lines";
 import { buildMapModel } from "./model";
