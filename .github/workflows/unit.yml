@@ -64,5 +64,5 @@ jobs:
         env:
           CI: 'false'
         run: |
-          npm ci
+          bash "$GITHUB_WORKSPACE/scripts/ci/again.sh" npm ci
           npm test
