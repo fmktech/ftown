@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { createRef, memo } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { bringIntoView, middleTile, nextTile, seenBox, zoomAt } from "./camera";
 import { demoGlance, demoInput, largeDemo, smallDemo } from "./demo";
 import { buildMapModel } from "./model";
@@ -58,6 +58,22 @@ describe("surface", () => {
     Object.assign(HTMLElement.prototype, { setPointerCapture: vi.fn(), hasPointerCapture: () => false });
   });
   afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+  it("draws the tiles anew only when a hand that zooms rests, and at once for a button", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame"] }); onTestFinished(() => { vi.useRealTimers(); });
+    const ref = show(), detail = () => world().dataset.detail, wait = (ms: number) => act(() => { vi.advanceTimersByTime(ms); }), picture = () => act(() => { vi.advanceTimersToNextFrame(); });
+    act(() => ref.current!.zoom(100)); picture(); expect(detail()).toBe("all");
+    wait(1_000); drawn.mockClear();
+    for (let n = 0; n < 6; n++) { fireEvent.wheel(stage(), { ctrlKey: true, deltaY: 60 }); picture(); }
+    expect(Number(/scale\((.+)\)/.exec(world().style.transform)![1])).toBeLessThan(0.37);
+    wait(119); expect(detail()).toBe("all"); expect(drawn).not.toHaveBeenCalled();
+    wait(1); expect(detail()).toBe("name"); expect(world().style.getPropertyValue("--m2-iz")).not.toBe("");
+    // Two fingers, long after the wheel.
+    wait(1_000);
+    const finger = (pointerId: number, clientX: number) => ({ pointerId, clientX, clientY: 100, pointerType: "touch", buttons: 1 });
+    fireEvent.pointerDown(stage(), finger(1, 100)); fireEvent.pointerDown(stage(), finger(2, 200)); fireEvent.pointerMove(stage(), finger(2, 900)); picture();
+    wait(119); expect(detail()).toBe("name"); wait(1); expect(detail()).toBe("all");
+  });
 
   it("moves without drawing any agent again, and a push is not a click", async () => {
     show();

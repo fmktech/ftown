@@ -60,15 +60,16 @@ export function Surface({ model, actions, onOpenNote, Tile, ProjectHead, camera:
     surface.style.transform = `translate(${x}px, ${y}px) scale(${zoom})`;
     // The dots only shift by a part of their distance: painted once, moved by the browser.
     if (ground.current) ground.current.style.transform = `translate(${(x % 28 + 28) % 28}px, ${(y % 28 + 28) % 28}px)`;
-    // Every tile reads this for its sizes. While the hand still zooms, the picture is only scaled; the sizes follow when it rests.
+    // Every tile reads this for its sizes, and what it shows. While the hand still zooms, the picture is only scaled; both follow when it rests, or one frame would have to lay out the whole map.
     const sizes = () => {
+      setDetail(detailAt(camera.current.zoom));
       const inverse = (Math.ceil(20 / camera.current.zoom) / 20).toFixed(2);
       if (surface.style.getPropertyValue("--m2-iz") !== inverse) surface.style.setProperty("--m2-iz", inverse);
     };
     window.clearTimeout(resting.current);
     if (surface.style.getPropertyValue("--m2-iz") && zoom !== drawn.current) resting.current = window.setTimeout(sizes, 120); else sizes();
     drawn.current = zoom;
-    setDetail(detailAt(zoom));
+    if (Date.now() - wheelAt.current > 200 && pointers.current.size < 2) setDetail(detailAt(zoom));
   }, []);
   const move = useCallback((next: Camera, how: "at once" | "fly" = "at once") => {
     if (next === camera.current) return;
