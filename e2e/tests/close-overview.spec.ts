@@ -39,12 +39,14 @@ for (const map of [false, true]) {
       if (map) { await page.getByRole("button", { name: /^Account: / }).click(); await page.getByRole("button", { name: "Map view (new)" }).click(); }
       await open();
       await expect(overview).toBeVisible({ timeout: 45_000 }); await terminalRoundTrip(page);
-      const narrow = await width();
+      const narrow = await width(), high = async () => (await bar(page).boundingBox())!.height, asBefore = await high();
       await page.screenshot({ path: test.info().outputPath("open.png") });
 
       await page.getByRole("button", { name: "Close Overview", exact: true }).click();
       await expect(overview).toHaveCount(0); await expect(separator).toHaveCount(0);
       await expect.poll(width).toBeGreaterThan(narrow * 1.5);
+      // The button takes no row from the terminal: the header stays one line.
+      await expect(offer()).toBeVisible(); expect(await high()).toBe(asBefore);
       // The keyboard is in the terminal, without a click.
       await expect(page.locator(".xterm:visible textarea")).toBeFocused();
       await page.keyboard.type("echo cl''osed"); await page.keyboard.press("Enter");
@@ -57,7 +59,7 @@ for (const map of [false, true]) {
 
       await ask(child);
       await expect(offer(", 1 open request")).toBeVisible({ timeout: 30_000 });
-      await expect(overview).toHaveCount(0); expect(await width()).toBe(wide);
+      await expect(overview).toHaveCount(0); expect(await width()).toBe(wide); expect(await high()).toBe(asBefore);
       await expect(page.locator(".xterm:visible textarea")).toBeFocused();
       // The button stands in the header: it covers no text of the terminal.
       const [button, terminal] = await Promise.all([offer(", 1 open request").boundingBox(), page.locator(".xterm:visible").boundingBox()]);

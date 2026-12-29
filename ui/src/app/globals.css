@@ -501,7 +501,9 @@ body {
 .overview-open { display: inline-flex; align-items: center; gap: 6px; flex: none; min-height: 32px; padding: 0 10px; font-size: 12px; }
 .overview-open b { min-width: 20px; padding: 0 5px; border-radius: 10px; background: var(--accent); color: var(--bg-void); font-size: 11px; line-height: 20px; text-align: center; }
 .overview-open i { width: 20px; border-radius: 50%; background: var(--status-error); color: var(--bg-void); font: 700 13px/20px var(--font-mono); text-align: center; }
-.overview-said { min-width: 0; max-width: 40ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+/* It lies over the details beside it for its moment: a header that breaks into two lines would take a row from the terminal. */
+.overview-said { position: absolute; top: 0; right: 100%; z-index: 1; width: max-content; max-width: 40ch; line-height: 32px; background: var(--bg-surface); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.overview-said:not(:empty) { padding: 0 8px; }
 .overview-said[data-warn] { color: var(--status-pending); }
 
 /* Native preview conversation */
