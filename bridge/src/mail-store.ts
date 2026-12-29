@@ -386,6 +386,36 @@ export class MailStore {
     });
   }
 
+  /** Where the mail with this idempotency key is, if the inbox still holds it. */
+  async stateOf(sessionId: string, idempotencyKey: string): Promise<'unread' | 'handed_over' | undefined> {
+    return this.withLock(sessionId, async () => {
+      const message = (await this.readAll(sessionId)).find((entry) => entry.idempotencyKey === idempotencyKey);
+      return message && (message.deliveredAt ? 'handed_over' : 'unread');
+    });
+  }
+
+  /**
+   * Takes an unread mail back whose content reached the session another way. A mail already announced becomes `note`, so that the
+   * session does not look into an empty inbox. `before` runs once the mail is known to be unread; if it fails, the mail stays.
+   */
+  async takeBack(sessionId: string, idempotencyKey: string, note: string, before: () => Promise<void>): Promise<'taken' | 'handed_over' | 'none'> {
+    return this.withLock(sessionId, async () => {
+      const inbox = await this.readInbox(sessionId);
+      const message = inbox.messages.find((entry) => entry.idempotencyKey === idempotencyKey);
+      if (!message || message.body === note) return 'none';
+      if (message.deliveredAt) return 'handed_over';
+      await before();
+      if (message.nudgedAt) {
+        await this.replaceInbox(sessionId, { ...inbox, messages: inbox.messages.map((entry) => entry === message ? { ...entry, body: note } : entry) });
+      } else {
+        // The key stays known, so the same mail cannot come a second time.
+        const mailReceipts = [...(inbox.mailReceipts ?? []), { _ftown: 'mail-receipt' as const, id: mailIdForKey(idempotencyKey), ts: message.ts }];
+        await this.replaceInbox(sessionId, { ...inbox, mailReceipts: mailReceipts.slice(-MAX_MAIL_RECEIPTS), messages: inbox.messages.filter((entry) => entry !== message) });
+      }
+      return 'taken';
+    });
+  }
+
   /** Mark the given undelivered ids delivered now; returns the marked messages. Those of `leftOver` may wake their session again. */
   async markDelivered(
     sessionId: string,
