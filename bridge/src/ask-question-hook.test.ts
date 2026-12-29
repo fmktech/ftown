@@ -223,7 +223,7 @@ describe('runAskHook', () => {
     assert.equal(await runAskHook(h.deps), 0);
     assert.equal(h.stdout.length, 1);
     assert.deepEqual(JSON.parse(h.stdout[0]!), buildAskUserQuestionHookOutput(toolInput, [{ selected: [0] }, { selected: [1, 2] }]));
-    assert.equal(h.calls[2]?.path, '/api/sessions/sess-1/attention/att-1?waitSeconds=25');
+    assert.equal(h.calls[2]?.path, '/api/sessions/sess-1/attention/att-1?waitSeconds=25&receipt=1');
   });
 
   it('leaves a reply already queued as a session message out of the native tool response', async () => {
