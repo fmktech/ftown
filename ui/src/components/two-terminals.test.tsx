@@ -356,3 +356,30 @@ describe("a reload with two terminals", () => {
     window.history.replaceState({ ftownMap: { at: "fig", above: true, pair } }, ""); await start(); await settle(100); expect(seen("fig")).toBe(true); expect(document.querySelector("[data-side]")).toBeNull();
   });
 });
+
+describe("a hidden project with two terminals", () => {
+  /** Fig and Plum are in Lantern, Pear is in Harbour. */
+  const sessions = () => [{ ...agent("fig", "Fig"), projectName: "Lantern" }, { ...agent("plum", "Plum"), projectName: "Lantern" }, { ...agent("pear", "Pear"), projectName: "Harbour" }];
+  const hide = async () => { fireEvent.click(screen.getByRole("button", { name: "More about Lantern" })); fireEvent.click(await screen.findByRole("menuitem", { name: "Hide project" })); await settle(400); };
+  const toMap = async () => { click(screen.getByRole("button", { name: "Back to the map" })); await settle(); };
+  beforeEach(() => { state.sessions = sessions(); });
+
+  it("keeps the side whose text waits, and says of nobody that they are gone", async () => {
+    await pair("plum"); state.waits.add("fig"); const left = term("fig"); await toMap(); await hide(); await settle(1_100);
+    expect(screen.queryByRole("button", { name: /^Fig, / })).toBeNull(); expect(term("fig")).toBe(left); expect(screen.queryByText(/no longer in the list/)).toBeNull();
+    await openTile(/^Pear, /); expect(seen("pear")).toBe(true); expect(term("fig")).toBe(left); await toMap();
+    fireEvent.click(screen.getByRole("button", { name: "Undo" })); await settle(400); await openTile(/^Fig, /); expect(term("fig")).toBe(left); expect(seen("fig")).toBe(true);
+  });
+  it("both stand again after a reload, each with its bar and one way back, and are not among the others who wait", async () => {
+    state.activity = new Map([["fig", question("q1", "Which name?")], ["plum", question("q2", "Which port?")]]);
+    localStorage.setItem("ftown:hiddenProjects", JSON.stringify(["Lantern"])); window.history.replaceState({ ftownMap: { at: "plum", above: true, pair: ["fig", "plum"] } }, ""); const page = await start(); await settle(200); await page.draw();
+    expect(seen("fig") && seen("plum")).toBe(true); expect(keys()).toBe("plum"); for (const name of ["Fig", "Plum"]) expect(screen.getAllByRole("button", { name: `More about ${name}` })).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: /other agents? waits? for you$/ })).toBeNull(); await toMap(); expect(screen.getByRole("button", { name: /^Pear, / })).toBeTruthy(); expect(screen.queryByRole("button", { name: /^Fig, / })).toBeNull();
+  });
+  it("a notification puts its agent into the active place, and the number over the terminals counts only the others", async () => {
+    localStorage.setItem("ftown:hiddenProjects", JSON.stringify(["Lantern"])); state.activity = new Map([["fig", question("q1", "Which name?")], ["plum", question("q2", "Which port?")]]);
+    await start(); await openTile(/^Pear, /); expect(screen.getByRole("button", { name: "2 other agents wait for you" })).toBeTruthy();
+    await notify("fig"); await settle(400); expect(seen("fig")).toBe(true); expect(screen.getByRole("button", { name: "1 other agent waits for you" })).toBeTruthy();
+    await beside("Pear"); await settle(400); expect(seen("fig") && seen("pear")).toBe(true); expect(screen.getByRole("button", { name: "1 other agent waits for you" })).toBeTruthy();
+  });
+});

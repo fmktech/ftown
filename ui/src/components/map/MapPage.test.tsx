@@ -11,7 +11,7 @@ import { buildMapModel } from "./model";
 import type { SurfaceHandle } from "./Surface";
 import type { MapActions } from "./types";
 
-const actions = Object.fromEntries(["openAgent", "openPreview", "openReview", "openAgentMenu", "toggleWorkers", "newAgent", "openBoard", "openProjectSettings", "openComputers", "openInbox"].map(name => [name, vi.fn()])) as unknown as MapActions;
+const actions = Object.fromEntries(["openAgent", "openPreview", "openReview", "openAgentMenu", "toggleWorkers", "newAgent", "openBoard", "openProjectMenu", "showProjects", "openComputers", "openInbox"].map(name => [name, vi.fn()])) as unknown as MapActions;
 const onAllWorkers = vi.fn(), onSearch = vi.fn(), onCloseInbox = vi.fn(), onDismiss = vi.fn(async () => {}), onReply = vi.fn(async () => {}), onAnswer = vi.fn<MapPageProps["notes"]["onAnswer"]>(async () => ({ ok: true, message: "Answer delivered to Receipt printer." }));
 const menu: MapPageProps["menu"] = { computers: 4, offline: 1, updates: 0, hiddenProjects: [], leaveLabel: "Disconnect", actions: { openComputers: vi.fn(), showProject: vi.fn(), openList: vi.fn() } };
 beforeEach(() => vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} }));
@@ -151,5 +151,38 @@ describe("letters without a field", () => {
     loseFocus();
     fireEvent.keyDown(document.body, { key: "n" });
     expect(actions.newAgent).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("those who wait in hidden projects", () => {
+  const { projects: every } = demoInput(smallDemo());
+  /** What the page does: the projects are there with the next model. */
+  function start(phone: boolean, names: string[]) {
+    const surface = createRef<SurfaceHandle>(), inbox = { entries: [], onDismiss, onReply, onAnswer, onClose: onCloseInbox, onOpenSession: () => {} };
+    const at = (hidden: readonly string[], covered = false) => <AttentionDraftsProvider><textarea aria-label="Elsewhere" /><MapPage model={buildMapModel({ ...demoInput(smallDemo()), projects: every.filter(({ name }) => !hidden.includes(name)), hidden: every.filter(({ name }) => hidden.includes(name)) })}
+      actions={actions} look="light" hidden={covered} phone={phone} menu={menu} onAllWorkers={onAllWorkers} inboxOpen={false} onSearch={onSearch} notes={inbox} surface={surface} /></AttentionDraftsProvider>;
+    const view = render(at(names)), asked = () => vi.mocked(actions.showProjects).mock.lastCall?.[0];
+    return { asked, arrive: (covered = false) => view.rerender(at(names.filter(name => !asked()?.includes(name)), covered)) };
+  }
+  /** On a phone the one in the bar is not seen: the last one is in the list. */
+  const show = () => fireEvent.click(document.querySelector<HTMLElement>(".m2-hidden-waits") ?? screen.getByRole("button", { name: /hidden projects?\. Show/ })), front = () => document.activeElement as HTMLElement;
+
+  it("are shown with their projects only, and the first one is gone to, on a computer", () => {
+    const { asked, arrive } = start(false, ["Lantern", "Kiosk", "Tidepool"]); show(); expect(asked()).toEqual(["Kiosk", "Tidepool"]);
+    arrive(); expect(front().closest<HTMLElement>("[data-tile]")!.dataset.tile).toBe("k0"); expect(screen.queryByRole("button", { name: /Show them/ })).toBeNull();
+  });
+  it("are shown on a phone, with the focus on the first note", () => {
+    const { asked, arrive } = start(true, ["Kiosk"]); show(); expect(asked()).toEqual(["Kiosk"]); arrive(); expect(front().dataset.of).toBe("k1");
+  });
+  it.each([false, true])("come with a press on their number when nobody else of that kind is shown, phone: %s", phone => {
+    const { asked, arrive } = start(phone, ["Kiosk", "Tidepool"]); fireEvent.click(screen.getByRole("button", { name: /^1 agent is ready for your review/ }));
+    expect(asked()).toEqual(["Tidepool"]); arrive(); expect(phone ? front().dataset.of : front().closest<HTMLElement>("[data-tile]")!.dataset.tile).toBe("t2");
+  });
+  it("leave the front to somebody who does something else before they are there", () => {
+    const { arrive } = start(false, ["Kiosk"]); show(); const field = screen.getByLabelText("Elsewhere"); act(() => field.focus()); fireEvent.keyDown(field, { key: "x" });
+    arrive(); expect(front()).toBe(field);
+  });
+  it("do not move the map under a terminal that was opened meanwhile, nor later", () => {
+    const { arrive } = start(false, ["Kiosk"]); show(); const before = front(); arrive(true); arrive(false); expect(front()).toBe(before);
   });
 });

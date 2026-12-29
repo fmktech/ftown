@@ -82,3 +82,10 @@ it("keeps the terminal's own trouble in front", () => {
   const { container } = show({}, { elsewhere: { text: "Offline: Moss", detail: "Moss is offline." }, now: { connection: null, problem: "Not connected", tokens: null } });
   expect(screen.getByRole("status").textContent).toBe("Not connected"); expect(container.querySelector(".m2-stage-problem ~ .m2-stage-elsewhere")).toBeTruthy();
 });
+
+it.each([["checking", "Checking connection"], ["reconnecting", "Reconnecting"]] as const)("says %s of the line to its computer, after what the terminal says itself, and not of one that is offline", (line, words) => {
+  const computer = { id: "b1", name: "Heron", path: "relay" as const, line }, quiet = { connection: null, problem: null, tokens: null };
+  show({ computer }, { now: quiet }); expect(screen.getByRole("status").textContent).toBe(words); expect(names()).toContain(`Heron, ${words}`); expect(screen.queryByText("working, 3 of 4")).toBeNull(); cleanup();
+  show({ computer }, { now: { ...quiet, connection: "Encrypted relay", problem: "Not connected" } }); expect(screen.getByRole("status").textContent).toBe("Not connected"); expect(names()).toContain("Heron, Encrypted relay"); cleanup();
+  show({ computer: { ...computer, path: "offline" } }, { now: quiet }); expect(screen.queryByText(words)).toBeNull(); expect(names()).toContain("Heron, Offline");
+});
