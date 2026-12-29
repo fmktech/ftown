@@ -32,7 +32,10 @@ const panelStyle: CSSProperties = {
   background: "var(--bg-surface)",
   borderTop: "1px solid var(--border-default)",
   borderRadius: "12px 12px 0 0",
-  paddingBottom: "env(safe-area-inset-bottom)",
+  // Its ground reaches to both sides, and nothing of it lies below a camera.
+  paddingRight: "var(--safe-right)",
+  paddingBottom: "var(--safe-bottom)",
+  paddingLeft: "var(--safe-left)",
   color: "var(--text-primary)",
 };
 
