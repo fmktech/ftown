@@ -82,12 +82,12 @@ class Line {
   both() { for (let i = 0; i < 6; i++) { this.up(); this.down(); } }
 }
 
-let computer: Computer, router: WorkspaceTerminalTransport, view: HeldInputView | null, events: TerminalInputEvent[], shows: string | null, hide: () => void;
-const terminal = { screen: () => shows, drawn: (done: () => void) => done(), heldInput: (next: HeldInputView | null) => { view = next; }, unsent() {} };
+let computer: Computer, router: WorkspaceTerminalTransport, view: HeldInputView | null, events: TerminalInputEvent[], shows: string | null, takes: boolean, hide: () => void;
+const terminal = { screen: () => shows, drawn: (done: () => void) => done(), heldInput: (next: HeldInputView | null) => { view = next; }, takesInput: (next: boolean) => { takes = next; }, unsent() {} };
 const connect = () => { const line = new Line(computer); router.add(B, line.api); return line; };
 const type = (...keys: string[]) => { for (const key of keys) router.sendInput(S, key, true); };
 beforeEach(() => {
-  vi.useFakeTimers(); computer = new Computer(); router = new WorkspaceTerminalTransport(); view = null; events = []; shows = null;
+  vi.useFakeTimers(); computer = new Computer(); router = new WorkspaceTerminalTransport(); view = null; events = []; shows = null; takes = false;
   hide = router.showTerminal(S, B, terminal);
   router.subscribeTerminal(S, B, { onScreen: data => { shows = data; }, onOutput: data => { shows += data; }, onInputEvent: event => { events.push(event); } });
 });
@@ -117,6 +117,22 @@ it('nothing goes by itself when the way ended before a Ctrl-C, and Send sends al
   const one = connect(); one.both(); type('rm x', '\r'); type('\x03'); router.remove(B);
   const two = connect(); two.both(); expect(computer.typed).toEqual([]); expect(view).toMatchObject({ state: 'waiting', characters: 6, key: 'Ctrl-C' });
   router.sendHeld(S); two.both(); expect(computer.typed).toEqual(['rm x', '\r', '\x03']);
+});
+
+it('says whether what is typed goes out at once: not while a new program runs that the page has not signed on to', () => {
+  expect(takes).toBe(false); const one = connect(); one.up(); expect(takes).toBe(false); one.down(); expect(takes).toBe(true);
+  type('exit', '\r'); one.both(); expect(takes).toBe(true);
+  computer.start++; one.toPage.push(computer.writers.startedAnew(one, S)!, one.output('$ ')); one.down(); expect(takes).toBe(false);
+  vi.advanceTimersByTime(REFUSED_MS); one.up(); expect(takes).toBe(false); one.down(); expect(takes).toBe(true);
+  type('ls'); one.both(); expect(computer.typed).toEqual(['exit', '\r', 'ls']); expect([view, told()]).toEqual([null, []]);
+});
+
+it('says so neither without a line, nor on a silent one, nor while text waits', async () => {
+  const one = connect(); one.both(); expect(takes).toBe(true);
+  router.setSilent(B, true); expect(takes).toBe(false); router.setSilent(B, false); one.both(); await vi.advanceTimersByTimeAsync(0); one.both(); await vi.advanceTimersByTimeAsync(0); expect(takes).toBe(true);
+  router.remove(B); expect(takes).toBe(false); type('y'); computer.screen = 'Delete all? ';
+  const two = connect(); two.both(); expect(view).toMatchObject({ state: 'waiting' }); expect(takes).toBe(false);
+  router.sendHeld(S); two.both(); expect(takes).toBe(true);
 });
 
 it('what the old connection still delivers is written nowhere, also not after an attach that came late', () => {
