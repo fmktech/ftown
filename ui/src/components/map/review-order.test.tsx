@@ -26,10 +26,10 @@ function page(...agents: Session[]) {
   function Page({ map }: { map: boolean }) { const list = useSessions(client, "user", rpc); shown = list.sessions; return map ? <TheMap list={list} /> : null; }
   const view = render(<Page map />), say = (session: Session) => act(async () => { hear({ data: { type: "session_update", session } }); });
   /** Carries out the command that has this place among those still on the way. */
-  const arrive = (place = 0, how: "answer" | "lost" | "refused" = "answer") => act(async () => {
+  const arrive = (place = 0, how: "answer" | "unreported" | "lost" | "refused" = "answer") => act(async () => {
     const [{ command, answer, lose }] = way.splice(place, 1), { sessionId, reviewId, dismissed } = command.payload as { sessionId: string; reviewId: string; dismissed: boolean }, before = kept.get(sessionId)!;
     if (how === "refused") return answer({ requestId: command.requestId, success: false, error: "Not allowed." });
-    if (before.card!.reviewId === reviewId) { kept.set(sessionId, { ...before, card: { ...before.card!, reviewDismissed: dismissed || undefined } }); hear({ data: { type: "session_update", session: kept.get(sessionId) } }); }
+    if (before.card!.reviewId === reviewId) { kept.set(sessionId, { ...before, card: { ...before.card!, reviewDismissed: dismissed || undefined } }); if (how !== "unreported") hear({ data: { type: "session_update", session: kept.get(sessionId) } }); }
     if (how === "lost") lose(); else answer({ requestId: command.requestId, success: true, data: { session: kept.get(sessionId) } });
   });
   return { sent, way, arrive, say, waiting: () => waiting, computer: (id: string) => !!kept.get(id)!.card!.reviewDismissed, change: (session: Session) => { kept.set(session.id, session); return say(session); },
@@ -55,6 +55,11 @@ it("Dismiss and Undo pressed quickly: it stays there all the time, and the compu
   // The answer to the first press takes nothing away again.
   await p.arrive(); expect(p.sent.slice(2)).toEqual([["Fig", true], ["Fig", false]]); expect(p.waiting()).toEqual(["Fig"]);
   await settle(p); expect(p.waiting()).toEqual(["Fig"]); expect(p.computer("Fig")).toBe(false);
+});
+it("the computer's answer is enough: its report to all pages may take another way and come later", async () => {
+  const p = page(agent("Fig")); await p.ready();
+  await p.dismiss("Fig"); await p.arrive(); expect(p.waiting()).toEqual([]);
+  await p.undo(); await p.arrive(0, "unreported"); expect(p.computer("Fig")).toBe(false); expect(p.waiting()).toEqual(["Fig"]);
 });
 it("after an answer that got lost the last wish is sent, even if it looks the same", async () => {
   const p = page(agent("Fig")); await p.ready(); await p.dismiss("Fig"); await p.undo(); await p.dismiss("Fig");
