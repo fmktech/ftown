@@ -96,7 +96,7 @@ function dashboard(localMode = false, accountId: string | null = null, workspace
   const client = { securityRuntime: { ownerId: "00000000-0000-4000-8000-000000000001", state: (bridgeId: string) => ({ bridgeId, status: "ready", endpoint: null }),
     snapshot: () => [], onChange: () => () => {}, bridge: () => ({ permissions: ["read", "control"] }), identity: { endpoint: { id: "approved-browser" } } } } as unknown as MessageClient;
   const shown = <Dashboard client={client} connectionStatus="connected" connectionError={null}
-    userId="user" token="test" centrifugoUrl="ws://localhost" transport={null} onDisconnect={vi.fn()} localMode={localMode} accountId={accountId} workspaceComputers={workspaceComputers} onConnectWorkspaceBridge={onConnectWorkspaceBridge} />;
+    userId="user" token="test" centrifugoUrl="ws://localhost" transport={null} onDisconnect={vi.fn()} localMode={localMode} accountId={accountId} workspaceComputers={workspaceComputers} onConnectWorkspaceBridge={onConnectWorkspaceBridge} leaveLabel={workspaceComputers && "Return to computers"} />;
   return { ...render(shown), shown };
 }
 
@@ -2280,6 +2280,12 @@ it("has Return to computers in the menu of a phone", () => {
   expect(within(screen.getByRole("navigation", { name: "Dashboard actions" })).getByRole("button", { name: "Return to computers" })).toBeTruthy();
 });
 
+it("says in the menu what leaving does", () => {
+  const { rerender, shown } = dashboard(true);
+  fireEvent.click(screen.getByRole("button", { name: "Account: user" })); expect(screen.getByRole("button", { name: "Disconnect" })).toBeTruthy();
+  rerender(cloneElement(shown, { leaveLabel: "Disconnect and clear saved data" })); expect(screen.getByRole("button", { name: "Disconnect and clear saved data" })).toBeTruthy();
+});
+
 it("keeps the terminal on the page when its computer is connected anew", () => {
   const computer = { bridgeId: "bridge-a", label: "alpha", privateOnly: false, online: true, path: "Encrypted relay" as const, terminalGeneration: 1 };
   const view = dashboard(true, null, [computer]); fireEvent.click(screen.getByRole("button", { name: /Regular shell/ }));
@@ -2675,6 +2681,10 @@ describe("the map as the page: nobody loses the way", () => {
     Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: { addEventListener: (_: string, run: (event: MessageEvent) => void) => listeners.add(run), removeEventListener: (_: string, run: (event: MessageEvent) => void) => listeners.delete(run), getRegistration: async () => undefined, ready: new Promise(() => {}) } });
   });
   afterEach(() => { localStorage.clear(); window.history.replaceState(null, "", "/"); Reflect.deleteProperty(navigator, "serviceWorker"); });
+  /** The browser goes back a moment after it was asked. A step that a test began must not arrive in the next one. Each test has an entry below its own, or no step would come. */
+  const steps = { asked: 0, arrived: 0 }, count = () => { steps.arrived++; };
+  beforeEach(() => { window.history.pushState(null, "", "/"); steps.asked = steps.arrived = 0; const back = window.history.back; vi.spyOn(window.history, "back").mockImplementation(() => { steps.asked++; back.call(window.history); }); window.addEventListener("popstate", count); });
+  afterEach(async () => { await waitFor(() => expect(steps.arrived).toBeGreaterThanOrEqual(steps.asked), { timeout: 10_000 }); window.removeEventListener("popstate", count); vi.mocked(window.history.back).mockRestore(); });
   const start = async () => { const view = dashboard(); await screen.findByRole("button", { name: /^Boss, / }, { timeout: 10_000 }); return view; };
   const covered = () => /(^| )hidden( |$)/.test(screen.getByTestId("terminal").closest("main")!.className);
   const ask = () => { state.activity = new Map([["boss", { activity: "idle", attention: { type: "agent_needs_input", title: "Which port?", message: "", receivedAt: 1, attentionId: "att-1" } }]]); };

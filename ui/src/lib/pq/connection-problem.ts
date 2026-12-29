@@ -3,7 +3,7 @@ import { securityErrorMessage } from '../security-presentation';
 /** An error whose text is written for the person who reads it. */
 export class ConnectionProblem extends Error { name = 'ConnectionProblem'; }
 
-const WRITTEN_FOR_PEOPLE = new Set(['ConnectionProblem', 'DeviceStoreError', 'InactiveWorkspaceDevice', 'RosterQuarantinedError']);
+const WRITTEN_FOR_PEOPLE = new Set(['ConnectionProblem', 'DeviceStoreError', 'InactiveWorkspaceDevice', 'RosterQuarantinedError', 'SavedDataError']);
 
 /** What a dialog shows when a connection could not be made or ended. Texts of the transport are for the console. */
 export function connectionProblem(error: unknown, otherwise: string): string {

@@ -6,7 +6,7 @@ import type { WorkspaceComputer, WorkspaceDashboard } from '@/lib/pq/workspace-d
 import { BridgeConnectionDialog, ConnectedWorkspace } from './ConnectedWorkspace';
 import { openDeviceSession, type OpenedSession } from '@/lib/pq/workspace-connection';
 
-vi.mock('@/components/Dashboard', () => ({ Dashboard: ({ notice }: { notice: ReactNode }) => <>{notice}<textarea aria-label="Message" /></> }));
+vi.mock('@/components/Dashboard', () => ({ Dashboard: ({ notice, leaveLabel }: { notice: ReactNode; leaveLabel?: string }) => <>{notice}<textarea aria-label="Message" /><button>{leaveLabel}</button></> }));
 vi.mock('@/lib/pq/workspace-connection', async actual => ({ ...await actual<typeof import('@/lib/pq/workspace-connection')>(), openDeviceSession: vi.fn(() => new Promise(() => {})) }));
 vi.mock('./InviteDevice', () => ({ InviteDevice: () => null }));
 const tabs = vi.hoisted(() => ({ connected: 0 }));
@@ -24,6 +24,7 @@ it('offers a reload after twenty seconds without any computer, and leaves the da
   const online = (value: boolean) => act(() => { computers = [{ online: value }]; for (const listener of listeners) listener(); });
   const wait = (seconds: number) => act(() => vi.advanceTimersByTimeAsync(seconds * 1000));
   render(<ConnectedWorkspace workspace={workspace} onDisconnect={vi.fn()} />);
+  expect(screen.getByRole('button', { name: 'Return to computers' })).toBeTruthy();
   const typed = screen.getByLabelText<HTMLTextAreaElement>('Message');
   typed.value = 'half a sentence';
   online(false); await wait(15); online(true); online(false); await wait(19);

@@ -10,6 +10,8 @@ E2E runs the build, isolated local database, security and full Playwright checks
 
 When a stack is pushed, GitHub tells every layer twice about it: once for its own new head and once for that of its base branch. So each workflow that only checks a pull request has a concurrency group per pull request, and a newer run ends the older one, which is then shown as cancelled. Runs for `main`, by hand and for publishing are never ended. `scripts/ci/workflow-runs.test.mjs` checks this.
 
+GitHub keeps only one waiting run per group, and a newer one takes its place. So merge a release only when the publishing of the one before has started. Otherwise its version may never be published.
+
 ## Downloads
 
 Whatever CI fetches from outside goes through `scripts/ci/again.sh <command>`: when the last lines of the command tell of an outage of the network or of a server, it is run again, up to six times with pauses from 5 to 60 seconds. Any other error ends it at once. `scripts/ci/again.test.mjs` fails when a workflow or CI script fetches something without it. Steps of other people's actions, such as `actions/checkout`, are not covered.

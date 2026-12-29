@@ -45,6 +45,11 @@ it.each([false, true])("the letter N does what the button does, a computer: %s",
   expect(said()).toBe(hasBridges ? undefined : "No computer is connected. Start ftown on one first.");
 });
 
+it("says in the menu what leaving does", () => {
+  page({ leaveLabel: "Disconnect and clear saved data" });
+  fireEvent.click(screen.getByRole("button", { name: /^Menu/, hidden: true }));
+  expect(screen.getByRole("button", { name: "Disconnect and clear saved data", hidden: true })).toBeTruthy();
+});
 describe.each([["wide", true], ["a phone", false]])("boards and discussions, %s", (_, isDesktop) => {
   const projects = [{ id: "1", name: "Lantern", bridgeId: "birch" }, { id: "2", name: "Tidepool", bridgeId: "birch" }], digests = demoGlance().digests;
   const start = async (hidden = false, known = projects) => {

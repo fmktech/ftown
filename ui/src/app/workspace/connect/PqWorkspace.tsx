@@ -8,6 +8,7 @@ import { connectedTabs, holdTab, MANY_TABS, onTabClosed } from '@/lib/pq/open-ta
 import { connectionProblem } from '@/lib/pq/connection-problem';
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { CopyStartDetails, Opening, ReloadButton } from '@/components/StartGuard';
+import { ClearSavedDialog } from '@/components/ClearSavedDialog';
 import { startGuard } from '@/lib/start-guard';
 import { StorageSilentError } from '@/lib/storage-wait';
 import { loadQrReaderLater } from './invitation-qr';
@@ -59,6 +60,7 @@ function NoComputerAnswered({ computers, tooManyTabs }: { computers: { id: strin
 }
 
 export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invitation: WorkspacePairingLink | null; onInvitation(fragment: string): void; savedGateway: boolean }) {
+  const [leaving, setLeaving] = useState(false);
   const [invite, setInvite] = useState(invitation);
   useEffect(preloadMap, []);
   const [devices, setDevices] = useState<StoredDevice[] | null>(null);
@@ -412,11 +414,10 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
           })}>{shellSaved ? 'Remove saved workspace page' : 'Save workspace page on this device'}</button>
           <p>Opening a new device session requires a reachable broker and computer.</p>
           <p>Removing this local device key requires a new invitation and writer approval to reconnect.</p>
-          <button className="btn-ghost min-h-11" onClick={() => {
-            if (window.confirm('Remove this installation’s key for the selected workspace?')) void run(async () => {
-              await deleteDevice(device.workspaceId); location.replace(location.pathname);
-            });
-          }}>Remove local enrollment</button>
+          <button disabled={busy} className="btn-ghost min-h-11" onClick={() => setLeaving(true)}>Remove local enrollment</button>
+          {leaving && <ClearSavedDialog title="Remove this installation’s key for the selected workspace?" onClose={() => setLeaving(false)}
+            text="Also clears the boards, project lists and sessions that this browser saved for the workspace."
+            onConfirm={shared => { setLeaving(false); void run(async () => { await deleteDevice(device.workspaceId, shared); location.replace(location.pathname); }); }} />}
           <CopyStartDetails />
         </details>}
         {selection && device && <BridgeConnectionDialog device={device} member={selection} opened={handedOver} onRoster={acceptRoster}

@@ -7,7 +7,8 @@ import { PqWorkspace } from './PqWorkspace';
 import { refreshDeviceRoster, rosterAwaited } from '@/lib/pq/workspace-connection';
 import { loadRoster } from '@/lib/pq/ledger-store';
 import { WasmLoadError } from '@/lib/pq/wasm';
-import { listDevices, loadDevice } from '@/lib/pq/device-store';
+import { deleteDevice, listDevices, loadDevice } from '@/lib/pq/device-store';
+import { SavedDataError } from '@/lib/account-storage';
 import { StorageSilentError } from '@/lib/storage-wait';
 import { startGuardScript, type StartGuard } from '@/lib/start-guard';
 
@@ -22,7 +23,7 @@ vi.mock('@/lib/pq/web-reach', () => ({ askWeb: async () => {}, webSilent: () => 
 const line = vi.hoisted(() => ({ quiet: vi.fn(async (_signal: AbortSignal): Promise<string> => 'ended'), reader: vi.fn(async () => () => null) }));
 vi.mock('jsqr', () => { line.reader(); return { default: () => null }; });
 vi.mock('./ConnectedWorkspace', () => ({ BridgeConnectionDialog: ({ onCancel, onConnected, member, opened }: { onCancel(): void; onConnected(workspace: unknown): void; member: { id: string }; opened: { current?: unknown } }) => <dialog open aria-label={`${member.id} ${opened.current ? 'open already' : 'to connect'}`}><button onClick={onCancel}>Cancel</button><button onClick={() => onConnected({ connectAvailable() {}, updateRoster() {}, dispose() {}, hasOpenSession: () => false, terminals: { quiet: line.quiet }, ...held.workspace })}>Connected</button></dialog>, ConnectedWorkspace: ({ onDisconnect }: { onDisconnect(): void }) => <button onClick={onDisconnect}>Disconnect</button> }));
-vi.mock('@/lib/pq/device-store', () => ({ listDevices: vi.fn(async () => [{ ok: true, device }]), loadDevice: vi.fn() }));
+vi.mock('@/lib/pq/device-store', () => ({ listDevices: vi.fn(async () => [{ ok: true, device }]), loadDevice: vi.fn(), deleteDevice: vi.fn(async () => {}) }));
 vi.mock('@/lib/pq/wasm', async original => ({ ...await original<object>(), loadPageWasm: async () => ({}) }));
 vi.mock('@/lib/pq/ledger-store', () => ({ loadRoster: vi.fn(async () => roster(['Laptop', 'Desktop', 'Server'], 1)) }));
 const tabs = vi.hoisted(() => ({ connected: vi.fn(async (_workspace: string) => 0), hold: vi.fn((_workspace: string) => () => {}) }));
@@ -482,4 +483,21 @@ it('loads the QR reader quietly once the workspace is open and its line is free,
     await act(async () => { free('quiet'); }); await asked; expect(line.reader).toHaveBeenCalledTimes(1); expect(line.quiet).toHaveBeenCalledTimes(2);
     const signal = line.quiet.mock.calls[0][0]; expect(signal.aborted).toBe(false); view.unmount(); expect(signal.aborted).toBe(true);
   } finally { line.quiet.mockReset().mockResolvedValue('ended'); }
+});
+
+it('asks before it removes the key of this installation, and hands on the answer about shared data', async () => {
+  Object.defineProperty(HTMLDialogElement.prototype, 'showModal', { configurable: true, value(this: HTMLDialogElement) { this.open = true; } });
+  Object.defineProperty(HTMLDialogElement.prototype, 'close', { configurable: true, value(this: HTMLDialogElement) { this.open = false; } });
+  vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(false); vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  render(<PqWorkspace savedGateway={false} invitation={null} onInvitation={vi.fn()} />);
+  const ask = async () => fireEvent.click(await screen.findByRole('button', { name: 'Remove local enrollment', hidden: true }));
+  const answer = (name: string) => act(async () => { fireEvent.click(screen.getByRole('button', { name, hidden: true })); });
+  const said = vi.mocked(deleteDevice);
+  await ask(); expect(screen.getByRole('dialog', { hidden: true }).textContent).toContain('boards, project lists and sessions');
+  await answer('Cancel'); expect(said).not.toHaveBeenCalled(); expect(screen.queryByRole('dialog', { hidden: true })).toBeNull();
+  await ask(); await answer('Clear'); expect(said.mock.calls).toEqual([['workspace', true]]);
+  said.mockRejectedValueOnce(new SavedDataError());
+  await ask(); fireEvent.click(screen.getByRole('checkbox', { hidden: true })); await answer('Clear'); expect(said.mock.calls[1]).toEqual(['workspace', false]);
+  expect((await screen.findByRole('alert')).textContent).toContain('could not be cleared');
+  await ask(); await answer('Clear'); expect(said).toHaveBeenCalledTimes(3); // the way to try again is still there
 });
