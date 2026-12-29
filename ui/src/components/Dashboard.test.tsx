@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { Session } from "@/types";
 import type { SessionActivity } from "@/hooks/useAllSessionEvents";
 import { Dashboard, trackIdleSince } from "./Dashboard";
@@ -2453,6 +2453,9 @@ it("asks a computer for its load at once over a new connection, and keeps the la
 });
 
 describe("the map as the page", () => {
+  // The page loads the map late. Without this the first test would wait for its files too, on a busy machine longer than its limit.
+  beforeAll(async () => { await import("@/components/map"); }, 60_000);
+
   const start = async () => {
     localStorage.setItem("ftown:map2:user", "true");
     state.sessions = [session("boss", "Boss", { projectName: "Lantern" }), session("child", "Worker", { parentSessionId: "boss", projectName: "Lantern" })];

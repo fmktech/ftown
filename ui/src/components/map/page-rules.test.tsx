@@ -2,11 +2,14 @@
 /* Rules between the map and the rest of the page, with the whole page around them. */
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionActivity } from "@/hooks/useAllSessionEvents";
 import type { MessageClient } from "@/lib/message-client";
 import type { Session } from "@/types";
 import { Dashboard } from "../Dashboard";
+
+// The page loads the map late. Without this the first test would wait for its files too, on a busy machine longer than its limit.
+beforeAll(async () => { await import("@/components/map"); }, 60_000);
 
 const state = vi.hoisted(() => ({
   sessions: [] as unknown[], activity: new Map<string, unknown>(), usage: null as string | null, focus: vi.fn(),
