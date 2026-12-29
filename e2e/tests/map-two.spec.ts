@@ -107,16 +107,21 @@ test("after Rerun the keyboard is in the new terminal of that side, on the map a
   test.setTimeout(240_000);
   // These shells leave no exit code behind, so the button says "Retry" here.
   const [fig, plum] = names("Fig", "Plum"), again = page.getByRole("button", { name: /^(Rerun|Retry)/ }).filter({ visible: true }).first();
+  /** The program is new when its prompt stands there again. What is typed sooner is kept, with a button to send it. */
+  const rerun = async (name: string) => {
+    await page.keyboard.type("exit\n"); await expect.poll(() => text(page, name), { timeout: 45_000 }).toBe("[exited]");
+    await again.click({ timeout: 45_000 }); await prompt(page, name); await hasKeyboard(page, name);
+  };
   await loginWorkspace(page, { bridge: "writer" });
   await withShells([fig, plum], async () => {
     await page.getByText(fig, { exact: true }).filter({ visible: true }).first().click();
     await prompt(page, fig); await into(page, fig);
-    await page.keyboard.type("exit\n"); await again.click({ timeout: 45_000 });
-    await hasKeyboard(page, fig); await page.keyboard.type("echo list-$((40+2))\n");
+    await rerun(fig);
+    await page.keyboard.type("echo list-$((40+2))\n");
     await expect.poll(() => text(page, fig), { timeout: 45_000 }).toContain("list-42");
     await pair(page, fig, plum);
-    await page.keyboard.type("exit\n"); await again.click({ timeout: 45_000 });
-    await hasKeyboard(page, plum); await page.keyboard.type("echo map-$((40+2))\n");
+    await rerun(plum);
+    await page.keyboard.type("echo map-$((40+2))\n");
     await expect.poll(() => text(page, plum), { timeout: 45_000 }).toContain("map-42");
     expect(await text(page, fig)).not.toContain("map-");
   });
