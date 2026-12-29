@@ -6,8 +6,11 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import xterm from '@xterm/headless';
 import { ProcessRunner } from './claude-runner.js';
 import { readScreen, runMark, SCREEN_ENDED, SCREEN_RESET } from './protocol/terminal-screen.js';
+import { TerminalManager } from './terminal-manager.js';
+import { createTerminalOutput } from './terminal-output.js';
 import { isTmuxAvailable, tmuxSessionName } from './tmux.js';
 import { waitUntil } from './wait-until.test.js';
 
@@ -64,4 +67,30 @@ test('the name does not hide that a screen is empty, or that its program has end
   assert.deepEqual(readScreen(SCREEN_RESET + runMark('a')), { ended: false, empty: true });
   assert.deepEqual(readScreen(SCREEN_RESET + SCREEN_ENDED + runMark('a')), { ended: true, empty: true });
   assert.deepEqual(readScreen(`${SCREEN_RESET}${runMark('a')}$ `), { ended: false, empty: false });
+});
+
+for (const end of ['exit 3', 'exit 0']) test(`without tmux, a page that saw the last program end (${end}) shows the same as the computer when the next one has begun`, { timeout: 60_000 }, async t => {
+  t.mock.method(console, 'error', () => {});
+  const runner = new ProcessRunner(), manager = new TerminalManager(), page = new xterm.Terminal({ cols: 120, rows: 40, allowProposedApi: true });
+  runner.getPreferredRuntime = () => 'direct'; let raw = '';
+  runner.on('data', (_id, data) => { raw += data; });
+  const toPage = (_id: string, data: string) => page.write(data);
+  const output = createTerminalOutput({
+    store: { appendTerminalData: async () => {}, loadSession: async () => null, saveSession: async () => {}, loadTerminalTail: async () => '', setPendingTerminalFlush: () => {} },
+    terminalManager: manager, runner, watchRegistry: { hasWatchers: () => false },
+    router: { hasAttachedPeers: () => true, publishTerminalData: toPage, publishTerminalScreen: toPage },
+    lifecycle: { publishSessionUpdate: async () => {}, publishHookEvent: async () => {}, unregisterSession: () => {} },
+  });
+  t.after(async () => { await output.stop(); page.dispose(); });
+  const shown = () => Array.from({ length: page.buffer.active.length }, (_, y) => page.buffer.active.getLine(y)!.translateToString(true)).join('\n').trim();
+  const signOn = () => new Promise<void>(resolve => output.attachScreen('s', screen => page.write(screen, resolve)));
+  const over = new Promise<void>(resolve => { runner.once('complete', () => resolve()); runner.once('error', () => resolve()); });
+  runner.run('s', `echo last words; ${end}`); await over; await waitUntil(() => output.pump.isIdle());
+  await signOn(); assert.match(shown(), /last words/);
+
+  runner.run('s', "echo READY; exec cat"); await waitUntil(() => raw.includes('READY')); output.pump.flush('s');
+  await new Promise<void>(resolve => page.write('', resolve));
+  const before = shown(); await signOn();
+  assert.equal(before, shown(), 'what was typed for this screen goes by itself only when it is the same after signing on again');
+  assert.match(before, /READY/);
 });

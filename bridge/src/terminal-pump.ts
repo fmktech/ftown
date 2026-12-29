@@ -1,3 +1,4 @@
+import { namesRun, SCREEN_RESET } from './protocol/terminal-screen.js';
 import type { ProcessRunner } from './claude-runner.js';
 import type { SessionStore } from './session-store.js';
 import type { TerminalManager } from './terminal-manager.js';
@@ -7,7 +8,7 @@ export type SyntheticStopReason = 'complete' | 'error' | 'stopped';
 
 export interface TerminalPumpDeps {
   store: Pick<SessionStore, 'appendTerminalData' | 'loadSession' | 'saveSession' | 'loadTerminalTail'>;
-  terminalManager: Pick<TerminalManager, 'write' | 'end'> & Partial<Pick<TerminalManager, 'whenParsed'>>;
+  terminalManager: Pick<TerminalManager, 'write' | 'end' | 'has'> & Partial<Pick<TerminalManager, 'whenParsed'>>;
   publishTerminalData: (sessionId: string, data: string) => void;
   publishSessionUpdate: (session: Session) => Promise<void>;
   publishHookEvent: (sessionId: string, event: Record<string, unknown>) => Promise<void>;
@@ -131,6 +132,8 @@ export class TerminalPump {
   }
 
   handleData(sessionId: string, data: string): void {
+    // A new run in a terminal that has gone here with the one before: a page may still show that one's text, and has to begin anew too.
+    if (namesRun(data) && !this.deps.terminalManager.has(sessionId)) data = SCREEN_RESET + data;
     this.deps.onOutput?.(sessionId, data);
     this.deps.terminalManager.write(sessionId, data);
 

@@ -98,6 +98,7 @@ function instantEmulator(): TerminalOutputDeps['terminalManager'] {
   return {
     write: (sessionId, data) => { screens.set(sessionId, (screens.get(sessionId) ?? '') + data); },
     end: (sessionId) => { screens.delete(sessionId); },
+    has: (sessionId) => screens.has(sessionId),
     lastScreen: () => '',
     forgetLast: () => {},
     serialize: (sessionId) => screens.get(sessionId) ?? '',
