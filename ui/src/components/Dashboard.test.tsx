@@ -930,6 +930,18 @@ describe("coordinator attention", () => {
       bossSessions(); await refresh(); expect(offer()!.getAttribute("aria-label")).toBe("Overview");
     });
 
+    it.each(["preview", "question"] as const)("a %s of the manager itself opens beside the terminal: only its own tab, without the keyboard, and closing it gives the full terminal", async what => {
+      state.activity = new Map(); const { refresh } = mountDashboard(); enter(/Boss/); close();
+      const terminal = screen.getByTestId("terminal"); terminal.focus(); state.terminalFocus.mockClear();
+      if (what === "preview") boss({ preview: demoPreview }); else waiting({ boss: question("own") });
+      await refresh();
+      expect(what === "preview" ? screen.getByRole("region", { name: "Session preview" }) : pane()).toBeTruthy(); expect(column()).toBeTruthy();
+      expect(screen.queryByRole("tablist", { name: "Auxiliary view" })).toBeNull(); expect(overview()).toBeNull(); expect(screen.queryByRole("button", { name: "Close Overview" })).toBeNull();
+      expect(document.activeElement).toBe(terminal); expect(state.terminalFocus).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole("button", { name: what === "preview" ? "Close preview" : "Close waiting" }));
+      full(); expect(overview()).toBeNull(); expect(offer()).toBeTruthy(); expect(localStorage.getItem("ftown:overviewClosed")).toBe("true");
+    });
+
     it.each([true, false])("a link still opens its item, and the closed state is back when it is answered (known at once: %s)", async live => {
       localStorage.setItem("ftown:overviewClosed", "true"); window.history.replaceState(null, "", "/dashboard?session=child&attention=att-child");
       escalated(live); const { refresh } = mountDashboard();
