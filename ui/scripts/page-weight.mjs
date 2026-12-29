@@ -27,7 +27,7 @@ const QR_READER = "invertFirst"; // A word that only jsqr has. Not found at all 
 const reader = readdirSync(join(dir, "static/chunks"), { recursive: true }).map(name => `static/chunks/${name}`).filter(file => file.endsWith(".js") && read(file).includes(QR_READER));
 say(reader.length > 0 && !reader.some(file => first.has(file)), reader.length ? `the QR reader is ${reader.some(file => first.has(file)) ? "on the first page" : "not on the first page"}` : `no file has the word ${QR_READER}, look for another one of jsqr`);
 /** Words that only these parts have. They load after the first terminal. */
-for (const [name, word] of Object.entries({ "the Skills page": "Show managed skills", "the model routing": "Close model routing", "the PR review": "pr-review-raw-notice", "Markdown": "https://github.com/markedjs/marked" })) {
+for (const [name, word] of Object.entries({ "the Skills page": "Show managed skills", "the model routing": "Close model routing", "the PR review": "pr-review-raw-notice", "Markdown": "https://github.com/markedjs/marked", "the project board": "project-workspace-identity" })) {
   const files = readdirSync(join(dir, "static/chunks"), { recursive: true }).map(file => `static/chunks/${file}`).filter(file => file.endsWith(".js") && read(file).includes(word));
   say(files.length > 0 && !files.some(file => first.has(file)), files.length ? `${name} is ${files.some(file => first.has(file)) ? "on the first page" : "not on the first page"}` : `no file has the words ${word}, look for other ones`);
   // Beside the terminal's line they must not ask with the priority of a click.
