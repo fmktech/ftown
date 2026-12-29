@@ -21,6 +21,7 @@ interface Harness {
   runner: EventEmitter & { stopAll(): void };
   /** Sessions whose program runs. */
   running: Set<string>;
+  runs: Map<string, string>;
   /** Sessions in tmux, and the redraws asked for. */
   tmux: Set<string>;
   redraws: string[];
@@ -37,12 +38,13 @@ interface Harness {
 }
 
 function makeHarness(overrides: Partial<Pick<TerminalOutputDeps, 'store' | 'terminalManager'>> = {}): Harness {
-  const runner = Object.assign(new EventEmitter(), { stopAll: () => { h.stopAllCalls++; }, hasEnded: (sessionId: string) => !h.running.has(sessionId),
+  const runner = Object.assign(new EventEmitter(), { stopAll: () => { h.stopAllCalls++; }, hasEnded: (sessionId: string) => !h.running.has(sessionId), runOf: (sessionId: string) => h.runs.get(sessionId),
     redraws: (sessionId: string) => h.tmux.has(sessionId), redraw: (sessionId: string) => { h.redraws.push(sessionId); } });
   const h: Harness = {
     output: undefined as unknown as TerminalOutput,
     runner,
     running: new Set(['s1']),
+    runs: new Map(),
     tmux: new Set(),
     redraws: [],
     channel: [],
@@ -96,6 +98,7 @@ function instantEmulator(): TerminalOutputDeps['terminalManager'] {
   return {
     write: (sessionId, data) => { screens.set(sessionId, (screens.get(sessionId) ?? '') + data); },
     end: (sessionId) => { screens.delete(sessionId); },
+    has: (sessionId) => screens.has(sessionId),
     lastScreen: () => '',
     forgetLast: () => {},
     serialize: (sessionId) => screens.get(sessionId) ?? '',
@@ -388,4 +391,16 @@ test('the last screen is never shown for the program that runs now', async (t) =
   h.running.clear(); h.runner.emit('starting', 's1'); h.attachPeer(); // gone with the start, not with the first output
   await waitUntil(() => h.peer.length > 1);
   assert.deepEqual(h.peer[1], ['screen', `${RESET}\x1b]7717;ended\x07`]);
+});
+
+test('every screen names the run: for a page that signs on, for all watchers, and after a gap', async t => {
+  const h = makeHarness(), mark = '\x1b]7717;run=one\x07';
+  t.after(() => h.output.pump.drain());
+  h.runs.set('s1', 'one'); h.emit('$ '); await parsed(h);
+  h.attachPeer(); await waitUntil(() => h.peer.length > 0);
+  assert.ok(h.peer.at(-1)![1].startsWith(RESET + mark), JSON.stringify(h.peer));
+  h.output.publishScreenDump('s1'); await waitUntil(() => h.peer.filter(([kind]) => kind === 'screen').length > 1);
+  for (const [kind, screen] of h.peer) if (kind === 'screen') assert.ok(screen.startsWith(RESET + mark));
+  const caught: string[] = []; h.output.catchUp('s1', screen => caught.push(screen)); await waitUntil(() => caught.length > 0);
+  assert.ok(caught[0]!.includes(mark));
 });

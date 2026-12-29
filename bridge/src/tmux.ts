@@ -113,6 +113,8 @@ export interface CreateTmuxSessionOptions {
   cwd: string;
   cols: number;
   rows: number;
+  /** The name of this run of the program, kept in the tmux session: it is the same one after a restart of the bridge. */
+  run?: string;
   /**
    * Full environment for the command. Delivered via a 0600 file sourced
    * inside the session — never via `new-session -e` argv (visible to other
@@ -165,9 +167,23 @@ export async function createTmuxSession(options: CreateTmuxSessionOptions): Prom
   // outer string is parsed by POSIX sh; the resolved login shell receives the
   // script as one literal `-c` argument.
   args.push(sessionShellCommandLine(resolveSessionShellForTest(), inner));
+  if (options.run) args.push(';', 'set-option', '-t', name, RUN_OPTION, options.run);
 
   await execFileAsync('tmux', args, { env: options.env });
   invalidateTmuxSessionCache(options.sessionId);
+}
+
+const RUN_OPTION = '@ftown_run';
+
+/** The name of the run in a tmux session. One from before names were kept gets `fresh`. Undefined: tmux does not say. */
+export async function tmuxRunName(sessionId: string, fresh: string): Promise<string | undefined> {
+  const target = tmuxSessionName(sessionId), tmux = (...args: string[]) => execFileAsync('tmux', ['-L', TMUX_SOCKET_NAME, ...args]);
+  try {
+    // -o: never over a name that is there.
+    await tmux('set-option', '-o', '-q', '-t', target, RUN_OPTION, fresh).catch(() => {});
+    const { stdout } = await tmux('show-options', '-v', '-t', target, RUN_OPTION);
+    return String(stdout).trim() || undefined;
+  } catch { return undefined; }
 }
 
 /**

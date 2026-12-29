@@ -6,6 +6,10 @@ import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { Terminal, type TerminalHandle } from "@/components/Terminal";
 import type { TerminalDataHandlers, TerminalTransportApi } from "@/lib/direct-transport/contract";
 import { WorkspaceTerminalTransport } from "@/lib/pq/workspace-terminal-transport";
+import { runMark, SCREEN_RESET } from "@ftown/protocol/terminal-screen";
+
+/** The computer names the run of the program with each screen. It is the same one in these tests. */
+const HEAD = SCREEN_RESET + runMark("one");
 
 beforeAll(() => {
   window.matchMedia ??= ((q: string) => ({ matches: false, media: q, onchange: null, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent: () => false })) as unknown as typeof window.matchMedia;
@@ -20,7 +24,7 @@ function connection() {
   let handlers: TerminalDataHandlers | undefined, attached = 0; const sent: string[] = [];
   const api = { subscribeTerminal: (_s: string, _b: string, h: TerminalDataHandlers) => { handlers = h; attached++; return () => {}; }, sendInput: (_s: string, data: string) => { sent.push(data); }, sendResize() {}, dispose() {},
     getMode: () => "local", getFallbackReason: () => null, onModeChange: () => () => {}, onBridgeReachabilityChange: () => () => {}, getDirectlyReachableBridgeIds: () => ["b1"], onDirectCommandBridgesChange: () => () => {} } as unknown as TerminalTransportApi;
-  return { api, sent, attached: () => attached, screen: async (data: string) => { act(() => handlers!.onScreen("\x1bc" + data)); await pass(50); } };
+  return { api, sent, attached: () => attached, screen: async (data: string) => { act(() => handlers!.onScreen(HEAD + data)); await pass(50); } };
 }
 async function open(first = "$ make") {
   const router = new WorkspaceTerminalTransport(), ref = createRef<TerminalHandle>(); let connected = 1, one = connection();

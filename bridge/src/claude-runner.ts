@@ -1,4 +1,5 @@
 import * as pty from 'node-pty';
+import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 
 import type { IPty } from 'node-pty';
@@ -11,8 +12,10 @@ import {
   isTmuxAvailable,
   killTmuxSession,
   readAndClearExitCode,
+  tmuxRunName,
   tmuxSessionName,
 } from './tmux.js';
+import { runMark } from './protocol/terminal-screen.js';
 import { shellEnvironment } from './update-options.js';
 import { applyTerminalColorEnv } from './xterm-theme.js';
 import { directShellCommand } from './direct-shell.js';
@@ -66,9 +69,18 @@ interface ProcessGeneration {
   forcedStopProcess?: IPty;
 }
 
+/** So long, and so much, output of a program that is attached again waits for the name of its run. */
+export const NAME_LIMIT_MS = 5000;
+export const NAME_LIMIT_CHARS = 1024 * 1024;
+
 export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
   private readonly activeProcesses: Map<string, IPty> = new Map();
   private readonly faulty = new WeakSet<IPty>();
+  /** Per session the name of the last run of its program, and until its first output the name that this output has to carry. */
+  private readonly runNames = new Map<string, string>();
+  private readonly unnamed = new Map<string, string>();
+  /** Sessions whose run tmux did not name; logged once for each. */
+  private readonly nameless = new Set<string>();
   private readonly runtimes: Map<string, SessionRuntime> = new Map();
   /** stop/detach intent must not transfer to a later launch with the same ID. */
   private readonly generations = new Map<string, ProcessGeneration>();
@@ -82,6 +94,7 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
   constructor(private readonly dependencies: {
     spawn?: typeof pty.spawn;
     createTmuxSession?: typeof createTmuxSession;
+    tmuxRunName?: typeof tmuxRunName;
   } = {}) {
     super();
   }
@@ -106,6 +119,9 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
     this.starts.set(sessionId, this.startOf(sessionId) + 1);
     this.activeProcesses.delete(sessionId);
     this.lastSizes.delete(sessionId);
+    const run = randomUUID();
+    this.runNames.set(sessionId, run);
+    this.unnamed.set(sessionId, run);
     this.emit('starting', sessionId);
 
     console.log(`[ProcessRunner] Spawning command in ${cwd} (${this.getPreferredRuntime()}): ${command}`);
@@ -145,7 +161,7 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
       cwd: options.workingDir ?? process.cwd(),
       cols: options.cols ?? 120,
       rows: options.rows ?? 40,
-    });
+    }, true);
     return true;
   }
 
@@ -267,6 +283,50 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
     }
   }
 
+  /** Undefined: not known, or not yet. */
+  runOf(sessionId: string): string | undefined { return this.runNames.get(sessionId); }
+
+  /** A page whose line stays learns of the new run with its first output. */
+  private output(sessionId: string, data: string): void {
+    const run = this.unnamed.get(sessionId);
+    this.unnamed.delete(sessionId);
+    this.emit('data', sessionId, run ? runMark(run) + data : data);
+  }
+
+  /**
+   * Takes the output of a client that was attached to a program already there. It is kept until tmux has named the run, since the name must
+   * stand before the first output: later it could land inside a control sequence. tmux is asked each time, as another process can have
+   * started the program again.
+   */
+  private namedFirst(sessionId: string, current: () => boolean): { take: (data: string) => void; release: () => void } {
+    let kept: string | undefined = '';
+    const release = (): void => {
+      clearTimeout(limit);
+      const data = kept; kept = undefined;
+      if (data && current()) this.output(sessionId, data);
+    };
+    const limit = setTimeout(release, NAME_LIMIT_MS); limit.unref?.();
+    this.runNames.delete(sessionId); this.unnamed.delete(sessionId);
+    void (this.dependencies.tmuxRunName ?? tmuxRunName)(sessionId, randomUUID()).then(run => {
+      if (!current()) return;
+      if (run) {
+        this.runNames.set(sessionId, run); this.nameless.delete(sessionId);
+        if (kept !== undefined) this.unnamed.set(sessionId, run);
+      } else if (!this.nameless.has(sessionId)) {
+        this.nameless.add(sessionId); console.error(`[ProcessRunner] tmux does not name the run of ${sessionId}`);
+      }
+      release();
+    });
+    return {
+      take: data => {
+        if (kept === undefined) { this.output(sessionId, data); return; }
+        kept += data;
+        if (kept.length > NAME_LIMIT_CHARS) release();
+      },
+      release,
+    };
+  }
+
   /** No program, and none is being started. */
   hasEnded(sessionId: string): boolean { return !this.activeProcesses.has(sessionId) && !this.generations.has(sessionId); }
 
@@ -325,6 +385,7 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
         cwd: params.cwd,
         cols: params.cols,
         rows: params.rows,
+        run: this.runNames.get(sessionId),
         env,
       });
     } catch (err) {
@@ -354,7 +415,8 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
     this.attachTmux(sessionId, generation, { ...params, env });
   }
 
-  private attachTmux(sessionId: string, generation: ProcessGeneration, params: TmuxAttachParams): void {
+  /** `found`: the program was there already, so tmux knows which run it is, and not this runner. */
+  private attachTmux(sessionId: string, generation: ProcessGeneration, params: TmuxAttachParams, found = false): void {
     if (this.generations.get(sessionId) !== generation) return;
     // params holds creation-time cols/rows; prefer the latest client size.
     const size = this.lastSizes.get(sessionId);
@@ -389,11 +451,14 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
     this.activeProcesses.set(sessionId, proc);
     this.runtimes.set(sessionId, 'tmux');
 
+    const current = (): boolean => this.generations.get(sessionId) === generation && this.activeProcesses.get(sessionId) === proc;
+    const named = found ? this.namedFirst(sessionId, current) : undefined;
     proc.onData((data: string) => {
-      if (this.generations.get(sessionId) === generation && this.activeProcesses.get(sessionId) === proc) this.emit('data', sessionId, data);
+      if (current()) { if (named) named.take(data); else this.output(sessionId, data); }
     });
 
     proc.onExit(({ exitCode, signal }) => {
+      named?.release();
       this.exitedProcesses.add(proc);
       if (this.generations.get(sessionId) !== generation ||
         (this.activeProcesses.get(sessionId) !== proc &&
@@ -417,9 +482,9 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
         return;
       }
 
-      if (hasTmuxSession(sessionId)) {
+      if (this.hasTmuxSession(sessionId)) {
         // Client detached but the command is still running — reattach to keep streaming.
-        this.attachTmux(sessionId, generation, { ...params, initialInput: undefined });
+        this.attachTmux(sessionId, generation, { ...params, initialInput: undefined }, true);
         return;
       }
 
@@ -478,7 +543,7 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
     this.runtimes.set(sessionId, 'direct');
 
     proc.onData((data: string) => {
-      if (this.generations.get(sessionId) === generation && this.activeProcesses.get(sessionId) === proc) this.emit('data', sessionId, data);
+      if (this.generations.get(sessionId) === generation && this.activeProcesses.get(sessionId) === proc) this.output(sessionId, data);
     });
 
     proc.onExit(({ exitCode, signal }) => {

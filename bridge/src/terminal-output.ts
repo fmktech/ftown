@@ -1,5 +1,5 @@
 import type { ProcessRunner } from './claude-runner.js';
-import { SCREEN_ENDED, SCREEN_REDRAWN, SCREEN_RESET } from './protocol/terminal-screen.js';
+import { runMark, SCREEN_ENDED, SCREEN_REDRAWN, SCREEN_RESET } from './protocol/terminal-screen.js';
 import type { SessionStore } from './session-store.js';
 import type { TerminalManager } from './terminal-manager.js';
 import { TerminalPump, type TerminalPumpDeps } from './terminal-pump.js';
@@ -19,8 +19,8 @@ const CATCH_UP_RETRY_MS = 50;
 
 export interface TerminalOutputDeps {
   store: TerminalPumpDeps['store'] & Pick<SessionStore, 'setPendingTerminalFlush'>;
-  terminalManager: Pick<TerminalManager, 'write' | 'end' | 'lastScreen' | 'forgetLast' | 'serialize' | 'whenParsed' | 'catchUp'>;
-  runner: Pick<ProcessRunner, 'on' | 'stopAll' | 'hasEnded' | 'redraws' | 'redraw'>;
+  terminalManager: Pick<TerminalManager, 'write' | 'end' | 'has' | 'lastScreen' | 'forgetLast' | 'serialize' | 'whenParsed' | 'catchUp'>;
+  runner: Pick<ProcessRunner, 'on' | 'stopAll' | 'hasEnded' | 'runOf' | 'redraws' | 'redraw'>;
   /** Fan-out to direct peers and, when remotely watched, Centrifugo. */
   router: {
     hasAttachedPeers(sessionId: string): boolean;
@@ -62,7 +62,10 @@ export function createTerminalOutput(deps: TerminalOutputDeps): TerminalOutput {
   // terminal.log readers (screen/grep fallbacks, clear) see pending output too.
   store.setPendingTerminalFlush((sessionId) => pump.flush(sessionId));
 
-  const head = (sessionId: string): string => runner.redraws(sessionId) ? SCREEN_RESET + SCREEN_REDRAWN : SCREEN_RESET;
+  const named = (sessionId: string): string => { const run = runner.runOf(sessionId); return run ? runMark(run) : ''; };
+  const marks = (sessionId: string): string => (runner.redraws(sessionId) ? SCREEN_RESET + SCREEN_REDRAWN : SCREEN_RESET) + (runner.hasEnded(sessionId) ? SCREEN_ENDED : '');
+  /** Every screen gets it here, whichever way it goes. */
+  const head = (sessionId: string): string => marks(sessionId) + named(sessionId);
 
   return {
     pump,
@@ -71,7 +74,7 @@ export function createTerminalOutput(deps: TerminalOutputDeps): TerminalOutput {
       pump.snapshot(sessionId, () => {
         const ended = runner.hasEnded(sessionId), screen = terminalManager.serialize(sessionId, ATTACH_SCROLLBACK_LINES);
         // A program that ended with an error has no emulator any more. While one runs, the screen of the one before would be wrong.
-        deliver(head(sessionId) + (ended ? SCREEN_ENDED + (screen || terminalManager.lastScreen(sessionId)) : screen));
+        deliver(head(sessionId) + (screen || (ended ? terminalManager.lastScreen(sessionId) : '')));
         runner.redraw(sessionId);
       });
     },
@@ -82,7 +85,7 @@ export function createTerminalOutput(deps: TerminalOutputDeps): TerminalOutput {
         const screen = terminalManager.catchUp(sessionId);
         // The rest of the sequence comes at once. A program that stops inside one gets the screen with a reset.
         if (screen === null && --left > 0) setTimeout(cut, CATCH_UP_RETRY_MS).unref?.();
-        else deliver(screen ?? SCREEN_RESET + terminalManager.serialize(sessionId, 0));
+        else deliver(screen === null ? SCREEN_RESET + named(sessionId) + terminalManager.serialize(sessionId, 0) : screen && named(sessionId) + screen);
       });
       cut();
     },
