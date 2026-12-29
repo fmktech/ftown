@@ -32,8 +32,9 @@ const below = (page: Page, sides: Side[]) => page.evaluate(([names, px]) => {
 }, [sides, EDGE] as const);
 const clear = (page: Page, sides: Side[], what: string) => expect.poll(() => below(page, sides), { message: what }).toEqual([]);
 
-async function mapOn(page: Page) {
-  await page.getByRole("button", { name: /^Account: / }).click();
+/** The menu with the switch has another name in the header of a phone. */
+async function mapOn(page: Page, menu: string | RegExp) {
+  await page.getByRole("button", { name: menu }).click();
   await page.getByRole("button", { name: "Map view (new)" }).click();
 }
 const names = (...words: string[]) => words.map(word => `${word} ${randomUUID().slice(0, 6)}`);
@@ -55,7 +56,7 @@ async function everywhere(page: Page, name: string, sides: Side[]) {
   await expect(page.getByRole("menu")).toBeVisible();
   await clear(page, sides, "the menu of an agent");
   await page.keyboard.press("Escape");
-  await page.getByRole("button", { name: /^Search/ }).click();
+  await page.getByRole("button", { name: "Find an agent", exact: true }).click();
   await expect(page.getByRole("combobox")).toBeVisible();
   await clear(page, sides, "the search");
   await page.keyboard.press("Escape");
@@ -78,7 +79,7 @@ test.describe("upright", () => {
     await loginWorkspace(page, { bridge: "writer" });
     await withShells(agents, async () => {
       await cover(page, ["top"]);
-      await mapOn(page);
+      await mapOn(page, "Open navigation menu");
       const list = page.getByRole("region", { name: "List of your agents" });
       await expect(row(page, agents[11])).toBeAttached();
       await clear(page, ["top"], "the list");
@@ -101,7 +102,7 @@ test.describe("lying down", () => {
     await loginWorkspace(page, { bridge: "writer" });
     await withShells([fig], async () => {
       await cover(page, ["left", "right"]);
-      await mapOn(page);
+      await mapOn(page, /^Account: /);
       await expect(row(page, fig)).toBeVisible();
       await everywhere(page, fig, ["left", "right"]);
     });
