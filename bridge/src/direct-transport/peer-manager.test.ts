@@ -188,6 +188,7 @@ function makeManager(
     onResize: (sessionId, cols, rows) => resizeCalls.push([sessionId, cols, rows]),
     onAttach,
     writers,
+    stops: () => 0, // a standstill of the test machine: the question that follows would come into any test
     peerConnectionFactory,
   });
 
