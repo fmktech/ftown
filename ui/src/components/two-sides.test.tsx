@@ -136,9 +136,9 @@ describe("after Rerun", () => {
   it("not when another agent stands there by then, nor when the first one comes back", () => {
     const a = finished("Fig"); a.rerun(); a.goes("completed", "Plum"); a.goes("running", "Plum"); a.goes("running"); expect(a.focus).not.toHaveBeenCalled();
   });
-  it.each(["iframe", "dialog"])("not when the focus is in an open %s", kind => {
+  it.each(["iframe", "dialog", "div"])("not when the focus is in an open %s", kind => {
     const a = finished("Fig"), other = document.body.appendChild(document.createElement(kind)); a.rerun();
-    if (kind === "dialog") { other.setAttribute("open", ""); other.append(document.createElement("button")); (other.firstElementChild as HTMLElement).focus(); } else { other.tabIndex = 0; other.focus(); }
+    if (kind !== "iframe") { other.setAttribute(...(kind === "dialog" ? ["open", ""] : ["role", "dialog"]) as [string, string]); other.append(document.createElement("button")); (other.firstElementChild as HTMLElement).focus(); } else { other.tabIndex = 0; other.focus(); }
     expect(document.activeElement).not.toBe(document.body); a.goes("running"); expect(a.focus).not.toHaveBeenCalled(); other.remove();
   });
   it("not on a phone: no keys come up", () => { const a = finished("Fig", false); a.rerun(); a.goes("running"); expect(a.focus).not.toHaveBeenCalled(); });

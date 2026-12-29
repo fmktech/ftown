@@ -105,7 +105,8 @@ test("a reload brings both back, and what is typed while the right one opens rea
 
 test("after Rerun the keyboard is in the new terminal of that side, on the map and on today's page", async ({ page }) => {
   test.setTimeout(240_000);
-  const [fig, plum] = names("Fig", "Plum"), again = page.getByRole("button", { name: /^Rerun/ }).filter({ visible: true }).first();
+  // These shells leave no exit code behind, so the button says "Retry" here.
+  const [fig, plum] = names("Fig", "Plum"), again = page.getByRole("button", { name: /^(Rerun|Retry)/ }).filter({ visible: true }).first();
   await loginWorkspace(page, { bridge: "writer" });
   await withShells([fig, plum], async () => {
     await page.getByText(fig, { exact: true }).filter({ visible: true }).first().click();
