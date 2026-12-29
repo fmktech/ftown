@@ -29,7 +29,7 @@ import { LoopbackPeerServer } from './direct-transport/loopback-server.js';
 import { DirectPeerManager, type DirectDataChannel, type DirectPeerConnection } from './direct-transport/peer-manager.js';
 import { PublishRouter } from './direct-transport/publish-router.js';
 import { WatchRegistry } from './direct-transport/watch-registry.js';
-import { SCREEN_RESET } from './protocol/terminal-screen.js';
+import { runMark, SCREEN_RESET } from './protocol/terminal-screen.js';
 import { TerminalManager } from './terminal-manager.js';
 import { createTerminalOutput, type TerminalOutputDeps } from './terminal-output.js';
 
@@ -135,6 +135,8 @@ function textOf(term: TerminalType): string[] {
   return lines;
 }
 
+const RUN = 'one';
+
 function rng(seed: number): () => number {
   let a = seed >>> 0;
   return () => {
@@ -196,7 +198,7 @@ interface World {
 
 async function makeWorld(cols: number, rows: number): Promise<World> {
   const terminalManager = new TerminalManager(50000, cols);
-  const runner = Object.assign(new EventEmitter(), { stopAll: () => undefined, redraws: () => false, redraw: () => undefined });
+  const runner = Object.assign(new EventEmitter(), { stopAll: () => undefined, redraws: () => false, redraw: () => undefined, hasEnded: () => false, runOf: () => RUN });
   const registry = new WatchRegistry({ sweepIntervalMs: 0 });
   const viewers = { relay: new Viewer('relay', cols, rows), loopback: new Viewer('loopback', cols, rows), webrtc: new Viewer('webrtc', cols, rows) };
 
@@ -386,10 +388,11 @@ async function runInterleavings(options: RunOptions): Promise<void> {
   };
   const stored = new Map<string, Stored[]>(), serialize = terminalManager.serialize.bind(terminalManager);
   terminalManager.serialize = (id, scrollback) => {
-    const screen = serialize(id, scrollback), frame = SCREEN_RESET + screen;
+    const screen = serialize(id, scrollback), frame = SCREEN_RESET + runMark(RUN) + screen;
     stored.set(frame, [...stored.get(frame) ?? [], { cols: emulator().cols, output: computer.data.length }]);
     return screen;
   };
+  const kinds = new Set<string>(), checked = new Set<string>();
   let compared = 0, otherWidth = 0, resized = -1;
   const history: string[] = [];
   const remoteWatchers = new Set<string>();
@@ -466,6 +469,7 @@ async function runInterleavings(options: RunOptions): Promise<void> {
         [world.viewers.relay, remoteWatchers.size > 0],
       ];
       for (const [viewer, receiving] of checks) {
+        if (receiving) checked.add(viewer.name);
         if (!receiving || !viewer.synced) continue;
         const { since } = viewer;
         // The same screen can have been stored more than once. After one of those times, exactly this output must have come.
@@ -476,7 +480,7 @@ async function runInterleavings(options: RunOptions): Promise<void> {
           otherWidth++;
           continue;
         }
-        compared++;
+        compared++; kinds.add(viewer.name);
         const actual = textOf(viewer.term);
         if (actual.join('\n') !== expected.join('\n')) {
           const firstDiff = expected.findIndex((line, index) => line !== actual[index]);
@@ -493,6 +497,7 @@ async function runInterleavings(options: RunOptions): Promise<void> {
     // Most must be compared. The exception is not rare here: what the computer has not read yet at a change of size keeps the old width there,
     // and has the new one on the page, which had changed before.
     assert.ok(otherWidth < compared, `${otherWidth} times another width, ${compared} compared`);
+    assert.equal(kinds.size, checked.size, `compared only: ${[...kinds].join(', ')}`);
     if (process.env.STREAM_CONSISTENCY_REPORT) console.log(`seed ${options.seed}: compared ${compared}, another width ${otherWidth}`);
   } finally {
     await world.close();
@@ -505,7 +510,10 @@ const SEEDS = (process.env.STREAM_CONSISTENCY_SEEDS ?? '1,2,3,4,14,27').split(',
 const ROUNDS = Number(process.env.STREAM_CONSISTENCY_ROUNDS ?? 60);
 
 for (const seed of SEEDS) {
-  test(`viewers stay identical to the emulator under random interleavings (seed ${seed})`, { timeout: 180_000 }, async () => {
+  test(`viewers stay identical to the emulator under random interleavings (seed ${seed})`, { timeout: 180_000 }, async t => {
+    const said = t.mock.method(console, 'error');
     await runInterleavings({ seed, rounds: ROUNDS, resize: true });
+    // The pump only logs it, and then a viewer simply gets no screen.
+    assert.deepEqual(said.mock.calls.map(call => String(call.arguments[0])).filter(text => text.includes('Failed to produce terminal snapshot')).slice(0, 1), []);
   });
 }

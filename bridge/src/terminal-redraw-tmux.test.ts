@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import xterm from '@xterm/headless';
 import { ProcessRunner } from './claude-runner.js';
-import { SCREEN_REDRAWN, SCREEN_RESET } from './protocol/terminal-screen.js';
+import { runMark, SCREEN_REDRAWN, SCREEN_RESET } from './protocol/terminal-screen.js';
 import { TerminalManager } from './terminal-manager.js';
 import { createTerminalOutput } from './terminal-output.js';
 import { isTmuxAvailable } from './tmux.js';
@@ -66,7 +66,7 @@ for (const [name, sequence, cursor] of [
   // Opened while the tmux client is still starting: it draws everything for this viewer too.
   const early = open(), earlyScreens: string[] = [];
   output.attachScreen(id, screen => { earlyScreens.push(screen); early.write(screen); viewers.push(early); });
-  assert.deepEqual(earlyScreens, [SCREEN_RESET + SCREEN_REDRAWN]);
+  assert.deepEqual(earlyScreens, [SCREEN_RESET + SCREEN_REDRAWN + runMark(runner.runOf(id)!)]);
   const own = open();
   runner.on('data', (_id, data) => own.write(data));
   await waitUntil(() => raw.includes('READY') && [own, early].every(viewer => JSON.stringify(states(viewer)) === JSON.stringify(wanted)));

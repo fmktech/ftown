@@ -8,6 +8,10 @@ import { Terminal as XTerm } from "@xterm/xterm";
 import { Terminal, type TerminalHandle } from "@/components/Terminal";
 import type { TerminalDataHandlers, TerminalSize, TerminalTransportApi } from "@/lib/direct-transport/contract";
 import { WorkspaceTerminalTransport } from "@/lib/pq/workspace-terminal-transport";
+import { runMark, SCREEN_RESET } from "@ftown/protocol/terminal-screen";
+
+/** The computer names the run of the program with each screen. It is the same one in these tests. */
+const HEAD = SCREEN_RESET + runMark("one");
 
 beforeAll(() => {
   window.matchMedia ??= ((q: string) => ({ matches: false, media: q, onchange: null, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent: () => false })) as unknown as typeof window.matchMedia;
@@ -22,10 +26,10 @@ const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
 function connection(had?: string[]) {
   const attached = new Map<string, TerminalDataHandlers>(), sent: string[] = [], asks: (TerminalSize | undefined)[] = [], sizes: TerminalSize[] = [], answers: Array<(data: string) => void> = [], line = {};
   const api = { subscribeTerminal: (s: string, _b: string, h: TerminalDataHandlers, size?: TerminalSize) => { attached.set(s, h); asks.push(size); const { writer, a } = (had && h.writer?.attach(line)) || {};
-      answers.push(data => { if (writer) h.writer!.written(line, { kind: "written", sessionId: s, writer, a: a!, n: had!.length }, () => {}); attached.get(s)?.onScreen("\x1bc" + data); }); return () => { if (attached.get(s) === h) attached.delete(s); }; },
+      answers.push(data => { if (writer) h.writer!.written(line, { kind: "written", sessionId: s, writer, a: a!, n: had!.length }, () => {}); attached.get(s)?.onScreen(HEAD + data); }); return () => { if (attached.get(s) === h) attached.delete(s); }; },
     sendInput: (s: string, data: string) => { if (had && attached.get(s)?.writer?.send(line, data, true, had.length + 1) === null) return; had?.push(data); sent.push(data); }, sendResize: (_s: string, cols: number, rows: number) => { sizes.push({ cols, rows }); }, dispose() {}, getMode: () => "local", getFallbackReason: () => null, onModeChange: () => () => {},
     onBridgeReachabilityChange: () => () => {}, getDirectlyReachableBridgeIds: () => ["b1"], onDirectCommandBridgesChange: () => () => {} } as unknown as TerminalTransportApi;
-  return { api, sent, attached, asks, sizes, /** The answer to the next question. */ answer: async (data: string) => { act(() => answers.shift()!(data)); await pass(50); }, screen: async (data: string, id = "s1") => { act(() => attached.get(id)!.onScreen("\x1bc" + data)); await pass(50); },
+  return { api, sent, attached, asks, sizes, /** The answer to the next question. */ answer: async (data: string) => { act(() => answers.shift()!(data)); await pass(50); }, screen: async (data: string, id = "s1") => { act(() => attached.get(id)!.onScreen(HEAD + data)); await pass(50); },
     output: async (data: string, id = "s1") => { act(() => attached.get(id)!.onOutput(data)); await pass(50); } };
 }
 async function open(first: string, counts = false) {
@@ -78,12 +82,12 @@ it.each(["new", "older"])("draws nothing of the old connection under the screen 
 });
 
 it("goes from the old screen to the new one without an empty one between", async () => {
-  const s = await open("$ make"); s.cut(); const next = s.back(); act(() => next.attached.get("s1")!.onScreen("\x1bc$ test")); expect(s.text()).toContain("make");
+  const s = await open("$ make"); s.cut(); const next = s.back(); act(() => next.attached.get("s1")!.onScreen(HEAD + "$ test")); expect(s.text()).toContain("make");
   await pass(50); expect(s.text()).toContain("test"); expect(s.text()).not.toContain("make"); act(() => next.attached.get("s1")!.onScreen("")); await pass(50); expect(s.text().trim()).toBe("");
 });
 
 it("sends a key at once that is typed in the moment the same screen arrives", async () => {
-  const s = await open("$ "); s.cut(); s.show(OFFLINE); const next = s.back(); act(() => next.attached.get("s1")!.onScreen("\x1bc$ ")); s.type("l"); await pass(100); expect(next.sent).toEqual(["l"]);
+  const s = await open("$ "); s.cut(); s.show(OFFLINE); const next = s.back(); act(() => next.attached.get("s1")!.onScreen(HEAD + "$ ")); s.type("l"); await pass(100); expect(next.sent).toEqual(["l"]);
 });
 
 it("leaves a full-screen program behind when the new screen is a plain one", async () => {
@@ -113,6 +117,13 @@ it("sends held text once to the same screen, and asks when the screen is another
   const next = s.back(); await pass(2_000); expect(next.sent).toEqual([]); await next.screen("$ "); await pass(100); expect(next.sent).toEqual(["ls"]);
   s.cut(); s.show(OFFLINE); s.type("secret"); const last = s.back(); await last.screen("Password: "); await pass(100);
   expect(last.sent).toEqual([]); expect(screen.getByRole("button", { name: "Send" })).toBeTruthy();
+});
+
+it("asks at the same screen too when the computer does not say that it is the same run, or says that it is another one", async () => {
+  for (const head of [SCREEN_RESET, SCREEN_RESET + runMark("two")]) {
+    const s = await open("$ "); s.cut(); s.show(OFFLINE); s.type("ls"); const next = s.back(); await older(next, `${head}$ `); await pass(100);
+    expect(next.sent).toEqual([]); fireEvent.click(screen.getByRole("button", { name: "Send" })); expect(next.sent).toEqual(["ls"]); cleanup();
+  }
 });
 
 it("stays when the session has ended meanwhile, and does not grow over fifty reconnects", async () => {

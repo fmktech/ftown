@@ -265,13 +265,16 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
     // reset, and the old screen stands until the new one is there. An older computer sends no reset of its own.
     if (!data.startsWith(SCREEN_RESET)) term.write(SCREEN_RESET);
     if (!data) return;
-    term.write("", () => { replayingRef.current = true; });
+    term.write("", () => { replayingRef.current = true; runRef.current = `?${++unnamedRef.current}`; }); // its head names the run
     term.write(data, () => { replayingRef.current = false; drawnRef.current = true; managementSoon(); });
   }, []);
 
   /** The computer's screen has been drawn: only then a key can be meant for what is shown. */
   const drawnRef = useRef(false);
   const endedRef = useRef(false);
+  /** The run of the program that what is drawn belongs to. An older computer names none: then no screen is the same as one before. */
+  const runRef = useRef("");
+  const unnamedRef = useRef(0);
   /** What stands here is from before the computer's last screen, which was empty: it goes with the next output, and nothing is typed for it. */
   const keptRef = useRef(false);
   /** The next screen is the first one after opening the terminal. */
@@ -331,7 +334,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
   useEffect(() => {
     if (!sessionId || !bridgeId || !liveTransport?.showTerminal) return;
     const hide = liveTransport.showTerminal(sessionId, bridgeId, {
-      screen: () => xtermRef.current && drawnRef.current && !keptRef.current ? screenState(xtermRef.current) : null,
+      screen: () => xtermRef.current && drawnRef.current && !keptRef.current ? `${runRef.current}\n${screenState(xtermRef.current)}` : null,
       opening: () => openingRef.current(),
       drawn: done => { xtermRef.current?.write("", done); },
       heldInput: setHeld,
@@ -572,6 +575,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
     resizeObserver.observe(containerRef.current);
 
     const container = containerRef.current;
+    const runDisposable = term.parser.registerOscHandler(7717, (data) => { const named = data.startsWith("run="); if (named) runRef.current = data; return named; });
     const copyDisposable = term.parser.registerOscHandler(52, (data) => { copyRequestRef.current(data); return true; });
     noteSkippedOutput(term); // ends with the terminal
     replayingRef.current = false;
@@ -703,7 +707,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
       container.removeEventListener("pointerup", onUse, { capture: true });
       container.removeEventListener("keydown", onUse, { capture: true });
       container.removeEventListener("paste", onPaste, { capture: true });
-      copyDisposable.dispose();
+      copyDisposable.dispose(); runDisposable.dispose();
       container.removeEventListener("touchstart", onTouchStart);
       container.removeEventListener("touchmove", onTouchMove);
       container.removeEventListener("touchend", onTouchEnd);
