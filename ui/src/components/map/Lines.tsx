@@ -1,5 +1,5 @@
 import { memo } from "react";
-import { columnsOf } from "./glance";
+import { columnsOf } from "./digest-lines";
 import { BOARD, TILE } from "./layout";
 import type { MapLayout, MapModel } from "./types";
 
