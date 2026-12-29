@@ -29,6 +29,9 @@ say(reader.length > 0 && !reader.some(file => first.has(file)), reader.length ? 
 for (const [name, word] of Object.entries({ "the Skills page": "Show managed skills", "the model routing": "Close model routing" })) {
   const files = readdirSync(join(dir, "static/chunks"), { recursive: true }).map(file => `static/chunks/${file}`).filter(file => file.endsWith(".js") && read(file).includes(word));
   say(files.length > 0 && !files.some(file => first.has(file)), files.length ? `${name} is ${files.some(file => first.has(file)) ? "on the first page" : "not on the first page"}` : `no file has the words ${word}, look for other ones`);
+  // Beside the terminal's line they must not ask with the priority of a click.
+  const low = files.some(file => { const id = /^static\/chunks\/(\d+)[.-]/.exec(file)?.[1]; return id && [...first].some(page => page.endsWith(".js") && read(page).includes(`e(${id},"low")`)); });
+  say(low, `${name} is ${low ? "" : "not "}fetched with low priority`);
 }
 const early = map.filter(file => first.has(file)), size = map.reduce((sum, file) => sum + packed(file), 0);
 say(early.length === 0, early.length ? `today's page loads code of the map: ${early.join(", ")}` : "today's page loads no code of the map");

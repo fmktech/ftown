@@ -152,14 +152,15 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); Reflect.deleteProperty(navig
 
 it.each<[string, () => void, number, number]>([
   ["no agent is open", () => { state.sessions = []; }, 0, 1],
+  ["no computer is ready", () => { state.sessions = []; state.bridges = []; }, 0, 0],
   ["the list is not there yet", () => { state.sessions = []; state.listing = "waiting"; }, 0, 0],
   ["an agent is open: its terminal comes first", () => { window.history.replaceState(null, "", "/?session=ordinary"); }, 1, 0],
 ])("fetches the parts for later a moment after a computer is ready, when %s", async (_, given, terminals, times) => {
-  vi.useFakeTimers(); given();
+  const { bridges } = state; vi.useFakeTimers(); given();
   try {
     dashboard(); await act(() => vi.advanceTimersByTimeAsync(0)); expect(soon).not.toHaveBeenCalled();
     await act(() => vi.advanceTimersByTimeAsync(10_000)); expect(screen.queryAllByTestId("terminal").filter(shown => shown.textContent)).toHaveLength(terminals); expect(soon).toHaveBeenCalledTimes(times);
-  } finally { vi.useRealTimers(); window.history.replaceState(null, "", "/"); }
+  } finally { state.bridges = bridges; vi.useRealTimers(); window.history.replaceState(null, "", "/"); }
 });
 
 it("does not reissue bridge update reads when Dashboard rerenders with a fresh RPC callback", async () => {
