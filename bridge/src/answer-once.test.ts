@@ -1,11 +1,13 @@
 import '../../scripts/test-env/isolate-process.mjs';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Writable } from 'node:stream';
 import { test, type TestContext } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { runAskHook } from './ask-question-hook.js';
 import { AttentionStore } from './attention-store.js';
 import type { CentrifugoClient } from './centrifugo-client.js';
@@ -384,4 +386,45 @@ test('the hook leaves the mail when it was handed over, not taken from it, or th
     assert.equal((await f.inbox()).length, 1);
     assert.ok(!f.requests.includes('received'));
   });
+});
+
+/** The real program in its own process, in the session that asks. */
+function program(t: TestContext, args: string[], input = '') {
+  const child = spawn(process.execPath, ['--import', 'tsx', fileURLToPath(new URL('./ftown-cli.ts', import.meta.url)), ...args], { stdio: ['pipe', 'pipe', 'pipe'] });
+  t.after(() => { child.kill('SIGKILL'); });
+  const out = { text: '', notes: '' };
+  child.stdout.on('data', data => { out.text += data; });
+  child.stderr.on('data', data => { out.notes += data; });
+  child.stdin.end(input);
+  return { child, out, done: new Promise<number | null>(resolve => { child.on('close', resolve); }) };
+}
+const HOOK_INPUT = JSON.stringify({ tool_name: 'AskUserQuestion', tool_use_id: 'toolu_1', tool_input: toolInput });
+const WAIT = ['sessions', 'attention', '--message', 'Which?', '--option', 'Alpha', '--option', 'Beta', '--wait'];
+
+for (const [name, args, input] of [['hook', ['harness', 'ask-hook'], HOOK_INPUT], ['command', WAIT, '']] as const) {
+  for (const when of ['in the gap', 'during the poll'] as const) test(`the real ${name} gets an answer ${when}, and no mail is left`, LIMIT, async t => {
+    const f = await fixture(t);
+    if (when === 'in the gap') beforePoll(f, 1, () => f.answer());
+    const { out, done } = program(t, [...args], input);
+    if (when === 'during the poll') {
+      await until(async () => f.attention.hasLiveWaiter(await f.open().catch(() => '')));
+      await f.answer();
+    }
+    assert.equal(await done, 0, out.notes);
+    assert.match(out.text, /Beta/, out.notes);
+    assert.deepEqual(await f.inbox(), []);
+  });
+}
+
+test('the real command killed before it reads the answer leaves the mail', LIMIT, async t => {
+  const f = await fixture(t), { child, out, done } = program(t, WAIT);
+  let id = '';
+  await until(async () => { id = await f.open().catch(() => ''); return f.attention.hasLiveWaiter(id); });
+  child.kill('SIGSTOP');
+  await f.answer(id);
+  child.kill('SIGKILL');
+  await done;
+  assert.doesNotMatch(out.text, /Beta/);
+  assert.equal((await f.unread()).length, 1);
+  assert.equal(f.nudges.size, 1);
 });
