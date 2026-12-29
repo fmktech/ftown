@@ -14,6 +14,8 @@ import { CloudConnectionNotice } from "../CloudConnectionNotice";
 import { ListsNotThere, nothingYet } from "../MissingLists";
 import { openSessionJump } from "../SessionJump";
 import { ProjectMenu, useProjectDialogs, useSessionMenu } from "../SessionMenus";
+import { aboutAgent } from "./pieces";
+import { managersFor } from "@/lib/session-drop";
 import { CopyStartDetails } from "../StartGuard";
 import { CopyModeSetting } from "../TerminalClipboardNotices";
 import { AnswerBand, type AnswerBandProps } from "./AnswerBand";
@@ -179,7 +181,8 @@ function WholeMap({ c, view, hidden, inbox }: MapFaceProps) {
     setShowNewSession(true);
   }, [setSessionDefaults, setShowNewSession]);
   const { openMenu, sessionMenu } = useSessionMenu({ groups: projectGroups, onAddSession: hasBridges ? addSession : undefined, onRenameSession: c.renameSession, onReviewPullRequest: handleReviewPullRequest, onStopSession: c.requestStop,
-    onRemoveSession: c.requestRemove, onCloneSession: c.handleCloneSession, onHandoff: c.handleHandoff, onDismissBlock: c.dismissSessionBlock, offlineBridges: c.offlineBridges });
+    onRemoveSession: c.requestRemove, onCloneSession: c.handleCloneSession, onHandoff: c.handleHandoff, onDismissBlock: c.dismissSessionBlock, offlineBridges: c.offlineBridges,
+    managers: { of: session => managersFor(session, c.sessions, id => c.offlineBridges.has(id)), set: c.setSessionParent } });
   const dialogs = useProjectDialogs({ groups: projectGroups, boards: c.boards, upgradedBridges: c.upgradedBridges, projectBridges: c.projectBridges, onProjectBridgesChange: c.changeProjectBridges,
     projectComputers: c.securityBridges.filter(b => c.workspaceById?.has(b.bridgeId) || b.security.status !== "revoked").map(b => ({ id: b.bridgeId, label: b.label || b.bridgeId })) });
   const [projectMenu, setProjectMenu] = useState<{ project: string; anchor: HTMLButtonElement } | null>(null), closeProjectMenu = useCallback(() => setProjectMenu(null), []);
@@ -196,7 +199,7 @@ function WholeMap({ c, view, hidden, inbox }: MapFaceProps) {
     openAgent: id => now.current.c.handleSelectSession(id),
     openPreview: id => { const agent = now.current.c.sessions.find(session => session.id === id); now.current.c.handleSelectSession(id, false, side => { if (agent) side.showPreviewOf(agent); }); },
     openReview: id => now.current.c.handleReviewPullRequest(id),
-    openAgentMenu: openMenu,
+    openAgentMenu: (session, x, y, details = []) => openMenu(session, x, y, [...details, ...aboutAgent(session)]),
     toggleWorkers: id => setUnfolded(before => { const next = new Set(before); if (!next.delete(id)) next.add(id); return next; }),
     newAgent: (project, parent) => now.current.addSession(project, parent),
     openBoard: (name, id) => boardAt(name, id), openTicket: (name, ticket, id) => boardAt(name, id, { ticket }), openTalk: (name, thread, id) => boardAt(name, id, { thread: thread?.threadId ?? null }),
