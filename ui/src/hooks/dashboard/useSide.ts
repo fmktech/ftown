@@ -25,6 +25,8 @@ export function useSideState() {
   const [mobileTab, setMobileTab] = useState<SideTab>("sessions");
   const terminalRef = useRef<TerminalHandle>(null);
   const mobileControlRef = useRef<MobileControlBarHandle>(null);
+  /** The field that had the keyboard last in here. */
+  const keyboardAt = useRef<HTMLElement | null>(null);
   /** The terminal and what stands beside it. */
   const workspaceFocusRef = useRef<HTMLDivElement>(null);
 
@@ -42,7 +44,7 @@ export function useSideState() {
     };
   }, []);
 
-  return { openAttention, setOpenAttention, openAttentionId, openAttentionPane, paneItemId, setOpenAttentionPane, mobileTab, setMobileTab, terminalRef, mobileControlRef, workspaceFocusRef, scheduleTerminalRenderAdjustment };
+  return { openAttention, setOpenAttention, openAttentionId, openAttentionPane, paneItemId, setOpenAttentionPane, mobileTab, setMobileTab, terminalRef, mobileControlRef, workspaceFocusRef, keyboardAt, scheduleTerminalRenderAdjustment };
 }
 
 /** What stands beside the terminal of one open agent: the waiting item, the preview, the review and, on a phone, which of them is on screen. */
@@ -103,8 +105,12 @@ export function useSide({ side, sessionId, session, sessions, inbox, inboxRef, i
   });
   const closeReview = useCallback(() => {
     setReviewChoice(previous => ({ ...previous, identity: "" }));
-    requestAnimationFrame(() => { const opener = Array.from(document.querySelectorAll<HTMLButtonElement>('[aria-label="Review pull request"]')).find(element => element.getClientRects().length); opener?.focus(); });
-  }, []);
+    requestAnimationFrame(() => {
+      // The button of this side. On today's page it may also stand outside of it.
+      const seen = (root: ParentNode | null, name: string) => Array.from(root?.querySelectorAll<HTMLButtonElement>(`[aria-label="${name}"]`) ?? []).find(element => element.getClientRects().length && (root !== document || !element.closest("[data-side]")));
+      (seen(workspaceFocusRef.current, "Review pull request") ?? seen(workspaceFocusRef.current, "Pull request") ?? seen(document, "Review pull request"))?.focus();
+    });
+  }, [workspaceFocusRef]);
   useEffect(() => { setReviewChoice(previous => previous.identity && previous.identity !== reviewIdentity ? { ...previous, identity: "" } : previous); }, [reviewIdentity]);
   // Offer the first preview during a session visit. Once the user chooses a tab, publishing or
   // re-registering a preview should only update what's available in the tab bar.
@@ -115,10 +121,16 @@ export function useSide({ side, sessionId, session, sessions, inbox, inboxRef, i
     canAutoSelectPreview.current = false;
     setMobileTab(current => current === "terminal" || current === "overview" ? "preview" : current);
   }, [selectedPreviewKey, previewOpen, isDesktop]);
+  const [previewActivation, setPreviewActivation] = useState(0);
+  /** For an agent that is only about to stand here. */
+  const showPreviewOf = useCallback((agent: Session) => {
+    if (agent.preview && isPreviewDescriptor(agent.preview)) setPreviewDismissed(`${agent.bridgeId}:${agent.id}`, agent.preview, false);
+    setMobileTab("preview"); setPreviewActivation(count => count + 1);
+  }, [setPreviewDismissed, setMobileTab]);
   const setPreviewOpen = useCallback((open: boolean) => {
     if (!selectedPreviewDescriptor) return;
     setPreviewDismissed(selectedPreviewKey, selectedPreviewDescriptor, !open);
-    if (open) setMobileTab(current => current === "sessions" ? current : "preview");
+    if (open) { setMobileTab(current => current === "sessions" ? current : "preview"); setPreviewActivation(count => count + 1); }
   }, [selectedPreviewDescriptor, selectedPreviewKey, setPreviewDismissed]);
   const refitTerminal = useCallback(() => { terminalRef.current?.refit(); }, []);
   const sessionRelaunchLabel = session && !session.loopId
@@ -175,7 +187,7 @@ export function useSide({ side, sessionId, session, sessions, inbox, inboxRef, i
   /** From now on a new preview only changes what the tabs offer. */
   const userChoseTab = useCallback(() => { canAutoSelectPreview.current = false; }, []);
 
-  return { selectedWaitingEntry, paneEntry, onWaitingDraft, selectedPreviewDescriptor, previewOpen, setPreviewOpen, reviewIdentity, reviewOpen, reviewActivation: reviewChoice.activation, setOpenAttentionFront, openReview, closeReview, startReview,
+  return { selectedWaitingEntry, paneEntry, onWaitingDraft, selectedPreviewDescriptor, previewOpen, setPreviewOpen, previewActivation, showPreviewOf, reviewIdentity, reviewOpen, reviewActivation: reviewChoice.activation, setOpenAttentionFront, openReview, closeReview, startReview,
     sessionActivation, attentionMarker, attentionShown, showAttention, hideAttention, clearHiddenAttention, enter, sidePaneOpen, selectedHasChildren, focusAfterMove, userChoseTab, refitTerminal, sessionRelaunchLabel,
     copySheetText, handleMobilePaste, hostPasteAvailable, handleHostPaste, handleMobileSelectText, handleCopySheetClose };
 }

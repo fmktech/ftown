@@ -14,6 +14,8 @@ import { isPreviewDescriptor } from "@/lib/session-preview";
 import { isWithParent } from "@/components/SessionInbox";
 import { reviewIdentityFor, useSideState } from "@/hooks/dashboard/useSide";
 import { useOpenAgent } from "@/hooks/dashboard/useOpenAgent";
+import { addBeside, empty, focused, goTo, NO_SIDES, openAt, otherPlace, park, placeFor, restore, type Place, type Sides } from "@/hooks/dashboard/sides";
+import { useSecondStart } from "@/hooks/dashboard/useSecondStart";
 import { sessionLineage } from "@/lib/session-lineage";
 import { supportsNestedSessionsAndProjectMoves, useBridgeUpdates } from "@/hooks/useBridgeUpdates";
 import { type HomeProject, useProjectDirectory } from "@/hooks/useProjectDirectory";
@@ -80,13 +82,16 @@ export function trackIdleSince(previous: Record<string, string>, activity: Reado
  * The effects for the address and for links stay here, once and in their order.
  */
 export function useDashboardController({ client, connectionStatus, connectionError, userId, token, centrifugoUrl, transport, onDisconnect, workspaceComputers, onConnectWorkspaceBridge, onHurryComputer, workspaceRoster, workspaceEndpointId, workspaceDeviceActions, notice, localMode = false, accountId = null }: DashboardProps, view?: MapView) {
-  const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
+  const [sides, setSides] = useState<Sides>(NO_SIDES);
+  /** The agent with the keyboard: everything that says "the open agent" means this one. */
+  const selectedSessionId = sides.ids[sides.active];
   /** For the agent that the address names. */
-  const [started] = useState(acts), bring = view?.bring;
-  const [usageViewSessionId, setUsageViewSessionId] = useState<string | null>(null);
+  const [started] = useState(acts);
+  const [usageViews, setUsageViews] = useState<readonly (string | null)[]>([null, null]), usageViewSessionId = usageViews[sides.active];
+  const [setUsageLeft, setUsageRight] = useState(() => ([0, 1] as const).map(place => (id: string | null) => setUsageViews(before => before[place] === id ? before : before.map((old, at) => at === place ? id : old))))[0];
   const [selectedBoard, setOpenBoard] = useState<HomeProject | null>(null);
   const [inboxOpen, setInboxOpen] = useState(false);
-  const side = useSideState();
+  const left = useSideState(), right = useSideState(), side = sides.active ? right : left;
   const { setOpenAttention, openAttentionId, openAttentionPane, mobileTab, setMobileTab, terminalRef, scheduleTerminalRenderAdjustment, workspaceFocusRef } = side;
   /** Deep-linked attention id (plus its session hint) waiting to be opened. Read once so a later URL write cannot drop it. */
   const [pendingAttention, setPendingAttention] = useState<{ attentionId: string; sessionHint: string | null; asked?: number } | null>(() => {
@@ -133,7 +138,7 @@ export function useDashboardController({ client, connectionStatus, connectionErr
   // Resize layout when mobile keyboard opens/closes
   useEffect(() => {
     const seen = window.visualViewport, root = rootRef.current;
-    return seen && root ? followVisibleArea(seen, root, () => terminalRef.current?.refit()) : undefined;
+    return seen && root ? followVisibleArea(seen, root, () => { left.terminalRef.current?.refit(); right.terminalRef.current?.refit(); }) : undefined;
   }, []);
 
   const [isDesktop, setIsDesktop] = useState(false);
@@ -143,6 +148,15 @@ export function useDashboardController({ client, connectionStatus, connectionErr
     const handler = (e: MediaQueryListEvent) => setIsDesktop(e.matches);
     mq.addEventListener("change", handler);
     return () => mq.removeEventListener("change", handler);
+  }, []);
+
+  /** Room for two terminals of about 80 letters. */
+  const [wide, setWide] = useState(false);
+  useEffect(() => {
+    const room = window.matchMedia("(min-width: 1280px)"), look = () => setWide(room.matches);
+    look();
+    room.addEventListener("change", look);
+    return () => room.removeEventListener("change", look);
   }, []);
 
   useEffect(() => {
@@ -243,9 +257,25 @@ export function useDashboardController({ client, connectionStatus, connectionErr
   const lockedComputer = workspaceComputers?.find(computer => computer.needsUnlock);
   const openComputers = workspaceComputers?.filter(computer => computer.path);
   const boardComputer = openBoard && workspaceById?.get(openBoard.bridgeId);
+  const names = useRef<[string, string]>(["", ""]);
+  for (const place of [0, 1] as const) {
+    const session = sides.ids[place] && sessions.find(row => row.id === sides.ids[place]);
+    if (session) names.current[place] = session.name || session.prompt?.slice(0, 36) || "The open agent";
+  }
+  /** Agents that are no longer there, and whether the keyboard was with one of them. The other terminal must not get it: letters may still follow. */
+  const [gone, setGone] = useState<{ names: string[]; keyboard: boolean } | null>(null);
+  const leave = useCallback((places: Place[]) => {
+    if (!places.length) return;
+    const at = document.activeElement, { active, ids } = latest.current.sides, inFront = !view?.atMap;
+    // On the map nobody types for them. It is said only when text for one of them is lost.
+    const told = places.filter(place => inFront || transport?.inputWaits?.(ids[place]!)), noneLeft = ids.every((id, place) => !id || places.includes(place as Place));
+    if (view?.Face && told.length) setGone({ names: told.map(place => names.current[place]),
+      keyboard: inFront && (noneLeft || places.some(place => (place === active && (!at || at === document.body)) || !!(place ? right : left).workspaceFocusRef.current?.contains(at))) });
+    setSides(before => places.reduce(empty, before));
+  }, [view?.Face, view?.atMap, transport, left.workspaceFocusRef, right.workspaceFocusRef]);
   useEffect(() => {
-    if (selectedSessionId && !projectSessions.some(session => session.id === selectedSessionId)) setSelectedSessionId(null);
-  }, [projectSessions, selectedSessionId]);
+    leave(([0, 1] as const).filter(place => sides.ids[place] && !projectSessions.some(session => session.id === sides.ids[place])));
+  }, [projectSessions, sides, leave]);
   const { canReply, inbox, inboxRef, waitingCount, openAttentionBySession, jumpIds, describeClosed, replyToInbox, answerInbox, answerChildAttention, dismissChildAttention, replyChildAttention } = useAttentionActions({
     account: accountId ?? userId, sendCommand: rpc.sendCommand, securityRuntime, commandReadyIds, bridges, peerRoutes, bridgeIdentities, sessions, projectSessions, sessionActivity,
     answerSessionAttention, answerAttentionItem, clearSessionAttention, dismissAttentionItem, refreshSessionAttention });
@@ -271,9 +301,12 @@ export function useDashboardController({ client, connectionStatus, connectionErr
   const markInterruptIdle = useCallback((sessionId: string | null, shellType?: ShellType) => {
     if (sessionId && shellType !== "cursor") markSessionIdle(sessionId);
   }, [markSessionIdle]);
-  const open = useOpenAgent({ side, selectedSessionId, sessions, inbox, inboxRef, inboxOpen, isDesktop, describeClosed, previewDismissal, askedBelow: !!view?.Face,
-    offlineBridges, bridgeIdentities, workspaceById, transport, requestStop, retrySession, markInterruptIdle });
-  const { selectedSession, workspacePath, selectedWaitingEntry, setOpenAttentionFront, startReview, clearHiddenAttention, enter, selectedHasChildren, userChoseTab } = open;
+  const shared = { sessions, inbox, inboxRef, inboxOpen, isDesktop, describeClosed, previewDismissal, askedBelow: !!view?.Face,
+    offlineBridges, bridgeIdentities, workspaceById, transport, requestStop, retrySession, markInterruptIdle };
+  const both = [{ ...useOpenAgent({ side: left, selectedSessionId: sides.ids[0], ...shared }), setUsageViewSessionId: setUsageLeft }, { ...useOpenAgent({ side: right, selectedSessionId: sides.ids[1], ...shared }), setUsageViewSessionId: setUsageRight }] as const;
+  const open = both[sides.active];
+  const latest = useRef({ sides, both }); latest.current = { sides, both };
+  const { selectedSession, workspacePath, selectedWaitingEntry, setOpenAttentionFront, selectedHasChildren, userChoseTab } = open;
   const workspaceStatus = openComputers && (openBoard ? `${bridgeIdentities.get(openBoard.bridgeId)?.name || boardComputer?.label || "Home computer"} · ${boardComputer?.path ?? "Not connected"}`
     : selectedSession ? workspacePath ?? "Not connected"
     : openComputers.length === 1 ? openComputers[0].path : "Workspace");
@@ -289,27 +322,85 @@ export function useDashboardController({ client, connectionStatus, connectionErr
     const ownerBridgeId = rawSessions.find((s) => s.id === sessionId)?.bridgeId;
     const ownerOnline = ownerBridgeId !== undefined && (commandReadyIds.has(ownerBridgeId) || (!accountId && activeBridgeIds.has(ownerBridgeId)));
     removeSession(sessionId, onlyIfFinished, ownerOnline);
-    if (selectedSessionId === sessionId) {
-      setSelectedSessionId(null);
-    }
-  }, [removeSession, selectedSessionId, rawSessions, activeBridgeIds, commandReadyIds, accountId]);
+    leave(([0, 1] as const).filter(place => latest.current.sides.ids[place] === sessionId));
+  }, [removeSession, leave, rawSessions, activeBridgeIds, commandReadyIds, accountId]);
 
   const handleCreateSessionOnBridge = useCallback((bridgeId: string) => {
     setSessionDefaults({ bridgeId });
     setShowNewSession(true);
   }, []);
 
-  const handleSelectSession = useCallback((id: string | null) => {
-    setOpenBoard(null);
-    setSelectedSessionId(id);
-    setInboxOpen(false);
-    enter(id);
-    if (id) view?.opened(id);
-  }, [enter, view?.opened]);
+  /** Text that waits for a line belongs to one agent: before another one takes its place the person is asked. */
+  const [replacing, setReplacing] = useState<{ standing: string; close?: boolean; go: () => void } | null>(null);
+  const waits = useCallback((id: string | null) => !!id && !!transport?.inputWaits?.(id), [transport]);
+  const handleSelectSession = useCallback((id: string | null, beside = false, then?: (agent: ReturnType<typeof useOpenAgent>) => void) => {
+    const place = id ? placeFor(latest.current.sides, id, beside) : 0, go = () => {
+      setReplacing(null); setGone(null);
+      setOpenBoard(null);
+      setSides(now => id ? openAt(now, id, beside) : empty(now, now.active));
+      setInboxOpen(false);
+      const agent = latest.current.both[id ? place : latest.current.sides.active];
+      // An agent that is opened gets the keyboard in its terminal.
+      agent.keyboardAt.current = null;
+      agent.enter(id);
+      if (id) view?.opened(id);
+      then?.(agent);
+    };
+    const { ids, active, parked } = latest.current.sides, standing = ids[place];
+    if (id && standing && standing !== id && ids[0] && ids[1] && (place !== active || !parked) && waits(standing)) setReplacing({ standing, go }); else go();
+  }, [view?.opened, waits]);
+  /** `view.bring`, but nothing that comes by itself takes the place of an agent whose text waits. */
+  const Face = view?.Face, viewBring = view?.bring, viewOffer = view?.offerIt;
+  const bring = useCallback((id: string, asked: number) => {
+    if (!viewBring) return true;
+    const { ids, active } = latest.current.sides;
+    if (Face && !ids.includes(id) && waits(ids[active])) { viewOffer?.(id); return false; }
+    return viewBring(id, asked);
+  }, [Face, viewBring, viewOffer, waits]);
+  const closeSide = useCallback((place: Place) => {
+    const standing = latest.current.sides.ids[place];
+    if (!standing) return;
+    const go = () => { setReplacing(null); setSides(now => { const next = empty(now, place); return goTo(next, next.active); }); };
+    if (waits(standing)) setReplacing({ standing, close: true, go }); else go();
+  }, [waits]);
+  const goToSide = useCallback((place: Place) => setSides(now => goTo(now, place)), []);
+  /** By a press in it, or by a focus. The frame's own focus says nothing: Safari gives it to the frame when a button is clicked. */
+  const focusSide = useCallback((place: Place, at: Element, pressed = false) => {
+    if (at.closest("[data-page]") || (!pressed && at === latest.current.both[place].workspaceFocusRef.current)) return;
+    // Only where one types. A button, such as the one that leads back to the map, is no place to come back to.
+    if (!pressed && at.matches("textarea, input, [contenteditable=true], .xterm *")) latest.current.both[place].keyboardAt.current = at as HTMLElement;
+    setSides(now => focused(now, place));
+  }, []);
+  /** After a reload or a step in the browser's history: `first` has the keyboard, `second` stood beside it. Whoever stands somewhere stays there: a terminal that moves gives up its text. */
+  const restoreSides = useCallback((first: string, second: string, place: Place) => {
+    const { ids } = latest.current.sides;
+    if (ids[0] || ids[1]) {
+      // Beside the second one, if that place is free: a third agent may wait there, hidden.
+      handleSelectSession(first, ids.includes(second) && ids.includes(null));
+      if (ids.includes(second)) setSides(now => now.ids.includes(first) ? { ...now, parked: false } : now);
+      return;
+    }
+    setGone(null); setSides(now => restore(now, place ? [null, first] : [first, null], place)); latest.current.both[place].enter(first); view?.opened(first);
+  }, [view?.opened, handleSelectSession]);
+  const besideLater = useCallback((id: string) => setSides(now => addBeside(now, id)), []);
+  const besideId = sides.ids[otherPlace(sides.active)], apart = !Face || !!view?.atMap;
+  // Behind the map only one agent stays open. The other one goes too, as soon as nothing typed for it waits any more.
+  useEffect(() => { if (apart && besideId) setSides(park); }, [apart, besideId]);
+  useEffect(() => {
+    if (!sides.parked || !besideId) return;
+    const look = () => { if (!waits(besideId)) setSides(now => now.parked ? empty(now, otherPlace(now.active)) : now); }, timer = window.setInterval(look, 1_000);
+    look();
+    return () => window.clearInterval(timer);
+  }, [sides.parked, besideId, waits]);
+  /** Two terminals are seen. */
+  const pair = !!Face && wide && !!besideId && !sides.parked;
+  /** A second one can be opened beside the first. */
+  const canBeside = !!Face && isDesktop && wide && !apart && !!selectedSessionId && !pair;
+  const rightStarted = useSecondStart(sides.ids[1], both[0], transport);
 
   const handleHandoff = useCallback(async (sessionId: string, input: { shellType?: string; model?: string; name?: string }) => {
     const asked = acts(), created = await handoffSession(sessionId, input);
-    if (!bring || bring(created.id, asked)) handleSelectSession(created.id);
+    if (bring(created.id, asked)) handleSelectSession(created.id);
     scheduleTerminalRenderAdjustment();
   }, [handoffSession, bring, handleSelectSession, scheduleTerminalRenderAdjustment]);
 
@@ -317,10 +408,8 @@ export function useDashboardController({ client, connectionStatus, connectionErr
     const target = sessions.find(session => session.id === id);
     const identity = reviewIdentityFor(target);
     if (!identity) return;
-    handleSelectSession(id);
-    startReview(identity);
-    requestAnimationFrame(() => workspaceFocusRef.current?.focus());
-  }, [sessions, handleSelectSession, startReview]);
+    handleSelectSession(id, false, agent => { agent.startReview(identity); requestAnimationFrame(() => agent.workspaceFocusRef.current?.focus()); });
+  }, [sessions, handleSelectSession]);
 
   const shownCount = view?.count ?? waitingCount;
   useEffect(() => {
@@ -344,7 +433,7 @@ export function useDashboardController({ client, connectionStatus, connectionErr
           setBoardLinkError("Worker created. Its ticket link could not be confirmed. Open the project board to check the linked sessions.");
         }
       }
-      if (!bring || bring(created.id, asked)) handleSelectSession(created.id);
+      if (bring(created.id, asked)) handleSelectSession(created.id);
       scheduleTerminalRenderAdjustment();
     },
     [createSession, bring, handleSelectSession, scheduleTerminalRenderAdjustment, launchTicket, ticketProject, rpc.sendCommand]
@@ -354,9 +443,11 @@ export function useDashboardController({ client, connectionStatus, connectionErr
     if (!pendingAttention) return;
     const target = attentionLinkTarget({ attentionId: pendingAttention.attentionId, sessionHint: pendingAttention.sessionHint, entries: inbox, sessions });
     if (!target) return;
-    if (view && !view.bring(target.selectSessionId, pendingAttention.asked ?? started)) { setPendingAttention(null); return; }
-    setOpenBoard(null);
-    setSelectedSessionId(target.selectSessionId);
+    if (!bring(target.selectSessionId, pendingAttention.asked ?? started)) { setPendingAttention(null); return; }
+    const { clearHiddenAttention, setOpenAttention, setMobileTab, keyboardAt } = latest.current.both[placeFor(latest.current.sides, target.selectSessionId)];
+    keyboardAt.current = null;
+    setOpenBoard(null); setGone(null);
+    setSides(now => openAt(now, target.selectSessionId));
     view?.opened(target.selectSessionId);
     clearHiddenAttention();
     setInboxOpen(false);
@@ -374,7 +465,7 @@ export function useDashboardController({ client, connectionStatus, connectionErr
       }
     }
     setPendingAttention(null);
-  }, [pendingAttention, inbox, sessions, view, started]);
+  }, [pendingAttention, inbox, sessions, view, started, bring]);
 
   // The awaited item is the selected session's own: its own pane shows it.
   const ownAttentionId = selectedWaitingEntry?.notice.attentionId;
@@ -399,14 +490,17 @@ export function useDashboardController({ client, connectionStatus, connectionErr
     window.history.replaceState(keptMark(), "", `${url.pathname}${url.search}${url.hash}`);
   }, [openAttentionId, selectedSessionId, selectedHasChildren, pendingAttention]);
 
+  const linked = useRef<string | null>(null);
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const attentionInUrl = parseAttentionDeepLink(params.toString()).attentionId;
     // A session-only link (a notification that names no item) still opens that session, then leaves the URL clean.
     if (!attentionInUrl && !pendingAttention) {
-      const sessionId = params.get("session");
+      // The map takes the link out of the address as soon as somebody opens another agent. This one is offered then.
+      const sessionId = linked.current = params.get("session") ?? (Face ? linked.current : null);
       if (sessionId && /^[A-Za-z0-9_-]{1,200}$/.test(sessionId) && rawSessions.some(session => session.id === sessionId)) {
-        if (!view || view.bring(sessionId, started)) handleSelectSession(sessionId);
+        linked.current = null;
+        if (bring(sessionId, started)) handleSelectSession(sessionId);
         const url = new URL(window.location.href);
         url.searchParams.delete("session");
         window.history.replaceState(keptMark(), "", `${url.pathname}${url.search}${url.hash}`);
@@ -422,7 +516,7 @@ export function useDashboardController({ client, connectionStatus, connectionErr
     };
     navigator.serviceWorker?.addEventListener("message", onNotification);
     return () => navigator.serviceWorker?.removeEventListener("message", onNotification);
-  }, [rawSessions, handleSelectSession, pendingAttention, view, started]);
+  }, [rawSessions, handleSelectSession, pendingAttention, bring, started, Face]);
 
   const handleMobileTabSwitch = useCallback((tab: "sessions" | "terminal" | "overview" | "preview" | "review") => {
     if (tab === "sessions" && view?.Face) { view.toMap(); setInboxOpen(false); return; }
@@ -450,7 +544,7 @@ export function useDashboardController({ client, connectionStatus, connectionErr
   }, []);
 
   return {
-    ...open,
+    ...open, both, sides, pair, canBeside, gone, setGone, replacing, setReplacing, waits, closeSide, goToSide, focusSide, restoreSides, besideLater, rightStarted,
     accountId, activeBridgeIds, answerChildAttention, answerInbox, boardLinkError, boards, bridgeIdentities, bridges, canReply, centrifugoUrl,
     changeProjectBridges, clearSessionAttention, client, closeNavigation, commandReadyIds, computerCount, confirmLive, confirmOpen, confirmTarget, confirming,
     connecting, connectionError, connectionStatus, connections, currentComputerIds, describeClosed, directlyReachableBridgeIds, dismissChildAttention,
@@ -462,7 +556,7 @@ export function useDashboardController({ client, connectionStatus, connectionErr
     readyBridges, refreshSessions, renameSession, replyChildAttention, replyToInbox, requestRemove, requestStop, resourcesByBridge, restoreInboxFocusRef, rootRef,
     rpc, securityBridgeId, securityBridges, securityGeneration, securityRuntime, sessionActivity, sessionClipboard, sessionDefaults, sessions, setBoardLinkError,
     setConfirming, setInboxOpen, setInstructionBridge, setLaunchTicket, setModelRoutingBridgeId, setOpenBoard, setSessionDefaults, setSessionParent,
-    setShowBridges, setShowNavigation, setShowNewSession, setShowSecurity, setShowSkills, setShowToken, setShowUserMenu, setUpdateBridgeId, setUsageViewSessionId,
+    setShowBridges, setShowNavigation, setShowNewSession, setShowSecurity, setShowSkills, setShowToken, setShowUserMenu, setUpdateBridgeId,
     showBridges, showNavigation, showNewSession, showSecurity, showSkills, showToken, showUserMenu, stopSession, token, transport, updateBridgeId, updateIds,
     updates, upgradedBridges, userId, userMenuRef, waitingCount, workspaceById, workspaceComputers, workspaceDeviceActions, workspaceEndpointId, workspaceRoster,
     workspaceStatus,

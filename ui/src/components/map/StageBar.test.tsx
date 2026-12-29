@@ -68,7 +68,8 @@ it("shows untrusted text as text", () => {
 
 it("keeps its rules under .m2", () => {
   const css = readFileSync("src/components/map/stage.css", "utf8").replace(/\/\*[^]*?\*\//g, "").replace(/@\w+ \([^)]*\) \{/g, "");
-  for (const [, selectors] of css.matchAll(/([^{}]+)\{/g)) for (const one of selectors.split(",")) expect(one.trim()).toMatch(/^\.m2[ .]/);
+  // `data-side` is on the page only while the map shows two terminals.
+  for (const [, selectors] of css.matchAll(/([^{}]+)\{/g)) for (const one of selectors.split(",")) expect(one.trim()).toMatch(/^(\.m2[ .]|\[data-side)/);
 });
 
 it("says over a terminal what is wrong with other computers, and leads to the map", () => {
