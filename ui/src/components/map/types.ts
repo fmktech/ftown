@@ -66,6 +66,8 @@ export interface MapProject {
 }
 /** A glance at a project's board. All texts are untrusted. */
 export interface MapBoard {
+  /** Whose it is, when two computers have a project of this name. */
+  projectId?: string;
   count: number;
   /** `agents` are the tiles that stand for those who work on it. */
   columns: Array<{ id: string; label: string; count: number; tickets: Array<{ id: string; title: string; at: string; agents: string[] }> }>;
@@ -73,14 +75,13 @@ export interface MapBoard {
   more?: number;
 }
 export interface MapTalk {
+  projectId?: string;
   threadId: string; channelId: string; title: string;
   /** The last two, the newer one below. */
   posts: Array<{ id: string; name: string; text: string; at: string }>;
   /** Somebody answered where the person wrote, and it was not read on this device. */
   answered?: { threadId: string; postId: string };
 }
-/** What the computers said about boards and discussions, by the name of the project. */
-export interface MapGlance { digests: ReadonlyMap<string, ProjectDigest>; /** The two switches of the menu. */ boards: boolean; talks: boolean; now: number; /** Answers that were read, by post. */ read: ReadonlySet<string> }
 
 export interface MapModel {
   projects: MapProject[];
@@ -99,6 +100,9 @@ export interface MapModel {
 }
 
 export interface Box { x: number; y: number; w: number; h: number }
+export type MapDigest = ProjectDigest & { /** Which project of this name: another computer can have one too. */ projectId?: string };
+/** What the computers said about boards and discussions, by the name of the project. */
+export interface MapGlance { digests: ReadonlyMap<string, MapDigest>; /** The two switches of the menu. */ boards: boolean; talks: boolean; now: number; /** Answers that were read, by post. */ read: ReadonlySet<string> }
 export interface MapLayout { areas: ReadonlyMap<string, Box>; tiles: ReadonlyMap<string, Box>; /** By project. */ boards: ReadonlyMap<string, Box>; talks: ReadonlyMap<string, Box>; width: number; height: number }
 /** Position of the surface in the window. A point of the map is at `x * zoom + camera.x`. */
 export interface Camera { x: number; y: number; zoom: number }
@@ -114,10 +118,10 @@ export interface MapActions {
   openAgentMenu: (session: Session, x: number, y: number, /** Lines above the entries. */ details?: readonly string[]) => void;
   toggleWorkers: (sessionId: string) => void;
   newAgent: (project: string, parent?: Session) => void;
-  openBoard: (project: string) => void;
-  openTicket: (project: string, ticketId: string) => void;
+  openBoard: (project: string, projectId?: string) => void;
+  openTicket: (project: string, ticketId: string, projectId?: string) => void;
   /** The whole discussion, or one thread. */
-  openTalk: (project: string, thread?: { channelId?: string; threadId: string }) => void;
+  openTalk: (project: string, thread?: { channelId?: string; threadId: string }, projectId?: string) => void;
   /** Today's "…" menu of a project: settings, its place, hide. */
   openProjectMenu: (project: string, opener: HTMLButtonElement) => void;
   /** Hidden ones are there again. */

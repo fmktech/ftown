@@ -2465,6 +2465,15 @@ describe("the map as the page", () => {
   };
   afterEach(() => { localStorage.clear(); window.history.replaceState(null, ""); });
 
+  it("keeps the place in an open board when its project moves to another computer", async () => {
+    const project = { id: "00000000-0000-4000-8000-0000000000aa", name: "Lantern", bridgeId: "bridge-a", homeRevision: 1 }; state.projects = [project];
+    vi.useFakeTimers({ shouldAdvanceTime: true }); onTestFinished(() => { vi.useRealTimers(); state.projects = null; });
+    useLayout("wide"); await start(); const tab = () => screen.getByRole("button", { name: "Discussion" }).getAttribute("aria-pressed");
+    fireEvent.click(await screen.findByRole("button", { name: "Discussion of Lantern" })); expect(tab()).toBe("true"); const before = document.querySelector(".project-workspace");
+    state.projects = [{ ...project, bridgeId: "bridge-b", homeRevision: 2 }]; await act(() => vi.advanceTimersByTimeAsync(61_000));
+    expect(document.querySelector(".project-workspace")).not.toBe(before); expect(tab()).toBe("true");
+  });
+
   it.each(["wide", "mobile"] as const)("%s: opens an agent and comes back, and the terminal is never made anew", async layout => {
     useLayout(layout);
     const { open } = await start(), terminal = screen.getByTestId("terminal");

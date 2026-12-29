@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { DashboardController } from "@/hooks/dashboard/useDashboardController";
 import { stringSetCodec, usePersistentState } from "@/lib/use-persistent-state";
 import { createDigests, readKept, type Home, type Kept } from "./digests";
-import type { MapGlance } from "./types";
+import type { MapDigest, MapGlance } from "./types";
 
 export const TURN_MS = 60_000;
 /** So long a project has to be in view before anything is asked about it. */
@@ -10,12 +10,12 @@ const LOOKED_MS = 1_000;
 const NONE: ReadonlySet<string> = new Set();
 const typing = () => !!document.activeElement?.matches("input, textarea, select, [contenteditable=true]");
 
-type Known = Pick<DashboardController, "boards" | "updateIds" | "connections" | "rpc" | "transport" | "threadRead" | "setThreadRead">;
+type Known = Pick<DashboardController, "boards" | "updateIds" | "connections" | "rpc" | "transport" | "postsRead">;
 /** Boards and discussions for the map: what was known last at once, and news every minute while somebody looks at it. */
-export function useDigests({ boards, updateIds, connections, rpc, transport, threadRead, setThreadRead }: Known, store: string, /** Nothing covers the map. */ seen: boolean, page: RefObject<HTMLElement | null>) {
+export function useDigests({ boards, updateIds, connections, rpc, transport, postsRead }: Known, store: string, /** Nothing covers the map. */ seen: boolean, page: RefObject<HTMLElement | null>) {
   const [on, setOn] = usePersistentState(`${store}:glance`, { boards: true, talks: true });
   const [read, setRead] = usePersistentState<Set<string>>(`${store}:answers-read`, NONE as Set<string>, stringSetCodec);
-  const [kept, setKept] = useState<ReadonlyMap<string, Kept>>(() => readKept(localStorage.getItem(`${store}:digests`))), [now, setNow] = useState(() => Date.now()), [turns, setTurns] = useState(0);
+  const [kept, setKept] = useState<ReadonlyMap<string, Kept>>(() => readKept(localStorage.getItem(`${store}:digests`))), [now, setNow] = useState(() => Date.now());
   const projects = boards?.projects ?? [], names = JSON.stringify(projects.map(project => project.name));
   /** Since when each project is in view. */
   const inView = useRef(new Map<string, number>());
@@ -57,7 +57,7 @@ export function useDigests({ boards, updateIds, connections, rpc, transport, thr
   useEffect(() => {
     if (!wanted) return;
     const left = new AbortController();
-    const turn = () => { setNow(Date.now()); void digests.turn(left.signal).then(answered => { if (answered) setTurns(count => count + 1); }); };
+    const turn = () => { setNow(Date.now()); void digests.turn(left.signal); };
     // Soon after the map has come, also from a board on which the person may have changed something.
     const soon = window.setTimeout(turn, LOOKED_MS + 500), timer = window.setInterval(turn, TURN_MS), shown = () => { if (!document.hidden) turn(); };
     document.addEventListener("visibilitychange", shown);
@@ -71,21 +71,21 @@ export function useDigests({ boards, updateIds, connections, rpc, transport, thr
     try { localStorage.setItem(`${store}:digests`, JSON.stringify(Object.fromEntries([...kept].filter(([id]) => ids.has(id))))); } catch { /* Then they are asked for anew. */ }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [kept, names, store]);
-  // An answer was read once its thread was open. Those nobody tells of any more are forgotten.
+  // An answer was read when a board has shown it. Those nobody tells of any more are forgotten.
   useEffect(() => {
     const answers = [...kept.values()].flatMap(({ digest }) => digest.answered ?? []);
     if (!answers.length) return;
     setRead(before => {
-      const next = new Set(answers.filter(({ threadId, postId }) => before.has(postId) || threadId === threadRead).map(({ postId }) => postId));
+      const next = new Set(answers.filter(({ threadId, postId, createdAt }) => before.has(postId) || (postsRead.get(threadId) ?? "") >= createdAt).map(({ postId }) => postId));
       return next.size === before.size && [...next].every(id => before.has(id)) ? before : next;
     });
-  }, [kept, threadRead, setRead]);
-  // It stays until the first answer after the board was left: what was read there may be news to the map. A later answer is new again.
-  useEffect(() => { if (turns) setThreadRead(undefined); }, [turns, setThreadRead]);
+  }, [kept, postsRead, setRead]);
 
   const glance = useMemo<MapGlance>(() => {
-    const digests: MapGlance["digests"] = new Map(), shown = digests as Map<string, Kept["digest"]>;
-    for (const { id, name } of projects) { const item = kept.get(id); if (item && !shown.has(name)) shown.set(name, item.digest); }
+    const digests: MapGlance["digests"] = new Map(), shown = digests as Map<string, MapDigest>;
+    // Two computers can have a project of one name: the one with an unread answer, else the one with the latest news.
+    const rank = (digest?: MapDigest) => !digest ? "" : `${digest.answered && !read.has(digest.answered.postId) ? 2 : 1}${[digest.board?.changedAt ?? "", digest.thread?.posts.at(-1)?.createdAt ?? ""].sort()[1]}`;
+    for (const { id, name } of projects) { const item = kept.get(id); if (item && rank(item.digest) > rank(shown.get(name))) shown.set(name, { ...item.digest, projectId: id }); }
     return { digests, ...on, now, read };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [kept, names, on, now, read]);
