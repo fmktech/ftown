@@ -105,6 +105,8 @@ export function useDashboardController({ client, connectionStatus, connectionErr
     const link = parseAttentionDeepLink(window.location.search);
     return link.attentionId ? { attentionId: link.attentionId, sessionHint: link.sessionId } : null;
   });
+  /** The item of a link or a notification that is still loading, and how often the person had done something when they asked for it. */
+  const named = useRef<{ id: string; asked: number } | null>(null);
   const [showBridges, setShowBridges] = useState(false);
   const [placements, setPlacements] = usePersistentState<Array<[string, string[]]>>(`ftown:projectBridges:${accountId ?? userId}`, []);
   const projectBridges = useMemo(() => new Map(placements), [placements]);
@@ -314,7 +316,7 @@ export function useDashboardController({ client, connectionStatus, connectionErr
   const both = [{ ...useOpenAgent({ side: left, selectedSessionId: sides.ids[0], ...shared }), setUsageViewSessionId: setUsageLeft }, { ...useOpenAgent({ side: right, selectedSessionId: sides.ids[1], ...shared }), setUsageViewSessionId: setUsageRight }];
   const open = both[sides.active];
   const latest = useRef({ sides, both }); latest.current = { sides, both };
-  const { selectedSession, workspacePath, selectedWaitingEntry, setOpenAttentionFront, selectedHasChildren, userChoseTab } = open;
+  const { selectedSession, workspacePath, selectedWaitingEntry, setOpenAttentionFront, selectedHasChildren, showAttention } = open;
   const workspaceStatus = openComputers && (openBoard ? `${bridgeIdentities.get(openBoard.bridgeId)?.name || boardComputer?.label || "Home computer"} · ${boardComputer?.path ?? "Not connected"}`
     : selectedSession ? workspacePath ?? "Not connected"
     : openComputers.length === 1 ? openComputers[0].path : "Workspace");
@@ -462,6 +464,7 @@ export function useDashboardController({ client, connectionStatus, connectionErr
     // An item that is not loaded yet may belong to a child that is not listed yet either: keep waiting for it.
     const itemLoaded = inbox.some(entry => entry.notice.attentionId === pendingAttention.attentionId);
     setOpenAttention(target.viaParent || !itemLoaded ? { id: pendingAttention.attentionId, front: true } : null);
+    named.current = itemLoaded ? null : { id: pendingAttention.attentionId, asked: pendingAttention.asked ?? started };
     if (!window.matchMedia("(min-width: 768px)").matches) {
       // The side pane takes over from the Overview as soon as the item is there.
       if (target.viaParent) setMobileTab("overview");
@@ -475,11 +478,14 @@ export function useDashboardController({ client, connectionStatus, connectionErr
     setPendingAttention(null);
   }, [pendingAttention, inbox, sessions, view, started, bring]);
 
-  // The awaited item is the selected session's own: its own pane shows it.
+  // The awaited item is the selected session's own: its own pane shows it. It was asked for by its name, so it comes to the front, unless the person has done something since.
   const ownAttentionId = selectedWaitingEntry?.notice.attentionId;
   useEffect(() => {
-    if (openAttentionId && openAttentionId === ownAttentionId) setOpenAttention(null);
-  }, [openAttentionId, ownAttentionId]);
+    if (!openAttentionId || openAttentionId !== ownAttentionId) return;
+    setOpenAttention(null);
+    if (named.current?.id === ownAttentionId && named.current.asked === acts()) showAttention();
+    named.current = null;
+  }, [openAttentionId, ownAttentionId, showAttention]);
 
   useEffect(() => {
     if (pendingAttention) return;
@@ -528,7 +534,6 @@ export function useDashboardController({ client, connectionStatus, connectionErr
 
   const handleMobileTabSwitch = useCallback((tab: "sessions" | "terminal" | "overview" | "preview" | "review") => {
     if (tab === "sessions" && view?.Face) { view.toMap(); setInboxOpen(false); return; }
-    userChoseTab();
     setInboxOpen(false);
     // Tapped while the item of a link still loads: another view means it is only offered there. SessionWorkspace has the same rule for its tabs.
     if (openAttentionPane === null) setOpenAttentionFront(tab !== "terminal" && tab !== "review");

@@ -21,6 +21,10 @@ export interface StageBarProps {
   onBack?: () => void;
   /** Other agents that wait for the person: the map with its notes is covered now. */
   others?: { count: number; onOpen: () => void };
+  /** What waits of this agent and is not shown yet, because somebody types: only on a phone. */
+  own?: { count: number; onOpen: () => void };
+  /** The preview is new. */
+  previewNew?: boolean;
   /** What is wrong with other computers. The map says it, and is covered now. */
   elsewhere?: Elsewhere;
   /** Only for an agent that has ended. */
@@ -34,7 +38,7 @@ export interface StageBarProps {
 /** `data-page`: a button for the whole page. It stands in the left bar, but pressing it does not make the left side the active one. */
 
 /** The thin bar over an open terminal. */
-export function StageBar({ tile, color, look, now, actions, onBack, others, elsewhere, relaunch, onSplit, keys, onClose }: StageBarProps) {
+export function StageBar({ tile, color, look, now, actions, onBack, others, own, previewNew, elsewhere, relaunch, onSplit, keys, onClose }: StageBarProps) {
   const { session, computer } = tile, path = PATH[computer.path], unsure = computer.path !== "offline" && computer.line ? LINE[computer.line] : null;
   // What the terminal knows of its own line comes first.
   const connection = now.connection ?? unsure ?? path.words, problem = now.problem ?? unsure;
@@ -64,12 +68,13 @@ export function StageBar({ tile, color, look, now, actions, onBack, others, else
         </div>
         {/* It comes and goes: left of the other buttons, with a place kept for it, so that none moves under the finger. */}
         {waiting && <button type="button" {...forPage} className="m2-button m2-stage-others" aria-label={waiting} title={`${waiting}. Open the inbox`} onClick={others.onOpen}><Icon name="inbox" /><b>{count}</b></button>}
+        {own && <button type="button" className="m2-button m2-stage-own" aria-label={`${own.count} open ${own.count === 1 ? "question or message" : "questions or messages"} of ${tile.name}`} title="Waiting for you. Show it" onClick={own.onOpen}><Mark state="asks" /><b>{own.count}</b></button>}
         <button type="button" className="m2-button m2-stage-computer" data-off={away || undefined} aria-label={`${computer.name}, ${connection}`}
           title={[`${computer.name}, ${connection}`, now.tokens].filter(Boolean).join("\n")} onClick={actions.openComputers}>
           <Icon name={unsure ? "test" : path.icon} small /><span>{computer.name}</span>
         </button>
         {relaunch && button("revive", relaunch.label, relaunch.run, "", relaunch.disabled)}
-        {session.preview && button("preview", "Preview", () => actions.openPreview(session.id))}
+        {session.preview && button("preview", previewNew ? "Preview, new" : "Preview", () => actions.openPreview(session.id), previewNew ? "m2-stage-new" : "")}
         {session.pullRequestUrl && button("pr", "Pull request", () => actions.openReview(session.id))}
         {onSplit && button("split", "Put something beside it", onSplit, "m2-stage-split")}
         {button("more", `More about ${tile.name}`, event => { const box = event.currentTarget.getBoundingClientRect(); actions.openAgentMenu(session, box.right, box.bottom, details); }, "m2-stage-more")}

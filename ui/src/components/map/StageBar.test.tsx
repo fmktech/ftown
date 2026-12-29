@@ -101,3 +101,9 @@ it("lets the inbox come and go left of the computer, and the keyboard stays wher
   }
   rerender(bar(0)); expect(names().slice(2)).toEqual(right); expect(document.activeElement).toBe(computer);
 });
+
+it("shows what waits of this agent, and that its preview is new", () => {
+  const onOpen = vi.fn(), s = show({}, { own: { count: 2, onOpen }, previewNew: true });
+  s.press("2 open questions or messages of Search page"); expect(onOpen).toHaveBeenCalledOnce(); s.press("Preview, new"); expect(s.actions.openPreview).toHaveBeenCalledExactlyOnceWith("s1");
+  cleanup(); show(); expect(screen.queryByRole("button", { name: /open question/ })).toBeNull(); expect(screen.getByRole("button", { name: "Preview" })).toBeTruthy();
+});

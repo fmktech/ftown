@@ -7,6 +7,7 @@ import type { usePreviewDismissal } from "@/hooks/usePreviewDismissal";
 import { parsePullRequestUrl } from "@/lib/pull-request-url";
 import { isPreviewDescriptor } from "@/lib/session-preview";
 import { getSessionRelaunchLabel } from "@/lib/session-relaunch";
+import { useTerminalKeys } from "@/hooks/useTerminalKeys";
 import type { Session } from "@/types";
 
 export type SideTab = "sessions" | "terminal" | "overview" | "preview" | "review";
@@ -58,7 +59,7 @@ export function useSide({ side, sessionId, session, sessions, inbox, inboxRef, i
   /** What waits is shown below the terminal, not in the pane beside it. */
   askedBelow?: boolean;
 }) {
-  const { openAttentionPane, setOpenAttention, mobileTab, setMobileTab, terminalRef, workspaceFocusRef, scheduleTerminalRenderAdjustment } = side;
+  const { openAttentionPane, setOpenAttention, setMobileTab, terminalRef, workspaceFocusRef, scheduleTerminalRenderAdjustment } = side;
   const { isDismissed, setPreviewDismissed } = previewDismissal;
   const selectedWaitingEntry = session && !askedBelow ? inbox.find(e => e.session.id === session.id && !isWithParent(e.notice)) ?? null : null;
   // The pane shows one item: a closed one with typed text stays in it before the next item takes the place.
@@ -85,7 +86,9 @@ export function useSide({ side, sessionId, session, sessions, inbox, inboxRef, i
   // The Overview tab exists while the selected session manages children; it shows the same manager view the desktop does.
   const selectedHasChildren = useMemo(() => !!session && childSessionsOf(session, sessions).length > 0, [session, sessions]);
   const moveFocusAfterHideRef = useRef(false);
-  const showAttention = useCallback(() => setAttentionHidden(null), []);
+  /** Counts how often the person asked for the waiting item. Only that brings it in front of a terminal; one that arrives by itself never does. */
+  const [attentionActivation, setAttentionActivation] = useState(0);
+  const showAttention = useCallback(() => { setAttentionHidden(null); setAttentionActivation(count => count + 1); setMobileTab(current => current === "sessions" ? current : "preview"); }, [setMobileTab]);
   const hideAttention = useCallback((moveFocus: boolean) => {
     if (!attentionMarker) return;
     moveFocusAfterHideRef.current = moveFocus;
@@ -112,15 +115,11 @@ export function useSide({ side, sessionId, session, sessions, inbox, inboxRef, i
     });
   }, [workspaceFocusRef]);
   useEffect(() => { setReviewChoice(previous => previous.identity && previous.identity !== reviewIdentity ? { ...previous, identity: "" } : previous); }, [reviewIdentity]);
-  // Offer the first preview during a session visit. Once the user chooses a tab, publishing or
-  // re-registering a preview should only update what's available in the tab bar.
-  const canAutoSelectPreview = useRef(true);
-  useEffect(() => { canAutoSelectPreview.current = true; }, [selectedPreviewKey]);
-  useEffect(() => {
-    if (isDesktop || !previewOpen || !canAutoSelectPreview.current) return;
-    canAutoSelectPreview.current = false;
-    setMobileTab(current => current === "terminal" || current === "overview" ? "preview" : current);
-  }, [selectedPreviewKey, previewOpen, isDesktop]);
+  // A preview that arrives changes no tab: its tab has a mark until somebody looks at it.
+  const previewMark = selectedPreviewDescriptor ? `${selectedPreviewKey}|${selectedPreviewDescriptor.id}` : "";
+  const [previewSeen, setPreviewSeen] = useState("");
+  const previewNew = previewOpen && previewSeen !== previewMark;
+  const onPreviewSeen = useCallback(() => setPreviewSeen(previewMark), [previewMark]);
   const [previewActivation, setPreviewActivation] = useState(0);
   /** For an agent that is only about to stand here. */
   const showPreviewOf = useCallback((agent: Session) => {
@@ -154,16 +153,8 @@ export function useSide({ side, sessionId, session, sessions, inbox, inboxRef, i
   }, []);
   const handleCopySheetClose = useCallback(() => setCopySheetText(null), []);
 
-  // A newly shown item (new item, re-shown item, Inbox page closed) moves a phone from the terminal or the
-  // manager Overview to the side-pane tab. It never leaves the Workspace list or the PR review; entering a
-  // session is handled by enter.
-  const shownAttention = attentionShown ? attentionMarker : null;
-  const previousShownAttention = useRef<string | null>(null);
-  useEffect(() => {
-    const previous = previousShownAttention.current;
-    previousShownAttention.current = shownAttention;
-    if (shownAttention && shownAttention !== previous && !isDesktop && (mobileTab === "terminal" || mobileTab === "overview")) setMobileTab("preview");
-  }, [shownAttention, isDesktop, mobileTab]);
+  // On a phone with the map, lines and tabs come and go only while the terminal does not have the keyboard: its size stays while somebody types.
+  const { typing, release } = useTerminalKeys(workspaceFocusRef, askedBelow && !isDesktop);
 
   const clearHiddenAttention = useCallback(() => { setSessionActivation(count => count + 1); setAttentionHidden(null); }, []);
   /** Opens the side for another agent, or for none. */
@@ -184,10 +175,8 @@ export function useSide({ side, sessionId, session, sessions, inbox, inboxRef, i
     setMobileTab("review");
   }, [setMobileTab]);
   const focusAfterMove = useCallback(() => { moveFocusAfterHideRef.current = true; }, []);
-  /** From now on a new preview only changes what the tabs offer. */
-  const userChoseTab = useCallback(() => { canAutoSelectPreview.current = false; }, []);
 
   return { selectedWaitingEntry, paneEntry, onWaitingDraft, selectedPreviewDescriptor, previewOpen, setPreviewOpen, previewActivation, showPreviewOf, reviewIdentity, reviewOpen, reviewActivation: reviewChoice.activation, setOpenAttentionFront, openReview, closeReview, startReview,
-    sessionActivation, attentionMarker, attentionShown, showAttention, hideAttention, clearHiddenAttention, enter, sidePaneOpen, selectedHasChildren, focusAfterMove, userChoseTab, refitTerminal, sessionRelaunchLabel,
+    sessionActivation, attentionMarker, attentionShown, showAttention, hideAttention, clearHiddenAttention, enter, sidePaneOpen, selectedHasChildren, focusAfterMove, attentionActivation, previewNew, onPreviewSeen, typing, releaseTyping: release, refitTerminal, sessionRelaunchLabel,
     copySheetText, handleMobilePaste, hostPasteAvailable, handleHostPaste, handleMobileSelectText, handleCopySheetClose };
 }

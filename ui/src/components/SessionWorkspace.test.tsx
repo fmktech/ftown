@@ -992,14 +992,15 @@ it.each(layouts)('$layout: a session without preview opens the pane on its waiti
   else expect(screen.getByTestId('terminal-node').parentElement?.hidden).toBe(false);
 });
 
-it.each(layouts)('$layout: an item arriving while the session is open switches the pane to it and leaves focus in the terminal', ({ width }) => {
+it.each(layouts)('$layout: an item arriving while the session is open is shown beside the terminal, never over it, and leaves focus there', ({ width }) => {
   resizeTo(width);
   const { set } = mountPane({ session: previewOf('a.html') });
   const terminal = screen.getByTestId('terminal-node');
   if (width < 640) fireEvent.click(screen.getByRole('tab', { name: 'Terminal' }));
   terminal.focus();
   set({ session: previewOf('a.html'), entry: itemFor('a') });
-  expect(waitingRegion()).toBeTruthy();
+  expect(!!waitingRegion()).toBe(width >= 640);
+  expect(terminal.parentElement?.hidden).toBe(false);
   expect(screen.queryByRole('region', { name: 'Session preview' })).toBeNull();
   expect(document.activeElement).toBe(terminal);
 });
@@ -1208,7 +1209,8 @@ it('wide: a new item is shown after the owner moved to a file, but not after mov
   expect(waitingRegion()).toBeNull();
 });
 
-it('compact: a new item is shown after the owner moved to the Terminal tab, the same item is not forced back', () => {
+// Until 0.30.155 a new item came to the front here. It covered what somebody was typing, so in a narrow window it only marks its tab now.
+it('compact: a new item stays behind the Terminal tab, with a number on its own tab', () => {
   resizeTo(500);
   const { set } = mountPane({ entry: itemFor('a') });
   const tabs = () => within(screen.getByRole('tablist', { name: 'Session view' }));
@@ -1217,7 +1219,9 @@ it('compact: a new item is shown after the owner moved to the Terminal tab, the 
   set({ entry: itemFor('a', 'Message a, edited') });
   expect(tabs().getByRole('tab', { name: 'Terminal' }).getAttribute('aria-selected')).toBe('true');
   set({ entry: itemFor('b') });
-  expect(tabs().getByRole('tab', { name: 'Waiting' }).getAttribute('aria-selected')).toBe('true');
+  expect(tabs().getByRole('tab', { name: 'Terminal' }).getAttribute('aria-selected')).toBe('true');
+  expect(tabs().getByRole('tab', { name: 'Waiting' }).textContent).toBe('Waiting1');
+  fireEvent.click(tabs().getByRole('tab', { name: 'Waiting' }));
   expect(within(waitingRegion()!).getByText('Message b')).toBeTruthy();
 });
 

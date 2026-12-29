@@ -20,6 +20,10 @@ export interface AnswerBandProps {
   onAnswer: (entry: InboxEntry, answers: AttentionAnswerEntry[]) => Promise<AttentionAnswerSubmitResult>;
   /** What the agent wants from the person, by its card. It stands here only while nothing is open of it. */
   waits?: { kind: "review" | "question"; text: string; onDismiss: () => void };
+  /** Somebody types into this terminal on a phone, so nothing here may change its size: the line keeps its place ("line"), or does not come yet ("none"). */
+  hold?: "line" | "none";
+  /** Goes up when the person asks for what waits: it opens. */
+  asked?: number;
   /** Puts the keyboard back into the terminal. */
   onTerminal: () => void;
 }
@@ -28,7 +32,7 @@ export interface AnswerBandProps {
  * The open question of the agent in the terminal: one line below it. It opens only when asked, and then lies over the terminal,
  * so that neither what is typed nor the size of the terminal changes. Shown again for another agent it is one line.
  */
-export function AnswerBand({ sessionId, entries, look, describeClosed, onDismiss, onReply, onAnswer, waits, onTerminal }: AnswerBandProps) {
+export function AnswerBand({ sessionId, entries, look, describeClosed, onDismiss, onReply, onAnswer, waits, hold, asked = 0, onTerminal }: AnswerBandProps) {
   const { kept, onDraft } = useKeptDrafts(entries, describeClosed);
   const all = [...entries, ...kept.filter(entry => entry.session.id === sessionId)];
   // By the item and not by the agent: when it is gone the line is folded, and the next question does not open by itself.
@@ -57,13 +61,24 @@ export function AnswerBand({ sessionId, entries, look, describeClosed, onDismiss
     const observer = new ResizeObserver(showSend); observer.observe(panel.current);
     return () => observer.disconnect();
   }, [open, itemKey]);
-  const said = result?.sessionId === sessionId ? result.message : null;
+  const lastAsked = useRef(asked);
+  useEffect(() => { if (lastAsked.current === asked) return; lastAsked.current = asked; if (itemKey) { setOpened(itemKey); setChosen(itemKey); } }, [asked, itemKey]);
+  const now = result?.sessionId === sessionId ? result.message : null, before = useRef(now);
+  if (!hold) before.current = now;
+  const said = hold ? before.current : now;
+  const only = said ? <div className="m2 m2-band-host" data-look={look}><p className="m2-band-result" role="status">{said}</p></div> : null;
+  if (hold === "none") return only;
+  // It was answered elsewhere while somebody types here.
+  if (hold && !entry && !waits) return <section className="m2 m2-band-host" data-look={look} aria-label="Closed">
+    {said && <p className="m2-band-result" role="status">{said}</p>}
+    <div className="m2-band" data-kind="parent"><p className="m2-band-text">This is closed.</p></div>
+  </section>;
   if (!entry && waits) return <section className="m2 m2-band-host" data-look={look} aria-label={`Open ${waits.kind}`}>
     {said && <p className="m2-band-result" role="status">{said}</p>}
     <div className="m2-band" data-kind={waits.kind}><Mark state={waits.kind === "review" ? "review" : "asks"} /><p className="m2-band-text" title={waits.text}>{waits.text}</p>
       <button type="button" className="m2-button m2-band-open" aria-label={`Dismiss the ${waits.kind}`} onClick={() => { waits.onDismiss(); onTerminal(); }}>Dismiss</button></div>
   </section>;
-  if (!entry) return said ? <div className="m2 m2-band-host" data-look={look}><p className="m2-band-result" role="status">{said}</p></div> : null;
+  if (!entry) return only;
 
   const { notice } = entry, withParent = isWithParent(notice), question = !!notice.prompt;
   const text = notice.prompt?.questions[0]?.question ?? (notice.message || notice.title);
