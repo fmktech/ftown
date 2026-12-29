@@ -81,11 +81,11 @@ jobs:
       # The bridge suite fails under CI when tmux is missing (opencode launch
       # proof); macOS runners do not preinstall it.
       - name: Install tmux
-        run: command -v tmux >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 brew install tmux
+        run: command -v tmux >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 bash scripts/ci/again.sh brew install tmux
       - name: Bridge unit tests
         working-directory: bridge
         run: |
-          npm ci
+          bash "$GITHUB_WORKSPACE/scripts/ci/again.sh" npm ci
           npm run build
           npm test
       # The steps below check other things, so they also run after a failure.
@@ -93,7 +93,7 @@ jobs:
         if: ${{ !cancelled() }}
         working-directory: ui
         run: |
-          npm ci
+          bash "$GITHUB_WORKSPACE/scripts/ci/again.sh" npm ci
           npm test
       - uses: actions/setup-node@v4
         if: ${{ !cancelled() }}
@@ -103,7 +103,7 @@ jobs:
         if: ${{ !cancelled() }}
         working-directory: bridge
         run: |
-          npm ci --ignore-scripts
+          bash "$GITHUB_WORKSPACE/scripts/ci/again.sh" npm ci --ignore-scripts
           npm run build
       - name: Build twice, sign, install, enroll and open the dashboard
         if: ${{ !cancelled() }}
