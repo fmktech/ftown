@@ -48,7 +48,7 @@ export interface MenuProps {
   workers: "folded" | "shown";
   /** Today's switches: copying, notifications. */
   settings?: ReactNode;
-  /** "Return to computers", "Disconnect", "Forget this browser". */
+  /** "Return to computers", "Disconnect", "Disconnect and clear saved data". */
   leaveLabel: string;
   actions: MenuActions;
   onClose: () => void;

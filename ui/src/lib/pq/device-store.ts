@@ -12,7 +12,7 @@ import {
   type DeviceSigning,
 } from "./device-signer";
 import { loadPageWasm, WasmLoadError, type FtownTls } from "./wasm";
-import { forgetTypedNotes } from './typed-notes';
+import { clearAccount, clearShared } from '../account-storage';
 
 export const DEVICE_DATABASE = "ftown-workspace-pq";
 export const DEVICE_DATABASE_VERSION = 1;
@@ -285,20 +285,26 @@ export async function updateDevice(workspaceId: string, update: DeviceUpdate, wa
   });
 }
 
-/** Removes the device and its roster (including any quarantine marker) for the current app context. */
-export async function deleteDevice(workspaceId: string): Promise<void> {
+/**
+ * Removes the device and its roster (including any quarantine marker) for the current app context, and what is saved for the workspace.
+ * The installed app and a browser tab can share that: while the other one still has a device, it stays. `shared`: also what all workspaces share.
+ */
+export async function deleteDevice(workspaceId: string, shared = false): Promise<void> {
   assertWorkspaceId(workspaceId);
   const key = deviceKey(workspaceId, appContext());
-  await withDatabase(async db => {
+  const left = await withDatabase(async db => {
     const transaction = db.transaction([DEVICES, ROSTERS], "readwrite");
     const done = transactionDone(transaction);
     transaction.objectStore(DEVICES).delete(key);
     transaction.objectStore(ROSTERS).delete(key);
+    const keys = transaction.objectStore(DEVICES).getAllKeys();
     await done;
+    return keys.result as string[];
   });
   forgetLocalWays();
   forgetSeen();
-  forgetTypedNotes(workspaceId);
+  if (!left.some(other => other.startsWith(`${workspaceId}:`))) clearAccount(workspaceId);
+  if (shared) clearShared();
 }
 
 export type ListedDevice = { workspaceId: string; ok: true; device: StoredDevice } | { workspaceId: string; ok: false; error: string };

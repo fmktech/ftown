@@ -43,6 +43,8 @@ export interface DashboardProps {
    *  useTerminal once the terminal component is wired to it. */
   transport: TerminalTransportApi | null;
   onDisconnect: () => void;
+  /** What `onDisconnect` does, in the menu. */
+  leaveLabel?: string;
   localMode?: boolean;
   workspaceComputers?: readonly WorkspaceComputer[];
   onConnectWorkspaceBridge?: (bridgeId: string) => void;
@@ -81,7 +83,7 @@ export function trackIdleSince(previous: Record<string, string>, activity: Reado
  * Everything the page knows and can do, for every view of it: computers, sessions, what waits, the open agent and the dialogs.
  * The effects for the address and for links stay here, once and in their order.
  */
-export function useDashboardController({ client, connectionStatus, connectionError, userId, token, centrifugoUrl, transport, onDisconnect, workspaceComputers, onConnectWorkspaceBridge, onHurryComputer, workspaceRoster, workspaceEndpointId, workspaceDeviceActions, notice, localMode = false, accountId = null }: DashboardProps, view?: MapView) {
+export function useDashboardController({ client, connectionStatus, connectionError, userId, token, centrifugoUrl, transport, onDisconnect, leaveLabel = "Disconnect", workspaceComputers, onConnectWorkspaceBridge, onHurryComputer, workspaceRoster, workspaceEndpointId, workspaceDeviceActions, notice, localMode = false, accountId = null }: DashboardProps, view?: MapView) {
   const [sides, setSides] = useState<Sides>(NO_SIDES);
   /** The agent with the keyboard: everything that says "the open agent" means this one. */
   const selectedSessionId = sides.ids[sides.active];
@@ -552,7 +554,7 @@ export function useDashboardController({ client, connectionStatus, connectionErr
     connecting, connectionError, connectionStatus, connections, currentComputerIds, describeClosed, directlyReachableBridgeIds, dismissChildAttention,
     dismissSessionBlock, executeSecurity, focusOpenedSessionRef, handleCloneSession, handleCreateSession, handleCreateSessionOnBridge, handleHandoff,
     handleMobileTabSwitch, handleRemoveSession, handleReorderSessions, handleReviewPullRequest, handleSelectSession, hasBridges, idleSince, inbox, inboxOpen,
-    inboxTriggerRef, instructionBridge, isDesktop, jumpIds, lastActivity, listing, localMode, lockedComputer, missingLists, modelRoutingBridgeId,
+    inboxTriggerRef, instructionBridge, isDesktop, jumpIds, lastActivity, leaveLabel, listing, localMode, lockedComputer, missingLists, modelRoutingBridgeId,
     navigationButtonRef, navigationRef, notice, offlineBridges, onConnectWorkspaceBridge, onDisconnect, onHurryComputer, onlineComputers, openAttentionBySession,
     openBoard, openInboxFromNotification, openSecurity, peerLastSeen, peerRoutes, projectBridges, projectDirectory, projectGroups, projectOf, projectSessions, shownInbox,
     readyBridges, refreshSessions, renameSession, replyChildAttention, replyToInbox, requestRemove, requestStop, resourcesByBridge, restoreInboxFocusRef, rootRef,

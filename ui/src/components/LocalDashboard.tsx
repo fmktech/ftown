@@ -1,7 +1,10 @@
 "use client";
 
+import { clearAccount, clearShared } from "@/lib/account-storage";
+import { ClearSavedDialog } from "./ClearSavedDialog";
 import { preloadMap } from "@/lib/map-loader";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { Dashboard } from "./Dashboard";
 import { LoopbackPeer } from "@/lib/direct-transport/loopback-peer";
 import { HybridTerminalTransport } from "@/lib/direct-transport/hybrid-terminal-transport";
@@ -35,13 +38,27 @@ export function LocalDashboard({ workspacePeer, onWorkspaceDisconnect }: { works
   const [runtime, setRuntime] = useState<Runtime | null>(null);
   const [accountBridge, setAccountBridge] = useState(false);
   const [connected, setConnected] = useState(true);
+  const [asking, setAsking] = useState(false);
   const active = useRef<Runtime | null>(null);
   const attempt = useRef<AbortController | null>(null);
   const disconnect = useCallback(() => {
     attempt.current?.abort();
     if (active.current) { active.current.transport.dispose(); active.current.client.close(); active.current.security.dispose(); }
-    active.current = null; setRuntime(null); setBusy(false);
+    active.current = null; setRuntime(null); setBusy(false); setAsking(false);
   }, []);
+  /** First the dashboard leaves the page: it would save its lists again. The browser's key stays, so the computer need not approve it anew. */
+  const clearAndLeave = useCallback((shared: boolean) => {
+    const left = active.current;
+    if (!left) return;
+    flushSync(disconnect);
+    try {
+      clearAccount(left.client.boot.userId);
+      if (shared) clearShared();
+      forgetDevice(left.device.port);
+    } catch (failure) { setError((failure as Error).message); return; }
+    // The new page has nothing in its memory either.
+    window.location.replace(window.location.pathname);
+  }, [disconnect]);
   const connect = useCallback(async (device: LocalDevice, signal: AbortSignal, save = true) => {
     // Workspace unlock supplies the verified endpoint for the selected gateway.
     const boot: BrowserBootstrap = workspacePeer ? {
@@ -99,8 +116,12 @@ export function LocalDashboard({ workspacePeer, onWorkspaceDisconnect }: { works
     finally { if (!controller.signal.aborted) setBusy(false); }
   }
   if (accountBridge && !runtime) return <AccountManagedComputer onBack={() => { attempt.current?.abort(); setAccountBridge(false); setBusy(false); setError(null); }} />;
-  if (runtime) return <Dashboard client={runtime.client} connectionStatus={connected ? "connected" : "connecting"} connectionError={error}
-    userId={runtime.client.boot.userId} token={""} centrifugoUrl={""} transport={runtime.transport} onDisconnect={onWorkspaceDisconnect ?? disconnect} localMode />;
+  if (runtime) return <><Dashboard client={runtime.client} connectionStatus={connected ? "connected" : "connecting"} connectionError={error}
+    userId={runtime.client.boot.userId} token={""} centrifugoUrl={""} transport={runtime.transport} onDisconnect={onWorkspaceDisconnect ?? (() => setAsking(true))}
+    leaveLabel={onWorkspaceDisconnect ? undefined : "Disconnect and clear saved data"} localMode />
+    {asking && <ClearSavedDialog title="Disconnect and clear saved data?" onConfirm={clearAndLeave} onClose={() => setAsking(false)}
+      text="Boards, project lists and sessions that this browser saved for all computers opened on this page. The computer still knows this browser." />}
+  </>;
   if (workspacePeer) return <main className="flex min-h-dvh items-center justify-center bg-[var(--bg-base)] p-4">
     <section className="w-full max-w-md space-y-4 rounded-xl border border-[var(--border-muted)] bg-[var(--bg-surface)] p-6">
       <h1 className="text-xl font-semibold">Workspace gateway</h1>

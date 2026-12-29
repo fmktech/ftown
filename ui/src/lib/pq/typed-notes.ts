@@ -61,9 +61,6 @@ function runsOf(sent: OpenInput['sent']): Note['runs'] {
   return runs;
 }
 
-/** This browser no longer belongs to the workspace. */
-export function forgetTypedNotes(workspaceId: string): void { for (const key of keys(`${PREFIX}${workspaceId}:`)) remove(key); }
-
 /** Writes the notes of this page's own writers. All is counted anew each time: input changes its state in many ways. */
 export class OwnNotes {
   private readonly held = new Map<string, { got: boolean; free(): void }>();
