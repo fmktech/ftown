@@ -103,9 +103,13 @@ test("a reload brings both back, and what is typed while the right one opens rea
   });
 });
 
-/** These shells leave no exit code behind, so the button says "Retry" here. */
-const rerun = (page: Page) => page.getByRole("button", { name: /^(Rerun|Retry)/ }).filter({ visible: true }).first().click({ timeout: 45_000 });
-const exit = async (page: Page, name: string) => { await page.keyboard.type("exit\n"); await expect.poll(() => text(page, name), { timeout: 45_000 }).toBe("[exited]"); };
+const again = (page: Page) => page.getByRole("button", { name: /^Rerun/ }).filter({ visible: true }).first();
+const rerun = (page: Page) => again(page).click({ timeout: 45_000 });
+/** The program has ended, and its last words are there. */
+const exit = async (page: Page, name: string) => {
+  await page.keyboard.type("echo last-$((40+2)); exit\n");
+  await expect(again(page)).toBeVisible({ timeout: 45_000 }); await expect.poll(() => text(page, name), { timeout: 45_000 }).toContain("last-42");
+};
 const waiting = (page: Page, name: string) => side(page, name).getByTestId("held-input");
 
 test("after Rerun the keyboard is in the new terminal of that side, on the map and on today's page", async ({ page }) => {
@@ -137,7 +141,7 @@ test("typed after Rerun before the page has signed on to the new program: it wai
     const id = await waitForSessionId(plum), screen = async () => ((await bridgeApiFetch("GET", `/api/sessions/${id}/screen`)).body as { lines: string[] }).lines.join("").trim();
     await line.hold(); await rerun(page);
     // The new program has its prompt at the computer, and the page knows nothing of it.
-    await expect.poll(screen, { timeout: 45_000 }).toMatch(/\$$/); expect(await text(page, plum)).toBe("[exited]");
+    await expect.poll(screen, { timeout: 45_000 }).toMatch(/\$$/); expect(await text(page, plum)).toContain("last-42");
     await into(page, plum); await hasKeyboard(page, plum); await page.keyboard.type("echo kept-$((40+2))\n");
     await line.release();
     await expect(waiting(page, plum)).toContainText("20 characters not sent", { timeout: 45_000 }); await prompt(page, plum);

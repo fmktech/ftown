@@ -194,7 +194,9 @@ test('Ctrl-Z does not stop a program that is not in a shell with jobs, Ctrl-C en
 
 for (const [name, kill] of [['zsh', '$$'], ['fish', '$fish_pid']] as const) {
   const file = (process.env.PATH ?? '').split(':').map(dir => join(dir, name)).find(path => existsSync(path));
-  test(`with ${name} as the login shell too, the last sentence stays and the end is told`, { ...options, skip: options.skip || (file ? false : `${name} is not installed`) }, async t => {
+  // The login shell of a Mac: there this has to run.
+  const needed = name === 'zsh' && process.platform === 'darwin' && process.env.CI === 'true';
+  test(`with ${name} as the login shell too, the last sentence stays and the end is told`, { ...options, skip: options.skip || (file || needed ? false : `${name} is not installed`) }, async t => {
     const { bridge, sessions } = await tmuxOfItsOwn(t);
     __setSessionShellResolverForTest(() => ({ file: file!, kind: name })); t.after(() => __resetSessionShellResolverForTest());
     for (const [last, end] of [['exit 0', 'complete'], ['exit 3', 'Process exited with code 3'], [`kill -9 ${kill}`, 'Process ended by SIGKILL']]) {
