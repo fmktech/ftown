@@ -139,6 +139,8 @@ export interface TerminalTransportApi {
   inputWaits?(sessionId: string): boolean;
   /** A terminal on the page has no screen yet, though its computer is connected. */
   isOpening?(): boolean;
+  /** `quiet`: every terminal on the page stands and nobody types there. Anything else: it was not so within its time, or the call was ended. */
+  quiet?(signal: AbortSignal): Promise<string>;
   sendHeld?(sessionId: string): void;
   discardHeld?(sessionId: string): void;
   /** Input was typed while the computer was offline and not attached: `getInputNotice` returns it from now on. */

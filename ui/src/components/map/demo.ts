@@ -1,8 +1,9 @@
 import type { SessionActivity } from "@/hooks/useAllSessionEvents";
 import type { Session, SessionCard } from "@/types";
 import type { InboxEntry } from "../SessionInbox";
+import type { ProjectDigest } from "../../../../bridge/src/project-digest-protocol";
 import { keepColors } from "./model";
-import type { MapComputer, MapInput } from "./types";
+import type { MapComputer, MapGlance, MapInput } from "./types";
 
 /* Invented agents for tests and pictures. Never real names. Not part of the page: nothing but tests and the preview may import it. */
 const NOW = Date.parse("2026-12-28T13:20:00Z");
@@ -55,6 +56,21 @@ export function smallDemo(): Demo {
   ask("l2", "May I drop the old map format?", ["Yes", "Keep it for one release"], true);
   finished("k3", "Bigger buttons is merged and live.");
   return demo;
+}
+
+/** What the computers say about boards and discussions on that day: much in Lantern, an answer for the person in Tidepool, nothing new in Kiosk. */
+export function demoGlance(more: Partial<MapGlance> = {}): MapGlance {
+  const columns = (...counts: number[]) => ["Backlog", "In progress", "Blocked", "Review", "Done"].map((label, index) => ({ id: label.toLowerCase().replace(" ", "_"), label, count: counts[index] }));
+  const digests: Array<[string, ProjectDigest]> = [
+    ["Lantern", { board: { ticketCount: 14, changedAt: at(6), columns: columns(5, 3, 1, 1, 4), tickets: [
+      { id: "t-1", title: "Albums without a date", column: "in_progress", changedAt: at(6), sessionIds: ["l1"] }, { id: "t-2", title: "Maps are gone after an update", column: "in_progress", changedAt: at(21), sessionIds: ["l2"] },
+      { id: "t-3", title: "Icons for the settings page", column: "review", changedAt: at(48), sessionIds: ["l3"] }] },
+      thread: { id: "th-1", channelId: "general", title: "Who changes the search index?", posts: [{ id: "p-1", text: "I wait until the albums are read.", author: { name: "Offline maps" }, createdAt: at(34) }, { id: "p-2", text: "Done in ten minutes, then it is yours. Please keep the old field for one release.", author: { name: "Photo import" }, createdAt: at(11) }] } }],
+    ["Tidepool", { board: { ticketCount: 6, changedAt: at(9 * 60), columns: columns(3, 1, 0, 1, 1), tickets: [] },
+      thread: { id: "th-2", channelId: "general", title: "Tone of the website", posts: [{ id: "p-3", text: "Short and friendly, no jokes.", author: { name: "User" }, createdAt: at(64) }, { id: "p-4", text: "All three pages follow that now. The page about spring tides is longer than the others, is that fine?", author: { name: "Website texts" }, createdAt: at(18) }] }, answered: { threadId: "th-2", postId: "p-4", createdAt: at(18) } }],
+    ["Kiosk", { board: { ticketCount: 9, changedAt: at(26 * 60), columns: columns(4, 2, 0, 0, 3), tickets: [] }, thread: { id: "th-3", channelId: "general", title: "Paper sizes", posts: [{ id: "p-5", text: "Both printers can do 80 mm.", author: { name: "Receipt printer" }, createdAt: at(27 * 60) }] } }],
+  ];
+  return { digests: new Map(digests), boards: true, talks: true, now: NOW, read: new Set(), ...more };
 }
 
 /** 60 agents in 8 projects, for speed and for a full map. The same every time. */
