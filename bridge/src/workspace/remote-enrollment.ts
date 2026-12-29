@@ -13,7 +13,7 @@ import {
   decodeSignalBytes, exactRecord, MAX_RENDEZVOUS_REQUEST_BYTES, newSignalId, parseSignal, rendezvousCapabilityDigest,
   rendezvousNamespace, SIGNAL_TTL_MS, signalId, type SignalFrame,
 } from './rendezvous-wire.js';
-import { openRemoteEnrollmentTls, remoteEnrollmentPeer } from './remote-enrollment-peer.js';
+import { noDirectPath, openRemoteEnrollmentTls, remoteEnrollmentPeer } from './remote-enrollment-peer.js';
 import { REMOTE_INVITE_PATH, REMOTE_INVITE_TTL_MS, remoteBrokerOrigin, type RemoteInviteSignal } from './remote-enrollment-signal.js';
 
 const maxFileBytes = 16 * 1024;
@@ -190,9 +190,7 @@ async function poll(
   }
 }
 
-const directTimeout = (publicIce?: boolean) => new Error(publicIce
-  ? 'No direct path. Use a private VPN or try again from another network.'
-  : 'No direct path. Public ICE is disabled. Use a private VPN or opt in on both devices.');
+const directTimeout = (publicIce?: boolean) => new Error(noDirectPath(publicIce));
 
 async function awaitChannel(peer: ReturnType<typeof remoteEnrollmentPeer>, signal: AbortSignal, publicIce?: boolean) {
   const deadline = new AbortController();
@@ -339,7 +337,7 @@ export async function joinRemoteWorkspace(dir: string, file: string, options: Na
     const description = openRendezvousDescription(invite.workspaceId, answer, keys.privateKey, signingKey(writer));
     if (!description || description.pairId !== pairId || answer.expiresAt !== offer.expiresAt)
       throw new Error('Remote writer signal authentication failed');
-    peer.pc.setRemoteDescription(description.sdp, 'answer');
+    peer.accept(description.sdp);
     connection = await openRemoteEnrollmentTls(await awaitChannel(peer, signal, options.publicIce), local, writer.fingerprint256, false, signal);
     const { wire, closed } = connection;
     const snapshot = await joinNativeWorkspaceWithTransport(dir, invite, invite.secret, async (route, body) => {

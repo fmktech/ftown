@@ -31,9 +31,25 @@ function held(channel: DataChannel): LinkDataChannel {
   };
 }
 
-export function remoteEnrollmentPeer(name: string, server: boolean, publicIce: boolean, signal: AbortSignal) {
+export const noDirectPath = (publicIce?: boolean): string => publicIce
+  ? 'No direct path. Use a private VPN or try again from another network.'
+  : 'No direct path. Public ICE is disabled. Use a private VPN or opt in on both devices.';
+
+/**
+ * A path was found, and the connection ended before anything went over it. libdatachannel 0.24.6 does that to a few connections in
+ * 10,000 (paullouisageneau/libdatachannel#1657 and #1672). To be removed with a node-datachannel that contains 0.24.9 or newer, together
+ * with the new invitation in remote-enrollment.test.ts, which waits for exactly these words.
+ */
+export const CONNECTION_BROKE = 'The connection broke while it was being set up. Please invite again.';
+
+type EnrollmentConnection = Pick<PeerConnection, 'onStateChange' | 'onIceStateChange' | 'onDataChannel' | 'createDataChannel' | 'localDescription'
+  | 'onGatheringStateChange' | 'gatheringState' | 'setRemoteDescription' | 'state' | 'close'>;
+
+export function remoteEnrollmentPeer(name: string, server: boolean, publicIce: boolean, signal: AbortSignal,
+  connect: () => EnrollmentConnection = () => new PeerConnection(channelName + '-' + name, { iceServers: publicIce ? [...STUN_SERVERS] : [] })) {
   signal.throwIfAborted();
-  const pc = new PeerConnection(channelName + '-' + name, { iceServers: publicIce ? [...STUN_SERVERS] : [] });
+  const pc = connect();
+  let pathFound = false;
   let dc: DataChannel | undefined;
   let carrier: Duplex | undefined;
   let abortGather: (() => void) | undefined;
@@ -49,9 +65,9 @@ export function remoteEnrollmentPeer(name: string, server: boolean, publicIce: b
     pc.close();
   };
   const channel = new Promise<Duplex>((resolve, reject) => {
-    abortOpen = () => reject(new Error(publicIce
-      ? 'No direct path. Use a private VPN or try again from another network.'
-      : 'No direct path. Public ICE is disabled. Use a private VPN or opt in on both devices.'));
+    abortOpen = () => reject(new Error(pathFound && !closed ? CONNECTION_BROKE : noDirectPath(publicIce)));
+    // The news that the channel ended can be told before the news of the path.
+    const ended = () => setImmediate(() => abortOpen?.());
     const bind = (candidate: DataChannel) => {
       if (dc || candidate.getLabel() !== channelName) {
         discard(candidate);
@@ -63,14 +79,15 @@ export function remoteEnrollmentPeer(name: string, server: boolean, publicIce: b
         abortOpen = undefined;
         resolve(wire);
       });
-      carrier.on('error', () => abortOpen?.());
-      carrier.once('close', () => abortOpen?.());
+      carrier.on('error', ended);
+      carrier.once('close', ended);
     };
+    // Before the listener for the end: when both wait for this thread, the first one is told first, and the library drops the rest with the end.
+    pc.onIceStateChange(state => { if (state === 'connected' || state === 'completed') pathFound = true; });
     pc.onStateChange(state => {
-      if (state === 'failed' || state === 'closed') {
-        abortOpen?.();
-        carrier?.destroy();
-      }
+      if (state !== 'failed' && state !== 'closed') return;
+      ended();
+      carrier?.destroy();
     });
     if (server) pc.onDataChannel(bind);
     else pc.onDataChannel(discard);
@@ -108,7 +125,12 @@ export function remoteEnrollmentPeer(name: string, server: boolean, publicIce: b
       if (pc.gatheringState() === 'complete') finish();
     });
   }
-  return { pc, channel, gather, close };
+  /** Applies the answer. The library throws when the connection broke meanwhile; its end is then told by `channel`. */
+  function accept(sdp: string): void {
+    try { pc.setRemoteDescription(sdp, 'answer'); }
+    catch (error) { if (!['failed', 'closed'].includes(pc.state())) throw error; }
+  }
+  return { pc, channel, gather, accept, close };
 }
 
 export async function openRemoteEnrollmentTls(
