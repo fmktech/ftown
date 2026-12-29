@@ -30,7 +30,7 @@ async function belowBar(page: Page) {
 }
 async function mapOn(page: Page) {
   await page.getByRole("button", { name: /^Account: / }).click();
-  await page.getByRole("button", { name: "Map view (new)" }).click();
+  await page.getByRole("button", { name: "Map view" }).click();
   await expect(page.getByRole("region", { name: "Map of your agents" })).toBeVisible();
 }
 /** The installed command, as an agent calls it. */
@@ -64,7 +64,7 @@ test("map to terminal and back, text not sent, switched off and on, and a reload
     await expect(page.locator(".xterm").first()).toBeHidden();
     // A letter on the map is a key of the map and not of the terminal behind it.
     await page.keyboard.press("m");
-    await expect(page.getByRole("button", { name: "Back to the list view" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Classic view" })).toBeVisible();
     await page.keyboard.press("Escape");
     // Opened with Enter: that Enter must not send the waiting line.
     await tile(page, one).focus();
@@ -77,7 +77,7 @@ test("map to terminal and back, text not sent, switched off and on, and a reload
     // Off and on again in the middle.
     await toMap(page);
     await page.getByRole("button", { name: "Menu", exact: true }).click();
-    await page.getByRole("button", { name: "Back to the list view" }).click();
+    await page.getByRole("button", { name: "Classic view" }).click();
     await expect(page.getByRole("button", { name: "Create a new session", exact: true })).toBeVisible();
     await expect(rows(page)).toContainText("not-sent-yet");
     await sameTerminal(page);

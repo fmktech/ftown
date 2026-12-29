@@ -7,7 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { belongsTo, clearAccount, clearShared } from "./account-storage";
 import { DashboardEventPositions } from "./dashboard-event-feed";
 import { forgetDevice, rememberDevice } from "./local-browser-client";
-import { storeMapOn } from "./map-loader";
+import { chooseMap } from "./map-loader";
 import { queueSessionReply } from "./session-reply";
 import { usePersistentState } from "./use-persistent-state";
 
@@ -143,7 +143,7 @@ it("on the page of this computer: the lists of all computers there go, the saved
 
 it("covers what the page really writes for two accounts", async () => {
   for (const account of [A, B]) {
-    storeMapOn(account, true);
+    chooseMap(account, true);
     new DashboardEventPositions(account).save("computer", { epoch: "e", cursor: 1 });
     const order = renderHook(() => usePersistentState(`ftown:projects:${account}:order`, ["a"])); act(() => order.result.current[1](["b"])); order.unmount();
     const entry = { session: { bridgeId: "computer", id: "session" }, notice: { receivedAt: 1 } };

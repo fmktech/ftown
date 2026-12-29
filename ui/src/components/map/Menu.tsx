@@ -90,7 +90,7 @@ export function Menu({ computers, offline, updates, hiddenProjects, workers, boa
     {hiddenProjects.length > 0 && <><h3>Hidden projects</h3><ul>{hiddenProjects.map(name => <Entry key={name} icon="revive" name={name || "No project"} text="Show it on the map again" onClick={() => actions.showProject(name)} />)}</ul></>}
     {settings && <><h3>Settings</h3><div className="m2-today">{settings}</div></>}
     <ul className="m2-last">
-      <Entry icon="left" name="Back to the list view" onClick={go(actions.openList)} />
+      <Entry icon="left" name="Classic view" onClick={go(actions.openList)} />
       <Entry icon="off" name={leaveLabel} onClick={go(actions.leave)} />
     </ul>
   </Panel>;

@@ -29,7 +29,7 @@ test("a project is hidden, shown again with Undo and from the menu, and two term
         ids.push((created.body as { session: { id: string } }).session.id);
       }
       await page.getByRole("button", { name: /^Account: / }).click();
-      await page.getByRole("button", { name: "Map view (new)" }).click();
+      await page.getByRole("button", { name: "Map view" }).click();
       const more = page.getByRole("button", { name: `More about ${project}` }), hide = page.getByRole("menuitem", { name: "Hide project" });
 
       // Escape gives the keyboard back to the button.

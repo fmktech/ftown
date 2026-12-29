@@ -22,7 +22,7 @@ const names = (...words: string[]) => words.map(word => `${word} ${randomUUID().
 
 async function mapOn(page: Page) {
   await page.getByRole("button", { name: /^Account: / }).click();
-  await page.getByRole("button", { name: "Map view (new)" }).click();
+  await page.getByRole("button", { name: "Map view" }).click();
   await expect(map(page)).toBeVisible();
 }
 /** The installed command, as an agent calls it. */

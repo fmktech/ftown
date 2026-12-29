@@ -23,7 +23,7 @@ function openMenu(more: Partial<MenuProps> = {}) {
 const press = (name: string | RegExp) => fireEvent.click(screen.getByRole("button", { name }));
 
 describe("the menu of the map", () => {
-  it.each([["Computers", "openComputers"], ["Connect a computer", "connectComputer"], ["Skills", "openSkills"], ["Accounts and models", "openModels"], ["Security and devices", "openSecurity"], ["New project", "newProject"], ["Start details", "openStartDetails"], ["Back to the list view", "openList"], ["Disconnect", "leave"]] as const)("%s opens its window and closes the menu", (name, action) => {
+  it.each([["Computers", "openComputers"], ["Connect a computer", "connectComputer"], ["Skills", "openSkills"], ["Accounts and models", "openModels"], ["Security and devices", "openSecurity"], ["New project", "newProject"], ["Start details", "openStartDetails"], ["Classic view", "openList"], ["Disconnect", "leave"]] as const)("%s opens its window and closes the menu", (name, action) => {
     const actions = openMenu();
     press(new RegExp(`^${name}`));
     expect(actions[action]).toHaveBeenCalledOnce();
@@ -33,7 +33,7 @@ describe("the menu of the map", () => {
 
   it("leaves out what this page cannot do", () => {
     openMenu({ actions: { openComputers: vi.fn(), showProject: vi.fn(), toggleWorkers: vi.fn(), toggleBoards: vi.fn(), toggleTalks: vi.fn(), openList: vi.fn() } });
-    expect(screen.getAllByRole("button").map(b => b.textContent?.slice(0, 9)).filter(Boolean)).toEqual(["opener", "Computers", "Back to t"]);
+    expect(screen.getAllByRole("button").map(b => b.textContent?.slice(0, 9)).filter(Boolean)).toEqual(["opener", "Computers", "Classic v"]);
   });
 
   it("has words for hidden agents without a project", () => {

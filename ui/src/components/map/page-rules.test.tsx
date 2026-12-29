@@ -147,7 +147,7 @@ describe("an error inside the map", () => {
   /** Today's page, with the reason, and the same again after a reload: no map. */
   const isToday = () => {
     expect(screen.getByText(SAID)).toBeTruthy(); expect(screen.getByRole("button", { name: "Create a new session" })).toBeTruthy();
-    expect(document.querySelector(".m2")).toBeNull(); expect(localStorage.getItem("ftown:map2:user")).toBeNull(); expect(window.history.state).toBeNull();
+    expect(document.querySelector(".m2")).toBeNull(); expect(localStorage.getItem("ftown:map2:user")).toMatch(/^failed:/); expect(window.history.state).toBeNull();
   };
   it("switches it off at the start", async () => {
     state.broken = "Surface"; page();

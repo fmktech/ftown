@@ -35,7 +35,7 @@ const clear = (page: Page, sides: Side[], what: string) => expect.poll(() => bel
 /** The menu with the switch has another name in the header of a phone. */
 async function mapOn(page: Page, menu: string | RegExp) {
   await page.getByRole("button", { name: menu }).click();
-  await page.getByRole("button", { name: "Map view (new)" }).click();
+  await page.getByRole("button", { name: "Map view" }).click();
 }
 const names = (...words: string[]) => words.map(word => `${word} ${randomUUID().slice(0, 6)}`);
 const row = (page: Page, name: string) => page.getByRole("button", { name: new RegExp(`^${name}, `) });

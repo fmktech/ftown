@@ -36,7 +36,7 @@ for (const map of [false, true]) {
     try {
       const parent = await create(boss), child = await create(worker, { parentSessionId: parent });
       await loginWorkspace(page, { bridge: "writer" });
-      if (map) { await page.getByRole("button", { name: /^Account: / }).click(); await page.getByRole("button", { name: "Map view (new)" }).click(); }
+      if (map) { await page.getByRole("button", { name: /^Account: / }).click(); await page.getByRole("button", { name: "Map view" }).click(); }
       await open();
       await expect(overview).toBeVisible({ timeout: 45_000 }); await terminalRoundTrip(page);
       const narrow = await width(), high = async () => (await bar(page).boundingBox())!.height, asBefore = await high();

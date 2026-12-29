@@ -23,7 +23,7 @@ const NEXT_TURN = { timeout: 75_000 };
 
 async function mapOn(page: Page) {
   await page.getByRole("button", { name: /^Account: / }).click();
-  await page.getByRole("button", { name: "Map view (new)" }).click();
+  await page.getByRole("button", { name: "Map view" }).click();
   await expect(page.getByRole("region", { name: "Map of your agents" })).toBeVisible();
 }
 
@@ -99,7 +99,7 @@ test.describe("on a phone", () => {
         await command(["discuss", "post", "general", "--title", `Tone ${mark}`, "--text", "Is it too stiff?", ...on]);
         await loginWorkspace(page, { bridge: "writer" });
         await page.getByRole("button", { name: "Open navigation menu" }).tap();
-        await page.getByRole("button", { name: "Map view (new)" }).tap();
+        await page.getByRole("button", { name: "Map view" }).tap();
         const ticket = page.getByRole("button", { name: new RegExp(`Albums ${mark}`) }), thread = page.getByRole("button", { name: new RegExp(`Tone ${mark}`) });
         await expect(ticket).toBeVisible(); await expect(thread).toBeVisible();
         for (const row of [ticket, thread]) expect((await row.boundingBox())!.height).toBeGreaterThanOrEqual(44);

@@ -105,7 +105,7 @@ test.describe("over two terminals on the map", () => {
     await withShells([left, right, asks], async () => {
       await login(page); await waitForBridgeOnline(page);
       await page.getByRole("button", { name: /^Account: / }).click();
-      await page.getByRole("button", { name: "Map view (new)" }).click();
+      await page.getByRole("button", { name: "Map view" }).click();
       const side = (name: string) => page.getByRole("region", { name: `Session workspace: ${name}` });
       const prompt = (name: string) => expect(side(name).locator(".xterm-rows")).toContainText("$", { timeout: 45_000 });
       await page.getByRole("button", { name: new RegExp(`^${left}, `) }).click(); await prompt(left);

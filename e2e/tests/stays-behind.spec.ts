@@ -38,7 +38,7 @@ for (const map of [false, true]) {
       await atomicHtml(join(fixture.directory, "plan.html"), previewSimpleHtml("Fig plan", 1));
       if (map) {
         await page.getByRole("button", { name: "Open navigation menu" }).click();
-        await page.getByRole("button", { name: "Map view (new)" }).click();
+        await page.getByRole("button", { name: "Map view" }).click();
         await page.getByRole("button", { name: new RegExp(`^${name}, `) }).tap();
       } else {
         await page.getByRole("tab", { name: "Workspace", exact: true }).tap();

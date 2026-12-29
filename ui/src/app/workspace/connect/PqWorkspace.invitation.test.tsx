@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, expect, it, vi } from 'vitest';
 import type { WorkspacePairingLink } from '../../../../../bridge/src/workspace/pq/pairing-link';
 import { beginPair } from '@/lib/pq/pair-device';
 import { ConnectionProblem } from '@/lib/pq/connection-problem';
 import { PqWorkspace } from './PqWorkspace';
+
+// The map is the first page: its code is asked for as soon as the page is there.
+beforeAll(async () => { await import('@/components/map'); }, 60_000);
 
 const device = { workspaceId: 'workspace', key: 'w', state: 'pending', label: 'Browser', appContext: 'browser', signing: { backend: 'native' } };
 vi.mock('./ConnectedWorkspace', () => ({ BridgeConnectionDialog: () => null, ConnectedWorkspace: () => null }));

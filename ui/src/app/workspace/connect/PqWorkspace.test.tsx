@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { noteLocalTry } from '@/lib/pq/local-dial';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, expect, it, vi } from 'vitest';
 import type { WorkspaceSnapshot } from '../../../../../bridge/src/workspace/pq/ledger-core';
 import { PqWorkspace } from './PqWorkspace';
 import { refreshDeviceRoster, rosterAwaited } from '@/lib/pq/workspace-connection';
@@ -11,6 +11,9 @@ import { deleteDevice, listDevices, loadDevice } from '@/lib/pq/device-store';
 import { SavedDataError } from '@/lib/account-storage';
 import { StorageSilentError } from '@/lib/storage-wait';
 import { startGuardScript, type StartGuard } from '@/lib/start-guard';
+
+// The map is the first page: its code is asked for as soon as the page is there.
+beforeAll(async () => { await import('@/components/map'); }, 60_000);
 
 const device = { workspaceId: 'workspace', key: 'w', state: 'enrolled', label: 'Browser' };
 function roster(labels: string[], revision: number) {
