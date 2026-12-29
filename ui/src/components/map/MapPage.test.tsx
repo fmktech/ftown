@@ -11,9 +11,9 @@ import { buildMapModel } from "./model";
 import type { SurfaceHandle } from "./Surface";
 import type { MapActions } from "./types";
 
-const actions = Object.fromEntries(["openAgent", "openPreview", "openReview", "openAgentMenu", "toggleWorkers", "newAgent", "openBoard", "openProjectMenu", "showProjects", "openComputers", "openInbox"].map(name => [name, vi.fn()])) as unknown as MapActions;
+const actions = Object.fromEntries(["openAgent", "openPreview", "openReview", "openAgentMenu", "toggleWorkers", "newAgent", "openBoard", "openTicket", "openTalk", "openProjectMenu", "showProjects", "openComputers", "openInbox"].map(name => [name, vi.fn()])) as unknown as MapActions;
 const onAllWorkers = vi.fn(), onSearch = vi.fn(), onCloseInbox = vi.fn(), onDismiss = vi.fn(async () => {}), onReply = vi.fn(async () => {}), onAnswer = vi.fn<MapPageProps["notes"]["onAnswer"]>(async () => ({ ok: true, message: "Answer delivered to Receipt printer." }));
-const menu: MapPageProps["menu"] = { computers: 4, offline: 1, updates: 0, hiddenProjects: [], leaveLabel: "Disconnect", actions: { openComputers: vi.fn(), showProject: vi.fn(), openList: vi.fn() } };
+const menu: MapPageProps["menu"] = { boards: true, talks: true, computers: 4, offline: 1, updates: 0, hiddenProjects: [], leaveLabel: "Disconnect", actions: { openComputers: vi.fn(), showProject: vi.fn(), openList: vi.fn(), toggleBoards: vi.fn(), toggleTalks: vi.fn() } };
 beforeEach(() => vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} }));
 afterEach(() => { cleanup(); vi.clearAllMocks(); vi.unstubAllGlobals(); });
 

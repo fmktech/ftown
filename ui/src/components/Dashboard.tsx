@@ -72,7 +72,7 @@ export function Dashboard(props: DashboardProps) {
 
         {/* Terminal area */}
         <main aria-hidden={map ? covered || view.waiting : !isDesktop && mobileTab === "sessions" && !inboxOpen && !openBoard} className={`flex-1 ${c.pair && !openBoard ? "" : "flex-col "}min-h-0 min-w-0 ${map ? covered || view.waiting ? "hidden" : "flex" : `${mobileTab !== "sessions" || inboxOpen || openBoard ? "flex" : "hidden"} md:flex`}`}>
-          {openBoard && <ProjectBoardPanel key={`${openBoard.id}:${openBoard.bridgeId}`} project={openBoard} onOpenUpdates={() => setUpdateBridgeId(openBoard.bridgeId)}
+          {openBoard && <ProjectBoardPanel key={`${openBoard.id}:${openBoard.bridgeId}`} project={openBoard} start={c.boardStart} onRead={c.notePostsRead} onOpenUpdates={() => setUpdateBridgeId(openBoard.bridgeId)}
             unavailableMessage={connectionStatus !== "connected" ? "Dashboard disconnected" : activeBridgeIds.has(openBoard.bridgeId) ? (accountId ? "Home computer online · no data connection" : "Waiting for a secure connection to the home computer") : "Home computer offline"}
             online={updateIds.includes(openBoard.bridgeId)} connection={connections.get(openBoard.bridgeId)}
             bridgeNames={new Map(securityBridges.filter(b => workspaceById?.has(b.bridgeId) || b.security.status !== "revoked").map(b => [b.bridgeId, bridgeIdentities.get(b.bridgeId)?.name ?? (b.label || b.bridgeId)]))}

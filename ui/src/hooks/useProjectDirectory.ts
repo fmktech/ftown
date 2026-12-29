@@ -5,6 +5,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { Command, CommandResponse } from "@/types";
 
 export type HomeProject = { id: string; name: string; bridgeId: string; homeRevision?: number };
+/** Where a board opens. `thread`: null for the whole discussion. */
+export type BoardStart = { ticket?: string; thread?: string | null };
+/** The time of the last post shown of each thread. The same map when nothing newer was shown. */
+export const withPostRead = (before: ReadonlyMap<string, string>, thread: string, at: string) => (before.get(thread) ?? "") >= at ? before : new Map(before).set(thread, at);
 type Send = (command: Command) => Promise<CommandResponse>;
 function latestHomes(rows: HomeProject[]) {
   const winners = new Map<string, HomeProject>();

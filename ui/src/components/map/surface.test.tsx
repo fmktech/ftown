@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { createRef, memo } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { bringIntoView, middleTile, nextTile, seenBox, zoomAt } from "./camera";
-import { demoInput, largeDemo, smallDemo } from "./demo";
+import { demoGlance, demoInput, largeDemo, smallDemo } from "./demo";
 import { buildMapModel } from "./model";
 import { Surface, type SurfaceHandle } from "./Surface";
 import type { MapActions, ProjectHeadProps, TileProps } from "./types";
@@ -58,6 +58,22 @@ describe("surface", () => {
     Object.assign(HTMLElement.prototype, { setPointerCapture: vi.fn(), hasPointerCapture: () => false });
   });
   afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+  it("draws the tiles anew only when a hand that zooms rests, and at once for a button", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame"] }); onTestFinished(() => { vi.useRealTimers(); });
+    const ref = show(), detail = () => world().dataset.detail, wait = (ms: number) => act(() => { vi.advanceTimersByTime(ms); }), picture = () => act(() => { vi.advanceTimersToNextFrame(); });
+    act(() => ref.current!.zoom(100)); picture(); expect(detail()).toBe("all");
+    wait(1_000); drawn.mockClear();
+    for (let n = 0; n < 6; n++) { fireEvent.wheel(stage(), { ctrlKey: true, deltaY: 60 }); picture(); }
+    expect(Number(/scale\((.+)\)/.exec(world().style.transform)![1])).toBeLessThan(0.37);
+    wait(119); expect(detail()).toBe("all"); expect(drawn).not.toHaveBeenCalled();
+    wait(1); expect(detail()).toBe("name"); expect(world().style.getPropertyValue("--m2-iz")).not.toBe("");
+    // Two fingers, long after the wheel.
+    wait(1_000);
+    const finger = (pointerId: number, clientX: number) => ({ pointerId, clientX, clientY: 100, pointerType: "touch", buttons: 1 });
+    fireEvent.pointerDown(stage(), finger(1, 100)); fireEvent.pointerDown(stage(), finger(2, 200)); fireEvent.pointerMove(stage(), finger(2, 900)); picture();
+    wait(119); expect(detail()).toBe("name"); wait(1); expect(detail()).toBe("all");
+  });
 
   it("moves without drawing any agent again, and a push is not a click", async () => {
     show();
@@ -148,6 +164,14 @@ describe("surface", () => {
     act(() => button.focus()); await frame();
     expect(onScreen("t2").x).toBeGreaterThanOrEqual(20); expect(onScreen("t2").x).toBeLessThan(1440);
     expect(onScreen("t2").y).toBeGreaterThanOrEqual(78); expect(onScreen("t2").y).toBeLessThan(900);
+  });
+  it.each([["board", "Lantern", "Board"], ["ticket", "Lantern", /^Ticket Icons for the settings/], ["thread", "Tidepool", /^Tone of the website/]])("Tab to a %s out of sight brings its whole card into view", async (_, project, name) => {
+    render(<Surface model={buildMapModel({ ...demoInput(smallDemo()), glance: demoGlance() })} actions={actions} onOpenNote={vi.fn()} Tile={Tile} ProjectHead={Head} />);
+    fireEvent.wheel(stage(), { deltaX: 9_000, deltaY: 9_000 }); await frame();
+    const button = screen.getByRole("button", { name }), place = button.closest<HTMLElement>(".m2-place")!; vi.spyOn(button, "matches").mockReturnValue(true); expect(place.dataset.board ?? place.dataset.talk).toBe(project);
+    act(() => button.focus()); await frame();
+    const { x, y, zoom } = camera(), left = parseFloat(place.style.left) * zoom + x, top = parseFloat(place.style.top) * zoom + y;
+    expect(left).toBeGreaterThanOrEqual(0); expect(left).toBeLessThan(1440); expect(top).toBeGreaterThanOrEqual(0); expect(top).toBeLessThan(900);
   });
   it("starts at the kept place, and hands out the new one once it rests", async () => {
     const kept = { x: 12, y: 34, zoom: 0.5 }, onCamera = vi.fn();

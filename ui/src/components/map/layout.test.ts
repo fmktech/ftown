@@ -43,7 +43,7 @@ it("asks for a new arrangement for another project or a very different window on
 
 it("can draw a map without projects", () => {
   const map = { ...model(), projects: [], tiles: new Map() };
-  expect(layoutMap(map, chooseArrangement(map, 1440, 900))).toEqual({ areas: new Map(), tiles: new Map(), width: 0, height: 0 });
+  expect(layoutMap(map, chooseArrangement(map, 1440, 900))).toEqual({ areas: new Map(), tiles: new Map(), boards: new Map(), talks: new Map(), width: 0, height: 0 });
 });
 
 it("fits a box into the free part of the window", () => {

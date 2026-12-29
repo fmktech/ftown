@@ -4,6 +4,7 @@ import { Component, useCallback, useEffect, useLayoutEffect, useMemo, useRef, us
 import type { DashboardController } from "@/hooks/dashboard/useDashboardController";
 import type { MapFaceProps } from "@/hooks/dashboard/useMapView";
 import { otherPlace, type Place } from "@/hooks/dashboard/sides";
+import type { BoardStart } from "@/hooks/useProjectDirectory";
 import { acts } from "@/lib/person";
 import { stringSetCodec, usePersistentState } from "@/lib/use-persistent-state";
 import type { Session } from "@/types";
@@ -26,6 +27,7 @@ import { AskFirst, isSideKey, WaitPlace } from "./Beside";
 import { StageBar, type StageBarProps } from "./StageBar";
 import type { SurfaceHandle } from "./Surface";
 import type { Camera, MapActions } from "./types";
+import { useDigests } from "./useDigests";
 import { useMapModel } from "./useMapModel";
 
 /** The other one of two may come so much later and still take its place. */
@@ -53,7 +55,8 @@ function WholeMap({ c, view, hidden, inbox }: MapFaceProps) {
   const [camera, setCamera] = useState<Camera | undefined>(() => readCamera(`${store}:camera`));
   const surface = useRef<SurfaceHandle>(null);
   const [seen, setSeen] = usePersistentState<Set<string>>(`${store}:seen`, NONE as Set<string>, stringSetCodec);
-  const { model, colors, tileOf } = useMapModel(c, unfolded, seen, () => surface.current?.isMoving() ?? false, hidden, `${store}:colors`);
+  const page = useRef<HTMLDivElement>(null), { glance, on: glances, setOn: setGlances } = useDigests(c, store, !hidden, page);
+  const { model, colors, tileOf } = useMapModel(c, unfolded, seen, () => surface.current?.isMoving() ?? false, hidden, `${store}:colors`, glance);
   // Finished news was seen once its agent or the inbox was open. What left the inbox is forgotten.
   const { inbox: entries, inboxOpen } = c, besideId = c.pair ? c.sides.ids[otherPlace(c.sides.active)] : null, looked = inboxOpen ? "all" : hidden ? selectedSessionId : null;
   useEffect(() => {
@@ -182,6 +185,10 @@ function WholeMap({ c, view, hidden, inbox }: MapFaceProps) {
   useEffect(() => { if (justHidden !== null && !stillHidden) setJustHidden(null); }, [justHidden, stillHidden]);
   // One set of actions for the whole life of the map: a new one would draw every tile again with each piece of news.
   now.current = { c, dialogs, addSession, leave: view.turnOff };
+  const boardAt = (name: string, id?: string, start?: BoardStart) => {
+    const { boards, setOpenBoard } = now.current.c, board = boards?.projects.find(project => id ? project.id === id : project.name === name);
+    if (board) setOpenBoard({ ...board, start }); else if (!start) now.current.dialogs.openCreate(name);
+  };
   const actions = useMemo<MapActions>(() => ({
     openAgent: id => now.current.c.handleSelectSession(id),
     openPreview: id => { const agent = now.current.c.sessions.find(session => session.id === id); now.current.c.handleSelectSession(id, false, side => { if (agent) side.showPreviewOf(agent); }); },
@@ -189,10 +196,7 @@ function WholeMap({ c, view, hidden, inbox }: MapFaceProps) {
     openAgentMenu: openMenu,
     toggleWorkers: id => setUnfolded(before => { const next = new Set(before); if (!next.delete(id)) next.add(id); return next; }),
     newAgent: (project, parent) => now.current.addSession(project, parent),
-    openBoard: name => {
-      const { boards, setOpenBoard } = now.current.c, board = boards?.projects.find(project => project.name === name);
-      if (board) setOpenBoard(board); else now.current.dialogs.openCreate(name);
-    },
+    openBoard: (name, id) => boardAt(name, id), openTicket: (name, ticket, id) => boardAt(name, id, { ticket }), openTalk: (name, thread, id) => boardAt(name, id, { thread: thread?.threadId ?? null }),
     openProjectMenu: (project, anchor) => setProjectMenu({ project, anchor }),
     showProjects: names => now.current.c.projectGroups.setProjectsHidden(names, false),
     openComputers: () => now.current.c.setShowBridges(true),
@@ -201,6 +205,7 @@ function WholeMap({ c, view, hidden, inbox }: MapFaceProps) {
   const menuActions = useMemo(() => ({
     openComputers: () => now.current.c.setShowBridges(true), openSkills: () => now.current.c.setShowSkills(true), openSecurity: () => now.current.c.openSecurity(),
     connectComputer: () => now.current.c.setShowToken(true), reconnect: reload, newProject: () => now.current.dialogs.openCreate(), showProject: (name: string) => now.current.c.projectGroups.setProjectsHidden([name], false),
+    toggleBoards: () => setGlances(before => ({ ...before, boards: !before.boards })), toggleTalks: () => setGlances(before => ({ ...before, talks: !before.talks })),
     openList: () => now.current.leave(), leave: () => now.current.c.onDisconnect?.(),
   }), []);
   const allWorkers = useCallback((shown: boolean) => setUnfolded(shown ? new Set(now.current.c.sessions.flatMap(session => session.parentSessionId ?? [])) : new Set()), [setUnfolded]);
@@ -238,10 +243,10 @@ function WholeMap({ c, view, hidden, inbox }: MapFaceProps) {
 
   return <>
     <NoStart.Provider value={c.hasBridges ? null : c.connecting ? "Still connecting to your computers." : "No computer is connected. Start ftown on one first."}>
-    <MapPage model={model} actions={actions} look={look} hidden={hidden} phone={!isDesktop} surface={surface} camera={camera} onCamera={keepCamera} last={selectedSessionId ?? undefined} about={<>{!c.workspaceComputers && <Line c={c} />}{wanted && <p role="status" className="m2-nothing">Opening the agent that was open…</p>}<ListsNotThere c={c} />{!hidden && offerLine}{!hidden && goneLine}{!hidden && justHidden !== null && <HiddenNow name={justHidden} onUndo={() => projectGroups.setProjectsHidden([justHidden], false)} onClose={() => setJustHidden(null)} />}</>} empty={empty}
+    <MapPage model={model} actions={actions} look={look} hidden={hidden} phone={!isDesktop} page={page} surface={surface} camera={camera} onCamera={keepCamera} last={selectedSessionId ?? undefined} about={<>{!c.workspaceComputers && <Line c={c} />}{wanted && <p role="status" className="m2-nothing">Opening the agent that was open…</p>}<ListsNotThere c={c} />{!hidden && offerLine}{!hidden && goneLine}{!hidden && justHidden !== null && <HiddenNow name={justHidden} onUndo={() => projectGroups.setProjectsHidden([justHidden], false)} onClose={() => setJustHidden(null)} />}</>} empty={empty}
       notes={inbox} onSearch={openSessionJump} onAllWorkers={allWorkers} inboxOpen={c.inboxOpen}
-      menu={{ computers: c.computerCount, offline: Math.max(0, c.computerCount - (c.workspaceComputers || c.connectionStatus === "connected" ? c.onlineComputers : c.directlyReachableBridgeIds.size)), updates: c.updateIds.filter(id => c.updates.get(id).status?.availability === "available").length,
-        hiddenProjects, leaveLabel: c.workspaceComputers ? "Return to computers" : c.localMode ? "Forget this browser" : "Disconnect",
+      menu={{ ...glances, computers: c.computerCount, offline: Math.max(0, c.computerCount - (c.workspaceComputers || c.connectionStatus === "connected" ? c.onlineComputers : c.directlyReachableBridgeIds.size)), updates: c.updateIds.filter(id => c.updates.get(id).status?.availability === "available").length,
+        hiddenProjects, leaveLabel: c.leaveLabel,
         settings: <><CopyModeSetting clipboard={c.sessionClipboard} className="min-h-11" /><CopyStartDetails /></>, actions: c.localMode ? { ...menuActions, connectComputer: undefined } : menuActions }} />
     </NoStart.Provider>
     {/* In one place over map and terminal: when the open agent goes, the map comes, and a field in the inbox stays the same field. */}

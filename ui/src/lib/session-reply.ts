@@ -7,7 +7,7 @@ interface Target {
 }
 type Send = (command: Command) => Promise<CommandResponse>;
 
-// Keep only a digest of the destination, notice and draft, plus a random reply ID.
+// Keep only the account, a digest of the destination, notice and draft, plus a random reply ID.
 // sessionStorage survives a reload in this tab. Memory also supports restricted browser storage.
 const pending = new Map<string, string>();
 const sending = new Map<string, Promise<void>>();
@@ -86,7 +86,7 @@ async function submit(send: Send, key: string, entry: Target, message: string): 
 }
 
 export function queueSessionReply(send: Send, account: string, entry: Target, message: string): Promise<void> {
-  const key = "ftown:session-reply:" + uuidv5(JSON.stringify([account, entry.session.bridgeId, entry.session.id,
+  const key = `ftown:session-reply:${account}:` + uuidv5(JSON.stringify([account, entry.session.bridgeId, entry.session.id,
     entry.notice.attentionId ?? entry.notice.receivedAt, message]), uuidv5.URL);
   const active = sending.get(key);
   if (active) return active;

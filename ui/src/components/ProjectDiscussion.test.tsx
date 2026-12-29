@@ -120,3 +120,18 @@ it("a reply without an answer keeps its text, shows what the computer has, and i
   expect(screen.getByRole("alert").textContent).toContain("Not known whether it was saved"); expect(draft.value).toBe("It passed");
   expect(screen.getByText("It passed", { selector: "p" })).toBeTruthy(); expect(h.writes()).toHaveLength(1);
 });
+
+it("opens a given thread as soon as the computer can be asked, with its own channel, and once", async () => {
+  const onThread = vi.fn(), asked: string[] = [];
+  const send = async (cmd: Command) => {
+    const { action } = cmd.payload as { action: string }; asked.push(action);
+    return { requestId: cmd.requestId, success: true, data: action === "channels" ? { channels: [{ id: "general", name: "general", archived: false }, { id: "builds", name: "builds", archived: false }] } : action === "thread" ? { thread } : action === "threads" ? { threads: [] } : { posts: [] } };
+  };
+  const at = { ...props, send, onThread, startThread: "thread", connection: 1 }, view = render(<ProjectDiscussion {...at} initialThread={null} online={false} />);
+  expect(asked).toEqual([]);
+  await act(async () => view.rerender(<ProjectDiscussion {...at} initialThread={null} online />));
+  expect(onThread).toHaveBeenCalledExactlyOnceWith(thread);
+  await act(async () => view.rerender(<ProjectDiscussion {...at} initialThread={thread} online />));
+  expect(screen.getByRole("heading", { name: "#builds" })).toBeTruthy(); expect(screen.getByLabelText("Your reply")).toBeTruthy();
+  await act(async () => view.rerender(<ProjectDiscussion {...at} initialThread={null} online connection={2} />)); expect(asked.filter(action => action === "thread")).toHaveLength(1);
+});

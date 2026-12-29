@@ -96,7 +96,7 @@ function dashboard(localMode = false, accountId: string | null = null, workspace
   const client = { securityRuntime: { ownerId: "00000000-0000-4000-8000-000000000001", state: (bridgeId: string) => ({ bridgeId, status: "ready", endpoint: null }),
     snapshot: () => [], onChange: () => () => {}, bridge: () => ({ permissions: ["read", "control"] }), identity: { endpoint: { id: "approved-browser" } } } } as unknown as MessageClient;
   const shown = <Dashboard client={client} connectionStatus="connected" connectionError={null}
-    userId="user" token="test" centrifugoUrl="ws://localhost" transport={null} onDisconnect={vi.fn()} localMode={localMode} accountId={accountId} workspaceComputers={workspaceComputers} onConnectWorkspaceBridge={onConnectWorkspaceBridge} />;
+    userId="user" token="test" centrifugoUrl="ws://localhost" transport={null} onDisconnect={vi.fn()} localMode={localMode} accountId={accountId} workspaceComputers={workspaceComputers} onConnectWorkspaceBridge={onConnectWorkspaceBridge} leaveLabel={workspaceComputers && "Return to computers"} />;
   return { ...render(shown), shown };
 }
 
@@ -2280,6 +2280,12 @@ it("has Return to computers in the menu of a phone", () => {
   expect(within(screen.getByRole("navigation", { name: "Dashboard actions" })).getByRole("button", { name: "Return to computers" })).toBeTruthy();
 });
 
+it("says in the menu what leaving does", () => {
+  const { rerender, shown } = dashboard(true);
+  fireEvent.click(screen.getByRole("button", { name: "Account: user" })); expect(screen.getByRole("button", { name: "Disconnect" })).toBeTruthy();
+  rerender(cloneElement(shown, { leaveLabel: "Disconnect and clear saved data" })); expect(screen.getByRole("button", { name: "Disconnect and clear saved data" })).toBeTruthy();
+});
+
 it("keeps the terminal on the page when its computer is connected anew", () => {
   const computer = { bridgeId: "bridge-a", label: "alpha", privateOnly: false, online: true, path: "Encrypted relay" as const, terminalGeneration: 1 };
   const view = dashboard(true, null, [computer]); fireEvent.click(screen.getByRole("button", { name: /Regular shell/ }));
@@ -2464,6 +2470,15 @@ describe("the map as the page", () => {
     return { open, face: open.closest<HTMLElement>(".m2")! };
   };
   afterEach(() => { localStorage.clear(); window.history.replaceState(null, ""); });
+
+  it("keeps the place in an open board when its project moves to another computer", async () => {
+    const project = { id: "00000000-0000-4000-8000-0000000000aa", name: "Lantern", bridgeId: "bridge-a", homeRevision: 1 }; state.projects = [project];
+    vi.useFakeTimers({ shouldAdvanceTime: true }); onTestFinished(() => { vi.useRealTimers(); state.projects = null; });
+    useLayout("wide"); await start(); const tab = () => screen.getByRole("button", { name: "Discussion" }).getAttribute("aria-pressed");
+    fireEvent.click(await screen.findByRole("button", { name: "Discussion of Lantern" })); expect(tab()).toBe("true"); const before = document.querySelector(".project-workspace");
+    state.projects = [{ ...project, bridgeId: "bridge-b", homeRevision: 2 }]; await act(() => vi.advanceTimersByTimeAsync(61_000));
+    expect(document.querySelector(".project-workspace")).not.toBe(before); expect(tab()).toBe("true");
+  });
 
   it.each(["wide", "mobile"] as const)("%s: opens an agent and comes back, and the terminal is never made anew", async layout => {
     useLayout(layout);

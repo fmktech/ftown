@@ -2,7 +2,7 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { Command } from "@/types";
-import { useProjectDirectory } from "./useProjectDirectory";
+import { useProjectDirectory, withPostRead } from "./useProjectDirectory";
 
 afterEach(() => { cleanup(); localStorage.clear(); vi.useRealTimers(); });
 
@@ -126,4 +126,10 @@ it("a change of a project without an answer says that it is not known, and the l
   await act(async () => {});
   await act(async () => { await expect(hook.result.current.mutate(project, "rename_project", "Workshop")).rejects.toThrow("Not known whether it was saved. Look before you try again."); });
   expect(hook.result.current.projects).toEqual([{ ...project, name: "Workshop" }]);
+});
+
+it("remembers the last post shown of each thread, and never an older one", () => {
+  const one = withPostRead(new Map(), "a", "2026-01-01T10:00:00.000Z"), two = withPostRead(one, "b", "2026-01-01T09:00:00.000Z");
+  expect([...two]).toEqual([["a", "2026-01-01T10:00:00.000Z"], ["b", "2026-01-01T09:00:00.000Z"]]);
+  expect(withPostRead(two, "a", "2026-01-01T08:00:00.000Z")).toBe(two); expect(withPostRead(two, "a", "2026-01-01T11:00:00.000Z").get("a")).toBe("2026-01-01T11:00:00.000Z");
 });
