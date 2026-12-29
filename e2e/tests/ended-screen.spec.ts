@@ -19,8 +19,11 @@ test("the last screen of an ended program is still there after the connection ch
     await expect.poll(text, { timeout: 45_000 }).toBe("[exited]");
     await direct.disconnect();
     await expectTerminalPath(page, "Encrypted relay");
-    await expect(page.locator("[data-takes-input]")).toHaveCount(1, { timeout: 45_000 }); // the new screen is drawn
-    expect(await text()).toBe("[exited]");
+    await expect(page.locator("[data-takes-input]")).toHaveCount(1, { timeout: 45_000 }); // the new screen is read, and the old rows are gone
+    // Its rows are painted a moment later. Until then there is nothing at all; painted, even an empty screen has the cell of its cursor.
+    let painted = "";
+    await expect.poll(async () => painted = await rows.textContent() ?? "").not.toBe("");
+    expect(painted.trim()).toBe("[exited]");
 
     await page.reload();
     const unlock = page.getByRole("button", { name: "Unlock with passkey", exact: true }), entry = page.getByText(name, { exact: true }).filter({ visible: true });
