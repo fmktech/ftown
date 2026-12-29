@@ -191,9 +191,9 @@ export function Surface({ model, actions, onOpenNote, Tile, ProjectHead, camera:
   /** Tab can go to what is out of sight. The browser would scroll the map under the camera, so the camera goes there. */
   const focused = (event: FocusEvent<HTMLElement>) => {
     choose(event);
-    const target = event.target, frame = target.closest<HTMLElement>("[data-tile], .m2-area");
+    const target = event.target, frame = target.closest<HTMLElement>("[data-tile], [data-talk], [data-board], .m2-area");
     if (ownFocus.current || !frame || !target.matches(":focus-visible")) return;
-    const tile = layout.tiles.get(frame.dataset.tile ?? ""), at = tile ?? layout.areas.get(frame.dataset.area ?? "");
+    const { tile: id = "", talk = "", board = "" } = frame.dataset, tile = layout.tiles.get(id) ?? layout.talks.get(talk) ?? layout.boards.get(board), at = tile ?? layout.areas.get(frame.dataset.area ?? "");
     if (!at) return;
     // Measured against its frame: the camera may still be on its way.
     const outer = frame.getBoundingClientRect(), inner = target.getBoundingClientRect(), scale = outer.width / at.w || 1;
@@ -238,8 +238,8 @@ export function Surface({ model, actions, onOpenNote, Tile, ProjectHead, camera:
             const id = tile.session.id, place = layout.tiles.get(id)!;
             return <div key={id} className="m2-place" data-tile={id} data-color={project.color} style={{ left: place.x, top: place.y }}><Tile tile={tile} detail={detail} marked={marked === id} actions={actions} onOpenNote={onOpenNote} /></div>;
           })}
-          {project.talk && talkAt && <div className="m2-place" style={{ left: talkAt.x, top: talkAt.y, height: talkAt.h }}><TalkCard project={project} now={project.talk} actions={actions} /></div>}
-          {project.board && boardAt && <div className="m2-place" style={{ left: boardAt.x, top: boardAt.y, width: boardAt.w, height: boardAt.h }}><BoardCard project={project} now={project.board} actions={actions} /></div>}
+          {project.talk && talkAt && <div className="m2-place" data-talk={project.name} style={{ left: talkAt.x, top: talkAt.y, height: talkAt.h }}><TalkCard project={project} now={project.talk} actions={actions} /></div>}
+          {project.board && boardAt && <div className="m2-place" data-board={project.name} style={{ left: boardAt.x, top: boardAt.y, width: boardAt.w, height: boardAt.h }}><BoardCard project={project} now={project.board} actions={actions} /></div>}
         </Fragment>;
       })}
       <Ties model={model} layout={layout} />

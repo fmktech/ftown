@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { createRef, memo } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bringIntoView, middleTile, nextTile, seenBox, zoomAt } from "./camera";
-import { demoInput, largeDemo, smallDemo } from "./demo";
+import { demoGlance, demoInput, largeDemo, smallDemo } from "./demo";
 import { buildMapModel } from "./model";
 import { Surface, type SurfaceHandle } from "./Surface";
 import type { MapActions, ProjectHeadProps, TileProps } from "./types";
@@ -162,6 +162,14 @@ describe("surface", () => {
     act(() => button.focus()); await frame();
     expect(onScreen("t2").x).toBeGreaterThanOrEqual(20); expect(onScreen("t2").x).toBeLessThan(1440);
     expect(onScreen("t2").y).toBeGreaterThanOrEqual(78); expect(onScreen("t2").y).toBeLessThan(900);
+  });
+  it.each([["board", "Lantern", "Board"], ["ticket", "Lantern", /^Ticket Icons for the settings/], ["thread", "Tidepool", /^Tone of the website/]])("Tab to a %s out of sight brings its whole card into view", async (_, project, name) => {
+    render(<Surface model={buildMapModel({ ...demoInput(smallDemo()), glance: demoGlance() })} actions={actions} onOpenNote={vi.fn()} Tile={Tile} ProjectHead={Head} />);
+    fireEvent.wheel(stage(), { deltaX: 9_000, deltaY: 9_000 }); await frame();
+    const button = screen.getByRole("button", { name }), place = button.closest<HTMLElement>(".m2-place")!; vi.spyOn(button, "matches").mockReturnValue(true); expect(place.dataset.board ?? place.dataset.talk).toBe(project);
+    act(() => button.focus()); await frame();
+    const { x, y, zoom } = camera(), left = parseFloat(place.style.left) * zoom + x, top = parseFloat(place.style.top) * zoom + y;
+    expect(left).toBeGreaterThanOrEqual(0); expect(left).toBeLessThan(1440); expect(top).toBeGreaterThanOrEqual(0); expect(top).toBeLessThan(900);
   });
   it("starts at the kept place, and hands out the new one once it rests", async () => {
     const kept = { x: 12, y: 34, zoom: 0.5 }, onCamera = vi.fn();

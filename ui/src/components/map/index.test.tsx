@@ -47,11 +47,11 @@ it.each([false, true])("the letter N does what the button does, a computer: %s",
 
 describe.each([["wide", true], ["a phone", false]])("boards and discussions, %s", (_, isDesktop) => {
   const projects = [{ id: "1", name: "Lantern", bridgeId: "birch" }, { id: "2", name: "Tidepool", bridgeId: "birch" }], digests = demoGlance().digests;
-  const start = async (hidden = false) => {
+  const start = async (hidden = false, known = projects) => {
     vi.useFakeTimers({ now: demoGlance().now }); onTestFinished(() => { vi.useRealTimers(); });
     vi.stubGlobal("IntersectionObserver", class { constructor(private call: (rows: object[]) => void) {} observe(target: Element) { this.call([{ target, isIntersecting: true }]); } disconnect() {} });
     const setOpenBoard = vi.fn(), sendCommand = vi.fn(async ({ payload }: { payload: { projects: Array<{ projectId: string }> } }) => ({ success: true, data: { projects: payload.projects.map(({ projectId }) => ({ projectId, mark: "1", digest: digests.get(projectId === "1" ? "Lantern" : "Tidepool") })), left: [] } }));
-    page({ isDesktop, boards: { projects, homes: [] }, updateIds: ["birch"], connections: new Map([["birch", 1]]), setOpenBoard, setThreadRead: () => {}, rpc: { sendCommand }, transport: { quiet: async () => "quiet" } }, hidden);
+    page({ isDesktop, boards: { projects: known, homes: [] }, updateIds: ["birch"], connections: new Map([["birch", 1]]), setOpenBoard, postsRead: new Map(), rpc: { sendCommand }, transport: { quiet: async () => "quiet" } }, hidden);
     await act(() => vi.advanceTimersByTimeAsync(3_000)); await act(() => vi.advanceTimersByTimeAsync(1_000));
     return { setOpenBoard, sendCommand, press: (name: RegExp) => fireEvent.click(screen.getAllByRole("button", { name })[0]) };
   };
@@ -60,6 +60,11 @@ describe.each([["wide", true], ["a phone", false]])("boards and discussions, %s"
     expect(sendCommand).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ type: "get_project_digests", payload: { bridgeId: "birch", projects: [{ projectId: "1" }, { projectId: "2" }] } }));
     press(/Albums without a date/); expect(setOpenBoard).toHaveBeenLastCalledWith({ ...projects[0], start: { ticket: "t-1" } });
     press(/Tone of the website/); expect(setOpenBoard).toHaveBeenLastCalledWith({ ...projects[1], start: { thread: "th-2" } });
+  });
+  it("opens the board that is shown, not the one of another computer with a project of the same name", async () => {
+    const other = { id: "9", name: "Lantern", bridgeId: "moss" }, { setOpenBoard, press } = await start(false, [other, ...projects]);
+    press(/Albums without a date/); expect(setOpenBoard).toHaveBeenLastCalledWith({ ...projects[0], start: { ticket: "t-1" } });
+    if (isDesktop) { press(/^Board$/); expect(setOpenBoard).toHaveBeenLastCalledWith(expect.objectContaining(projects[0])); press(/^Who changes the search index/); expect(setOpenBoard).toHaveBeenLastCalledWith({ ...projects[0], start: { thread: "th-1" } }); }
   });
   it("asks nothing behind a terminal", async () => { expect((await start(true)).sendCommand).not.toHaveBeenCalled(); });
   it("has a switch for each in the menu", async () => {
