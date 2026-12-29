@@ -36,6 +36,8 @@ export function clearSessionBlock(session: Session): void {
 export interface FailureLifecycle {
   kind: 'output' | 'completed' | 'error';
   message?: string;
+  /** For an end: no other run of the program has begun since. */
+  current?: () => boolean;
 }
 
 export interface BlockedMailContext {
@@ -350,7 +352,7 @@ export class SessionFailureMonitor {
   }
 
   /** Classify after the terminal status write has been released. */
-  async settle(sessionId: string, event: { kind: 'completed' | 'error'; message?: string }): Promise<void> {
+  async settle(sessionId: string, event: { kind: 'completed' | 'error'; message?: string; current?: () => boolean }): Promise<void> {
     this.endSilence(sessionId);
     const pending = this.timers.get(sessionId);
     if (pending) clearTimeout(pending);
@@ -379,6 +381,7 @@ export class SessionFailureMonitor {
 
   private async evaluate(sessionId: string, event: FailureLifecycle): Promise<void> {
     await this.deps.withSessionWrite(sessionId, async () => {
+      if (event.current?.() === false) return;
       const session = await this.deps.loadSession(sessionId);
       if (!session) return;
       let log = '';

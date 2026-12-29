@@ -350,3 +350,38 @@ it('remains busy while terminal completion and usage persistence are outstanding
   finish(); await settle();
   assert.equal(h.pump.isIdle(), true);
 });
+
+describe('TerminalPump: an end that is worked off late', () => {
+  const cases = [['error', () => ['error', 's1', new Error('Process exited with code 3')]], ['complete', () => ['complete', 's1']]] as const;
+  const held = () => { let open = (): void => {}; const gate = new Promise<void>(resolve => { open = resolve; }); return { gate, open }; };
+  for (const [kind, end] of cases) {
+    it(`${kind}: the program runs again before the end is written, and nothing of the end reaches the new run`, async () => {
+      const settled: string[] = [], h = makeHarness({ onLifecycle: async (_id, event) => { settled.push(event.kind); } }), runner = makeRunnerStub(), { gate, open } = held();
+      h.pump.attach(runner as unknown as Pick<ProcessRunner, 'on'>);
+      runner.emit('starting', 's1');
+      void h.pump.withSessionWrite('s1', () => gate); // something else is writing the session
+      runner.emit(...end() as [string]); runner.emit('starting', 's1');
+      open(); await settle(); await settle();
+      assert.deepEqual([h.savedStatuses, settled, h.unregistered, h.destroyed], [[], [], [], []]);
+    });
+
+    it(`${kind}: the program runs again while others hear of the end, and the new run keeps its terminal`, async () => {
+      const { gate, open } = held(); let current: (() => boolean) | undefined;
+      const h = makeHarness({ onLifecycle: (_id, event) => { current = event.current; return gate; } }), runner = makeRunnerStub();
+      h.pump.attach(runner as unknown as Pick<ProcessRunner, 'on'>);
+      runner.emit('starting', 's1'); runner.emit(...end() as [string]); await settle();
+      assert.equal(current!(), true); assert.equal(h.savedStatuses.length, 1);
+      runner.emit('starting', 's2'); assert.equal(current!(), true, 'another session does not count');
+      runner.emit('starting', 's1'); assert.equal(current!(), false);
+      open(); await settle();
+      assert.deepEqual([h.unregistered, h.destroyed], [[], []]);
+    });
+  }
+
+  it('the end of the run that is there counts, also after a rerun', async () => {
+    const h = makeHarness({ onLifecycle: async () => {} }), runner = makeRunnerStub();
+    h.pump.attach(runner as unknown as Pick<ProcessRunner, 'on'>);
+    runner.emit('starting', 's1'); runner.emit('starting', 's1'); runner.emit('error', 's1', new Error('x')); await settle();
+    assert.deepEqual([h.savedStatuses, h.unregistered, h.destroyed], [['error'], ['s1'], ['s1']]);
+  });
+});

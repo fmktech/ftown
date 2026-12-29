@@ -39,7 +39,7 @@ export interface TerminalPumpDeps {
    * After the status write has been released. Awaited before unregister so a
    * failure notice sees the saved status. Absent callers keep the old cleanup.
    */
-  onLifecycle?: (sessionId: string, event: { kind: 'completed' | 'error'; message?: string }) => Promise<void> | void;
+  onLifecycle?: (sessionId: string, event: { kind: 'completed' | 'error'; message?: string; current: () => boolean }) => Promise<void> | void;
 }
 
 const FLUSH_INTERVAL_MS = 16;
@@ -102,6 +102,13 @@ export class TerminalPump {
   // stale status.
   private readonly sessionWrites = new Map<string, Promise<void>>();
   private readonly pendingAsync = new Set<Promise<unknown>>();
+  /** How often each program was started. */
+  private readonly starts = new Map<string, number>();
+  /** For an end, taken when it comes: whether no other run has begun since. The end is worked off later, and concerns only its own run. */
+  private untilNextStart(sessionId: string): () => boolean {
+    const start = this.starts.get(sessionId);
+    return () => this.starts.get(sessionId) === start;
+  }
   private track<T>(work: Promise<T>): Promise<T> {
     this.pendingAsync.add(work);
     void work.then(() => this.pendingAsync.delete(work), () => this.pendingAsync.delete(work));
@@ -127,6 +134,7 @@ export class TerminalPump {
   /** Wire the pump onto the runner's data/lifecycle events. */
   attach(runner: Pick<ProcessRunner, 'on'>): void {
     runner.on('data', (sessionId, data) => this.handleData(sessionId, data));
+    runner.on('starting', (sessionId) => { this.starts.set(sessionId, (this.starts.get(sessionId) ?? 0) + 1); });
     runner.on('complete', (sessionId) => this.handleComplete(sessionId));
     runner.on('error', (sessionId, error) => this.handleError(sessionId, error));
   }
@@ -313,9 +321,11 @@ export class TerminalPump {
   }
 
   private handleComplete(sessionId: string): void {
+    const current = this.untilNextStart(sessionId);
     this.flush(sessionId);
     this.publishSyntheticStop(sessionId, 'complete');
     void this.track(this.withSessionWrite(sessionId, async () => {
+      if (!current()) return;
       const session = await this.deps.store.loadSession(sessionId);
       if (session) {
         session.status = 'completed';
@@ -327,6 +337,7 @@ export class TerminalPump {
     }).catch((err) => {
       console.error(`[Bridge] Failed to handle completion for session ${sessionId}:`, err);
     }).finally(() => {
+      if (!current()) return;
       const settle = this.deps.onLifecycle;
       if (!settle) {
         this.collectAndPersistUsage(sessionId);
@@ -335,10 +346,11 @@ export class TerminalPump {
       }
       return this.track((async () => {
         try {
-          await settle(sessionId, { kind: 'completed' });
+          await settle(sessionId, { kind: 'completed', current });
         } catch (err) {
           console.error(`[Bridge] Failed to settle session ${sessionId}:`, err instanceof Error ? err.message : err);
         }
+        if (!current()) return;
         this.collectAndPersistUsage(sessionId);
         this.deps.unregisterSession(sessionId);
       })());
@@ -373,12 +385,14 @@ export class TerminalPump {
   }
 
   private handleError(sessionId: string, error: Error): void {
+    const current = this.untilNextStart(sessionId);
     // Capture what's still buffered BEFORE flush drains it — the errorReason
     // tail needs it if the (unawaited) flush append hasn't hit the store yet.
     const pendingAtError = this.pending.get(sessionId)?.data ?? '';
     this.flush(sessionId);
     this.publishSyntheticStop(sessionId, 'error');
     void this.track(this.withSessionWrite(sessionId, async () => {
+      if (!current()) return;
       const session = await this.deps.store.loadSession(sessionId);
       if (session) {
         session.status = 'error';
@@ -391,6 +405,7 @@ export class TerminalPump {
     }).catch((err) => {
       console.error(`[Bridge] Failed to handle error for session ${sessionId}:`, err);
     }).finally(() => {
+      if (!current()) return;
       const settle = this.deps.onLifecycle;
       if (!settle) {
         this.collectAndPersistUsage(sessionId);
@@ -400,10 +415,11 @@ export class TerminalPump {
       }
       return this.track((async () => {
         try {
-          await settle(sessionId, { kind: 'error', message: error.message });
+          await settle(sessionId, { kind: 'error', message: error.message, current });
         } catch (err) {
           console.error(`[Bridge] Failed to settle session ${sessionId}:`, err instanceof Error ? err.message : err);
         }
+        if (!current()) return;
         this.collectAndPersistUsage(sessionId);
         this.deps.unregisterSession(sessionId);
         this.deps.terminalManager.end(sessionId);
