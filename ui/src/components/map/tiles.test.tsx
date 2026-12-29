@@ -286,6 +286,11 @@ describe("the ring of an agent that works", () => {
     const target = document.querySelector(".m2-state .m2-mark")!; tell([{ target, isIntersecting: true }]); vi.advanceTimersByTime(225); expect(ring()).not.toBe("");
     tell([{ target, isIntersecting: false }]); expect(vi.getTimerCount()).toBe(0);
   });
+  it("does not turn by a report that was on its way when the agent stopped working", () => {
+    const { rerender } = render(draw({})); vi.advanceTimersByTime(225); const target = document.querySelector(".m2-state .m2-mark")!;
+    rerender(draw({ state: "stuck" })); expect(document.querySelector(".m2-state .m2-mark")).toBe(target);
+    tell([{ target, isIntersecting: true }]); vi.advanceTimersByTime(675); expect(ring()).toBe(""); expect(vi.getTimerCount()).toBe(0);
+  });
   it("stands still in a count when not one of the counted is sure to work", () => {
     const input = demoInput(demo), checked = (which: (id: string) => boolean) => buildMapModel({ ...input, computerOf: session => ({ ...input.computerOf(session), ...(which(session.id) && { line: "checking" as const }) }) });
     const working = (from: ReturnType<typeof buildMapModel>) => from.projects.flatMap(project => project.counts).filter(({ state }) => state === "working").map(({ still }) => !!still);

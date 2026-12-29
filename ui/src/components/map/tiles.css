@@ -56,7 +56,7 @@
 .m2 .m2-tile :is(.m2-dots, .m2-computer, .m2-pr, .m2-pages, .m2-fold) { position: relative; z-index: 2; }
 .m2 .m2-dots:hover { background: #0002; }
 /* As large as two letters, so nothing else on the tile moves. */
-.m2 .m2-sign { flex: none; display: grid; place-items: center; box-sizing: content-box; width: 1.2em; height: 1.4em; padding: 1px 5px; border: 2.5px solid; border-radius: 7px; font: 700 max(15px, calc(10.5px * var(--m2-iz, 1))) / 1.4 var(--m2-mono); }
+.m2 .m2-sign { flex: none; display: grid; place-items: center; place-content: center; box-sizing: content-box; width: 1.2em; height: 1.4em; padding: 1px 5px; border: 2.5px solid; border-radius: 7px; font: 700 max(15px, calc(10.5px * var(--m2-iz, 1))) / 1.4 var(--m2-mono); }
 .m2 .m2-sign > svg { width: 1.45em; height: 1.45em; }
 .m2 .m2-sign > span { font: inherit; }
 .m2 .m2-card > .m2-state { padding: 11px 16px 0; font-size: 21px; line-height: 1.2; }
