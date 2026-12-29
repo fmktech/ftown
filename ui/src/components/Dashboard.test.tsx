@@ -10,6 +10,7 @@ import type { TerminalTransportApi } from "@/lib/direct-transport/contract";
 import type { MessageClient } from "@/lib/message-client";
 import { cloneElement, type ReactNode } from "react";
 import { useBridgeUpdates } from "@/hooks/useBridgeUpdates";
+import { loadManagement } from "@/lib/management-loader";
 
 const state = vi.hoisted(() => ({
   sessions: [] as Session[],
@@ -71,6 +72,8 @@ vi.mock("@/hooks/useBridges", () => ({ useBridges: () => ({ bridges: state.bridg
 vi.mock("@/hooks/useAllSessionEvents", () => ({ useAllSessionEvents: () => ({
   sessionActivity: state.activity, lastActivity: state.lastActivity, markSessionIdle: vi.fn(), clearSessionAttention: state.clearSessionAttention, answerSessionAttention: state.answerSessionAttention, answerAttentionItem: state.answerAttentionItem, dismissAttentionItem: state.dismissAttentionItem, refreshSessionAttention: state.refreshSessionAttention,
 }) }));
+const soon = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/management-loader", async original => ({ ...await original<typeof import("@/lib/management-loader")>(), managementSoon: soon }));
 vi.mock("./Terminal", async () => {
   const { forwardRef, useImperativeHandle } = await import("react");
   return { Terminal: forwardRef(function Terminal({ sessionId, headerActions, phoneBar, bar, connection }: { sessionId: string | null; bar?: (now: { connection: string | null; problem: string | null; tokens: string | null }) => ReactNode; connection?: number; headerActions?: ReactNode; phoneBar?: { status: ReactNode; menu: (details: string[]) => ReactNode } }, ref) {
@@ -147,6 +150,19 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); Reflect.deleteProperty(navigator, "clipboard"); Reflect.deleteProperty(document, "execCommand"); });
 
+it.each<[string, () => void, number, number]>([
+  ["no agent is open", () => { state.sessions = []; }, 0, 1],
+  ["no computer is ready", () => { state.sessions = []; state.bridges = []; }, 0, 0],
+  ["the list is not there yet", () => { state.sessions = []; state.listing = "waiting"; }, 0, 0],
+  ["an agent is open: its terminal comes first", () => { window.history.replaceState(null, "", "/?session=ordinary"); }, 1, 0],
+])("fetches the parts for later a moment after a computer is ready, when %s", async (_, given, terminals, times) => {
+  const { bridges } = state; vi.useFakeTimers(); given();
+  try {
+    dashboard(); await act(() => vi.advanceTimersByTimeAsync(0)); expect(soon).not.toHaveBeenCalled();
+    await act(() => vi.advanceTimersByTimeAsync(10_000)); expect(screen.queryAllByTestId("terminal").filter(shown => shown.textContent)).toHaveLength(terminals); expect(soon).toHaveBeenCalledTimes(times);
+  } finally { state.bridges = bridges; vi.useRealTimers(); window.history.replaceState(null, "", "/"); }
+});
+
 it("does not reissue bridge update reads when Dashboard rerenders with a fresh RPC callback", async () => {
   dashboard();
   await waitFor(() => expect(state.rpcCommands.filter(type => type === "get_bridge_update")).toHaveLength(1));
@@ -185,6 +201,7 @@ it("returns the focus to the computer's menu button after its security log", () 
 });
 
 describe("a computer that is away keeps its name", () => {
+  beforeAll(async () => { await loadManagement(); }, 60_000);
   const present = state.bridges;
   afterEach(() => { state.bridges = present; });
   const menu = () => { fireEvent.click(screen.getByRole("button", { name: "Computers" })); };

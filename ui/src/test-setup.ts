@@ -30,3 +30,6 @@ afterEach(() => {
   running = false;
   if (inside.size) throw new Error(`Loaded for the first time inside a test: ${[...inside].join(", ")}. Load it before the tests: beforeAll(async () => { await import("…"); }, 60_000);`);
 });
+
+/** Every drawn terminal fetches the parts for later by itself. A test would load them in passing, or not, as its time goes. The tests of that take the real one. */
+vi.mock("@/lib/management-loader", async original => ({ ...await original<typeof import("@/lib/management-loader")>(), managementSoon: () => {} }));

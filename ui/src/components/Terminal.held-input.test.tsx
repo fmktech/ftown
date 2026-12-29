@@ -9,6 +9,8 @@ import { Terminal, type TerminalHandle } from "@/components/Terminal";
 import type { TerminalDataHandlers, TerminalTransportApi } from "@/lib/direct-transport/contract";
 import { RUN_MS, WorkspaceTerminalTransport } from "@/lib/pq/workspace-terminal-transport";
 
+const soon = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/management-loader", () => ({ managementSoon: soon }));
 beforeAll(() => {
   window.matchMedia ??= ((q: string) => ({ matches: false, media: q, onchange: null, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent: () => false })) as unknown as typeof window.matchMedia;
   (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} };
@@ -42,6 +44,13 @@ async function away() {
     /** The dashboard builds a new terminal for the new connection. */
     back: async (text: string) => { const next = connection(); act(() => router.add("b1", next.api)); rerender(element(2)); await next.screen(text); return next; } };
 }
+it("fetches the parts for later only when the first screen of the computer is drawn", async () => {
+  soon.mockClear(); const router = new WorkspaceTerminalTransport(), first = connection(); router.add("b1", first.api);
+  render(<Terminal transport={router} sessionId="s1" bridgeId="b1" isRunning shellType="shell" />);
+  await act(async () => {}); expect(soon).not.toHaveBeenCalled();
+  await first.screen("$ "); expect(soon).toHaveBeenCalled();
+});
+
 const button = (name: string) => screen.queryByRole("button", { name }) as HTMLButtonElement | null;
 
 it("shows only how much waits, and sends it by itself to the same screen in a new terminal", async () => {

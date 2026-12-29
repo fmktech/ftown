@@ -3,7 +3,8 @@ const origin = self.location.origin;
 const shell = '/workspace/connect';
 const wasm = '/workspace/ftown-tls.wasm';
 const build = new URL(self.location.href).searchParams.get('build');
-const cacheName = 'ftown-workspace-shell-' + build;
+const stores = 'ftown-workspace-shell-';
+const cacheName = stores + build;
 const assetPath = /^\/_next\/static\/[a-zA-Z0-9_./%()~-]+\.(?:js|css|woff2?)$/;
 const workspaceAssets = [
   '/workspace/manifest.json',
@@ -19,6 +20,33 @@ function asset(value, base) {
 }
 function request(url, cache = 'reload') {
   return new Request(url, { credentials: 'omit', redirect: 'error', cache, referrerPolicy: 'no-referrer' });
+}
+/** Scripts and styles whose name carries their content: the last part ends in 16 hex digits. */
+const named = /^\/_next\/static\/(?:chunks|css)\/(?:[^/]+\/)*(?:[^/]*[-.])?[0-9a-f]{16}\.(js|css)$/;
+const types = { js: /^(?:text|application)\/(?:x-)?javascript\b/, css: /^text\/css\b/ };
+/** The page has just loaded most of its files: they are taken from the browser's own copy. Never from an older saved page, or a wrong one would go on for ever. */
+async function file(url) {
+  const kind = named.exec(new URL(url).pathname)?.[1];
+  const good = response => response.ok && (!kind || types[kind].test(response.headers.get('content-type') ?? ''));
+  let response = await fetch(request(url, kind ? 'default' : 'reload'));
+  if (kind && !good(response)) response = await fetch(request(url));
+  if (!good(response)) throw new Error('Workspace asset unavailable');
+  return response;
+}
+/** The largest file by far, the same in many versions, under a name that does not say so. Any copy will do whose content is the one the page names. */
+async function encryption(url, sha256) {
+  if (!sha256) return file(url);
+  const older = (await caches.keys()).filter(name => name.startsWith(stores) && name !== cacheName);
+  for (const copy of [...older.map(name => () => caches.match(url, { cacheName: name })), () => fetch(request(url, 'force-cache')), () => fetch(request(url))]) {
+    try {
+      const response = await copy();
+      if (!response?.ok) continue;
+      const bytes = await response.arrayBuffer();
+      const found = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), byte => byte.toString(16).padStart(2, '0')).join('');
+      if (found === sha256) return new Response(bytes, { headers: { 'content-type': 'application/wasm' } });
+    } catch { /* The next one. */ }
+  }
+  throw new Error('Workspace encryption file unavailable');
 }
 async function cacheShell() {
   if (!build || !/^[a-zA-Z0-9._-]{1,100}$/.test(build)) throw new Error('Invalid workspace build');
@@ -37,7 +65,10 @@ async function cacheShell() {
   if (!Array.from(resources).some(url => new URL(url).pathname.endsWith('.js')) || resources.size > 200) throw new Error('Missing workspace assets');
   try {
     // A marker (the shell document) becomes visible only after every required asset has arrived.
-    await cache.addAll(Array.from(resources, url => request(url)));
+    const sha256 = /<meta name="ftown-workspace-encryption" content="([0-9a-f]{64})"/.exec(html)?.[1];
+    // All have ended before a failure deletes the store: none may be put into it afterwards.
+    const saved = await Promise.allSettled(Array.from(resources, async url => cache.put(url, await (new URL(url).pathname === wasm ? encryption(url, sha256) : file(url)))));
+    for (const { status, reason } of saved) if (status === 'rejected') throw reason;
     const fonts = new Set();
     // The styles are in the page itself, or in files of their own.
     const styles = [[html, origin]];
@@ -91,7 +122,7 @@ async function openShell(req) {
 self.addEventListener('install', event => event.waitUntil(cacheShell().then(() => self.skipWaiting())));
 self.addEventListener('activate', event => event.waitUntil((async () => {
   for (const name of await caches.keys()) {
-    if (name.startsWith('ftown-workspace-shell-') && name !== cacheName) await caches.delete(name);
+    if (name.startsWith(stores) && name !== cacheName) await caches.delete(name);
   }
   await self.clients.claim();
 })()));
