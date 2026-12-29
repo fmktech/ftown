@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # A second source for the images of Docker Hub on a CI runner: Docker asks this copy first and Docker Hub when the copy does not answer.
-# Images are named with their digest, so it does not matter which one they come from. Without the copy the work goes on as before.
+# An image named with its digest is the same from both, and the others are named with their full version. Without the copy the work goes
+# on as before.
 set -euo pipefail
 mirror=https://mirror.gcr.io file=/etc/docker/daemon.json
 [[ ${CI:-} == true && $(uname -s) == Linux ]] || { echo "Only for a CI runner: it changes the settings of Docker" >&2; exit 2; }

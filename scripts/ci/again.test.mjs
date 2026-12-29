@@ -81,6 +81,14 @@ for (const [name, line] of [
   ['a name that is not found', 'curl: (6) Could not resolve host: nodejs.org'],
   ['npm, connection cut', 'npm error code ECONNRESET'],
   ['npm, server', 'npm error code E503'],
+  ['Docker, connection ended', 'Error response from daemon: Get "https://registry-1.docker.io/v2/": EOF'],
+  ['Docker, no answer', 'failed to do request: context deadline exceeded'],
+  ['Docker, no way', 'dial tcp 203.0.113.7:443: connect: no route to host'],
+  ['a server behind another one', 'curl: (22) The requested URL returned error: 522'],
+  ['npm, no network', 'npm error code ENETUNREACH'],
+  ['npm, no way', 'npm error code EHOSTUNREACH'],
+  ['Node', 'TypeError: fetch failed'],
+  ['apt, server', 'E: Unable to connect to azure.archive.ubuntu.com:http:'],
   ['Playwright', 'Error: Download failed: server returned code 502 body'],
 ]) test(`counts as an outage: ${name}`, async t => {
   const { status, pauses } = await again(t, ['sh', '-c', `echo '${line}' >&2; exit 7`]);
@@ -88,7 +96,7 @@ for (const [name, line] of [
   assert.deepEqual(pauses, PAUSES);
 });
 
-for (const line of ['npm error code ERESOLVE', 'npm error code EINTEGRITY', 'error TS2322: Type string is not assignable to type number', 'npm error 404 Not Found - GET https://registry.npmjs.org/no-such-package', 'built 502 modules'])
+for (const line of ['npm error code ERESOLVE', 'npm error code EINTEGRITY', 'npm error code ETARGET', 'curl: (22) The requested URL returned error: 403', 'curl: (22) The requested URL returned error: 404', 'error TS2322: Type string is not assignable to type number', 'npm error 404 Not Found - GET https://registry.npmjs.org/no-such-package', 'built 502 modules'])
   test(`ends at once: ${line}`, async t => {
     const { status, pauses } = await again(t, ['sh', '-c', `echo '${line}'; exit 3`]);
     assert.equal(status, 3);
