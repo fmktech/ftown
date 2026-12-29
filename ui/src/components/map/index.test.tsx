@@ -54,7 +54,7 @@ describe.each([["wide", true], ["a phone", false]])("boards and discussions, %s"
   const projects = [{ id: "1", name: "Lantern", bridgeId: "birch" }, { id: "2", name: "Tidepool", bridgeId: "birch" }], digests = demoGlance().digests;
   const start = async (hidden = false, known = projects) => {
     vi.useFakeTimers({ now: demoGlance().now }); onTestFinished(() => { vi.useRealTimers(); });
-    vi.stubGlobal("IntersectionObserver", class { constructor(private call: (rows: object[]) => void) {} observe(target: Element) { this.call([{ target, isIntersecting: true }]); } disconnect() {} });
+    vi.stubGlobal("IntersectionObserver", class { constructor(private call: (rows: object[]) => void) {} observe(target: Element) { this.call([{ target, isIntersecting: true }]); } unobserve() {} disconnect() {} });
     const setOpenBoard = vi.fn(), sendCommand = vi.fn(async ({ payload }: { payload: { projects: Array<{ projectId: string }> } }) => ({ success: true, data: { projects: payload.projects.map(({ projectId }) => ({ projectId, mark: "1", digest: digests.get(projectId === "1" ? "Lantern" : "Tidepool") })), left: [] } }));
     page({ isDesktop, boards: { projects: known, homes: [] }, updateIds: ["birch"], connections: new Map([["birch", 1]]), setOpenBoard, postsRead: new Map(), rpc: { sendCommand }, transport: { quiet: async () => "quiet" } }, hidden);
     await act(() => vi.advanceTimersByTimeAsync(3_000)); await act(() => vi.advanceTimersByTimeAsync(1_000));

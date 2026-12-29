@@ -44,7 +44,7 @@ export interface MapTile {
   /** Its workers, in the order of the list. */
   children: string[];
   /** All workers below it, at every depth, by state. */
-  below: Array<{ state: TileState; count: number }>;
+  below: Array<{ state: TileState; count: number; still?: boolean }>;
   unfolded: boolean;
   /** Its own, and those of everybody who is folded away below it, most urgent first. */
   notes: MapNote[];
@@ -57,7 +57,7 @@ export interface MapProject {
   color: number;
   /** Agents without a manager in this project. */
   roots: string[];
-  counts: Array<{ state: TileState; count: number }>;
+  counts: Array<{ state: TileState; count: number; still?: boolean }>;
   /** Home computers that hold a board of this name. */
   boards: number;
   /** Only while something happens there, and switched on in the menu. */

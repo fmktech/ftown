@@ -41,9 +41,11 @@ export function harnessLabel(harness?: ShellType): string {
   return HARNESS_LABELS[harness];
 }
 
-function HarnessGlyph({ harness }: { harness?: ShellType }) {
+/** The symbol alone, in the colour and size of what is around it. */
+export function HarnessGlyph({ harness }: { harness?: ShellType }) {
   // Brand path data is vendored from @lobehub/icons-static-svg 1.94.0 (MIT).
   // https://github.com/lobehub/lobe-icons — kept inline for local-first rendering.
+  // Antigravity: 1.107.0 of the same. Oh My Pi: site/public/favicon.svg of https://github.com/can1357/oh-my-pi (MIT). Muse: drawn here, no official one was found.
   switch (harness) {
     case "claude":
       return (
@@ -76,7 +78,11 @@ function HarnessGlyph({ harness }: { harness?: ShellType }) {
         </svg>
       );
     case "omp":
-      return <span aria-hidden="true" className="font-mono text-[9px] font-bold leading-none">omp</span>;
+      return (
+        <svg width="100%" height="100%" viewBox="8.5 11 48 48" fill="currentColor" aria-hidden="true">
+          <path d="M10 14h45v9h-9v33h-9V23h-9v22h-9V23h-9z" />
+        </svg>
+      );
     case "pi":
       return (
         <svg width="100%" height="100%" viewBox="0 0 24 24" fill="currentColor" fillRule="evenodd" aria-hidden="true">
@@ -121,7 +127,7 @@ function HarnessGlyph({ harness }: { harness?: ShellType }) {
     case "antigravity":
       return (
         <svg width="100%" height="100%" viewBox="0 0 24 24" fill="currentColor" fillRule="evenodd" aria-hidden="true">
-          <path d="M12 2.5l9 9-2.5 2.5L12 7.5 5.5 14 3 11.5l9-9zM12 11l6.5 6.5-2.3 2.3L12 15.6l-4.2 4.2-2.3-2.3L12 11z" />
+          <path d="M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z" />
         </svg>
       );
     default:
