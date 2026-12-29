@@ -3,10 +3,10 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { expect, type Page } from "@playwright/test";
-import { waitForSessionId } from "../helpers/bridge-api";
+import { bridgeApiFetch, waitForSessionId } from "../helpers/bridge-api";
 import { BRIDGE_HOME, E2E_DIR } from "../helpers/config";
 import { test } from "../helpers/fixtures";
-import { controlBroker, controlDirect, withShells } from "../helpers/pq-transport";
+import { controlBroker, controlDirect, holdIncoming, withShells } from "../helpers/pq-transport";
 import { loginWorkspace } from "../helpers/pq-workspace";
 import { atomicHtml, createPreviewFixture, previewSimpleHtml } from "../helpers/session-preview";
 import { isolatedEnv } from "../../scripts/test-env/real-config-env.mjs";
@@ -100,6 +100,51 @@ test("a reload brings both back, and what is typed while the right one opens rea
     if (await unlock.isVisible()) await unlock.click();
     await prompt(page, fig); await prompt(page, plum); await hasKeyboard(page, plum);
     expect((await side(page, fig).boundingBox())!.x).toBeLessThan((await side(page, plum).boundingBox())!.x);
+  });
+});
+
+/** These shells leave no exit code behind, so the button says "Retry" here. */
+const rerun = (page: Page) => page.getByRole("button", { name: /^(Rerun|Retry)/ }).filter({ visible: true }).first().click({ timeout: 45_000 });
+const exit = async (page: Page, name: string) => { await page.keyboard.type("exit\n"); await expect.poll(() => text(page, name), { timeout: 45_000 }).toBe("[exited]"); };
+const waiting = (page: Page, name: string) => side(page, name).getByTestId("held-input");
+
+test("after Rerun the keyboard is in the new terminal of that side, on the map and on today's page", async ({ page }) => {
+  test.setTimeout(240_000);
+  const [fig, plum] = names("Fig", "Plum");
+  /** The new program has its prompt there, and the page has signed on to it. */
+  const runs = async (name: string) => { await prompt(page, name); await expect(side(page, name).locator("[data-takes-input]")).toHaveCount(1, { timeout: 45_000 }); await hasKeyboard(page, name); };
+  await loginWorkspace(page, { bridge: "writer" });
+  await withShells([fig, plum], async () => {
+    await page.getByText(fig, { exact: true }).filter({ visible: true }).first().click();
+    await prompt(page, fig); await into(page, fig);
+    await exit(page, fig); await rerun(page); await runs(fig);
+    await page.keyboard.type("echo list-$((40+2))\n");
+    await expect.poll(() => text(page, fig), { timeout: 45_000 }).toContain("list-42"); await expect(waiting(page, fig)).toHaveCount(0);
+    await pair(page, fig, plum);
+    await exit(page, plum); await rerun(page); await runs(plum);
+    await page.keyboard.type("echo map-$((40+2))\n");
+    await expect.poll(() => text(page, plum), { timeout: 45_000 }).toContain("map-42"); await expect(waiting(page, plum)).toHaveCount(0);
+    expect(await text(page, fig)).not.toContain("map-"); await expect(waiting(page, fig)).toHaveCount(0);
+  });
+});
+
+test("typed after Rerun before the page has signed on to the new program: it waits on its side and goes once, with Send", async ({ page }) => {
+  test.setTimeout(240_000);
+  const [fig, plum] = names("Fig", "Plum"), line = await holdIncoming(page);
+  await loginWorkspace(page, { bridge: "writer" });
+  await withShells([fig, plum], async () => {
+    await pair(page, fig, plum); await exit(page, plum);
+    const id = await waitForSessionId(plum), screen = async () => ((await bridgeApiFetch("GET", `/api/sessions/${id}/screen`)).body as { lines: string[] }).lines.join("").trim();
+    await line.hold(); await rerun(page);
+    // The new program has its prompt at the computer, and the page knows nothing of it.
+    await expect.poll(screen, { timeout: 45_000 }).toMatch(/\$$/); expect(await text(page, plum)).toBe("[exited]");
+    await into(page, plum); await hasKeyboard(page, plum); await page.keyboard.type("echo kept-$((40+2))\n");
+    await line.release();
+    await expect(waiting(page, plum)).toContainText("20 characters not sent", { timeout: 45_000 }); await prompt(page, plum);
+    expect(await text(page, plum)).not.toContain("kept"); expect(await screen()).not.toContain("kept"); await expect(waiting(page, fig)).toHaveCount(0);
+    await waiting(page, plum).getByRole("button", { name: "Send", exact: true }).click({ timeout: 45_000 });
+    await expect.poll(() => text(page, plum), { timeout: 45_000 }).toContain("kept-42"); await expect(waiting(page, plum)).toHaveCount(0);
+    expect((await text(page, plum)).split("kept-42")).toHaveLength(2); expect(await text(page, fig)).not.toContain("kept");
   });
 });
 

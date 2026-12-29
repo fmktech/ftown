@@ -440,7 +440,10 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
       else shown.terminal.heldInput({ state: 'unconfirmed', characters: unconfirmed, later: view.characters + (view.later ?? 0), ...(view.full && { full: true }) });
     }
     else shown.terminal.heldInput(shown.held.quiet ? null : view && { ...view, ...(unconfirmed && { later: unconfirmed + (view.later ?? 0) }), canSend: this.isReady(id, shown) });
+    this.mark(id, shown);
   }
+
+  private mark(id: string, shown: Shown): void { shown.terminal.takesInput?.(this.isReady(id, shown) && !shown.held.view); }
 
   private isFree(id: string): boolean { return this.writers.get(id)?.free ?? true; }
 
@@ -450,7 +453,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
   private isPlanned(id: string, shown: Shown): boolean { return this.isAttached(id) && shown.planned !== undefined && shown.planned === this.owner(id); }
 
   private unready(bridgeId: string): void {
-    for (const [id, shown] of this.shown) if (shown.bridgeId === bridgeId) { shown.ready = shown.planned = undefined; if (shown.held.view) this.tell(id, shown); }
+    for (const [id, shown] of this.shown) if (shown.bridgeId === bridgeId) { shown.ready = shown.planned = undefined; if (shown.held.view) this.tell(id, shown); else this.mark(id, shown); }
   }
 
   private distrust(bridgeId: string): void { for (const shown of this.shown.values()) if (shown.bridgeId === bridgeId) shown.held.distrust(); }
@@ -560,7 +563,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
       if (this.shown.get(id) === shown && shown.terminal === terminal && this.owner(id) === transport && this.isAttached(id) && this.isFree(id)) {
         shown.ready = transport; shown.before = null;
         shown.held.connected();
-        if (shown.held.view) this.tell(id, shown);
+        if (shown.held.view) this.tell(id, shown); else this.mark(id, shown);
       }
     });
   }

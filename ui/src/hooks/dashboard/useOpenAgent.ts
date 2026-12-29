@@ -1,7 +1,8 @@
-import { useCallback } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import type { SessionHeaderActionsProps } from "@/components/SessionHeaderActions";
 import { useSide, type useSideState } from "@/hooks/dashboard/useSide";
 import type { TerminalTransportApi } from "@/lib/direct-transport/contract";
+import { acts } from "@/lib/person";
 import { offlineNotice, type OfflineBridge } from "@/lib/session-reachability";
 import type { Session, ShellType } from "@/types";
 
@@ -23,7 +24,7 @@ interface Known<Computer extends { path?: string }> extends Omit<SideInput, "sid
  * Nothing in here may look at the whole page: two of them can stand side by side.
  */
 export function useOpenAgent<Computer extends { path?: string }>({ side, selectedSessionId, offlineBridges, bridgeIdentities, workspaceById, transport, requestStop, retrySession, markInterruptIdle, ...shared }: Known<Computer>) {
-  const { sessions, inboxOpen } = shared, { setOpenAttention, setMobileTab, scheduleTerminalRenderAdjustment } = side;
+  const { sessions, inboxOpen } = shared, { setOpenAttention, setMobileTab, scheduleTerminalRenderAdjustment, terminalRef } = side;
   const selectedSession = sessions.find((s) => s.id === selectedSessionId) ?? null;
   const selectedOfflineBridge = selectedSession ? offlineBridges.get(selectedSession.bridgeId) : undefined;
   const selectedOffline = !!selectedOfflineBridge;
@@ -36,9 +37,21 @@ export function useOpenAgent<Computer extends { path?: string }>({ side, selecte
   const handleStopSession = useCallback(() => {
     if (selectedSessionId) requestStop(selectedSessionId);
   }, [selectedSessionId, requestStop]);
+  /** The agent that was started again here, and how often the person had done something by then. */
+  const relaunched = useRef<{ id: string; at: number } | null>(null);
   const handleRelaunchSession = useCallback(() => {
-    if (selectedSessionId) retrySession(selectedSessionId);
+    if (!selectedSessionId) return;
+    relaunched.current = { id: selectedSessionId, at: acts() };
+    retrySession(selectedSessionId);
   }, [selectedSessionId, retrySession]);
+  // Its button is gone once it runs, and the keyboard with it. It goes to the terminal, unless the person has done something since. A click into an agent's page counts for nothing here, but the focus is there then. On a phone that would raise the keys.
+  const status = selectedSession?.status, { isDesktop } = shared;
+  useEffect(() => {
+    const asked = relaunched.current;
+    if (!asked || (asked.id === selectedSessionId && status !== "running")) return;
+    relaunched.current = null;
+    if (asked.id === selectedSessionId && asked.at === acts() && isDesktop && !document.activeElement?.closest('iframe, dialog, [role="dialog"]')) terminalRef.current?.focus();
+  }, [selectedSessionId, status, isDesktop, terminalRef]);
   const selectedTransportMode = selectedSessionId ? transport?.getMode(selectedSessionId) ?? "connecting" : null;
   const sessionActionProps: SessionHeaderActionsProps | null = selectedSession && { hasPreview: Boolean(selectedPreviewDescriptor), previewOpen,
     running: selectedSession.status === "running", relaunchLabel: sessionRelaunchLabel ?? null,

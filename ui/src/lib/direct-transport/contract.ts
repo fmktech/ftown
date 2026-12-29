@@ -76,6 +76,8 @@ export interface HeldInputTerminal {
   missedInput?(view: MissedInputView | null): void;
   /** True: it is connected again and still shows the screen from before. */
   loading?(loading: boolean): void;
+  /** Whether what is typed now goes out at once: signed on to the program whose screen is drawn, and nothing waits before it. */
+  takesInput?(takes: boolean): void;
   /** Typed input was dropped while the terminal was not attached, so no other handler hears of it. */
   unsent(notice?: TerminalInputNotice): void;
 }
