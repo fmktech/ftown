@@ -35,14 +35,17 @@ export interface SessionCardDeclared {
   blockedOn?: CardBlockedOn;
   next?: string;
   updatedAt: string; // ISO, set by the bridge
-  /** Only while state is 'waiting_review'. Another one each time the agent begins to wait, and when it asks with another headline after a dismissal; other changes of the card keep it. Set by the bridge. */
+  /** Only while the agent waits for the person: for a review, or 'blocked' on a human. Another one each time it begins to wait, when a question gets another text, and when it asks under another headline after a dismissal; other changes of the card keep it. Set by the bridge. */
   reviewId?: string;
-  /** The person has put this review away. The card itself stays as the agent wrote it. */
+  /** The person has put this review or question away. The card itself stays as the agent wrote it. */
   reviewDismissed?: true;
 }
 
-/** Which review a card waits for. A card from before reviews had an id is known by its time. */
-export const reviewOf = (card: SessionCardDeclared | undefined): string | undefined => card?.state === 'waiting_review' ? card.reviewId ?? card.updatedAt : undefined;
+/** What a card wants from the person, if anything. */
+export const askOf = (card: SessionCardDeclared | null | undefined): 'review' | 'question' | undefined =>
+  card?.state === 'waiting_review' ? 'review' : card?.state === 'blocked' && card.blockedOn?.kind === 'human' ? 'question' : undefined;
+/** Which review or question a card waits with. A card from before these had an id is known by its time. */
+export const reviewOf = (card: SessionCardDeclared | undefined): string | undefined => askOf(card) && (card!.reviewId ?? card!.updatedAt);
 
 /**
  * Partial update. Omitted field = unchanged; null = remove.

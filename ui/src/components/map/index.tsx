@@ -204,7 +204,7 @@ function WholeMap({ c, view, hidden, inbox }: MapFaceProps) {
     newAgent: (project, parent) => now.current.addSession(project, parent),
     openBoard: (name, id) => boardAt(name, id), openTicket: (name, ticket, id) => boardAt(name, id, { ticket }), openTalk: (name, thread, id) => boardAt(name, id, { thread: thread?.threadId ?? null }),
     openProjectMenu: (project, anchor) => setProjectMenu({ project, anchor }),
-    dismissReviews: reviews.dismiss,
+    dismissNotes: reviews.dismiss,
     showProjects: names => now.current.c.projectGroups.setProjectsHidden(names, false),
     openComputers: () => now.current.c.setShowBridges(true),
     openInbox: () => { now.current.c.setOpenBoard(null); now.current.c.setInboxOpen(true); },
@@ -232,8 +232,8 @@ function WholeMap({ c, view, hidden, inbox }: MapFaceProps) {
         relaunch: own?.relaunchLabel ? { label: own.relaunchLabel, run: own.onRelaunch, disabled: own.offline } : undefined, ...(c.pair && { keys: place === active, onClose: () => c.closeSide(place) }), ...(c.canBeside && { onSplit: () => openSessionJump(true) }) });
       // Finished news is no question: it stays in the inbox.
       const asked = entries.filter(entry => entry.session.id === id && !isFinishedNotice(entry.notice)).sort((a, b) => Number(isWithParent(a.notice)) - Number(isWithParent(b.notice)));
-      const waits = tile?.notes.find(note => note.kind === "review" && note.sessionId === id);
-      bands[place].set(id ? { sessionId: id, entries: asked, look, ...(waits && { review: { text: waits.text, onDismiss: () => actions.dismissReviews([id]) } }), describeClosed: c.describeClosed, onDismiss: inbox.onDismiss, onReply: inbox.onReply, onAnswer: inbox.onAnswer,
+      const waits = tile?.notes.find(note => (note.kind === "review" || (note.kind === "question" && !note.entry)) && note.sessionId === id);
+      bands[place].set(id ? { sessionId: id, entries: asked, look, ...(waits && { waits: { kind: waits.kind as "review" | "question", text: waits.text, onDismiss: () => actions.dismissNotes([waits]) } }), describeClosed: c.describeClosed, onDismiss: inbox.onDismiss, onReply: inbox.onReply, onAnswer: inbox.onAnswer,
         onTerminal: () => { if (isDesktop) side.terminalRef.current?.focus(); /* On a phone that would raise the keyboard. */ } } : undefined);
     }
   });

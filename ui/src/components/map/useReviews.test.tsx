@@ -6,17 +6,19 @@ import { useSessions } from "@/hooks/useSessions";
 import type { MessageClient } from "@/lib/message-client";
 import type { CommandResponse, Session, SessionCard } from "@/types";
 import { demoInput, smallDemo } from "./demo";
-import { buildMapModel, reviewKey } from "./model";
+import { buildMapModel, reviewKey, stuckKey } from "./model";
+import type { MapNote } from "./types";
 import { useReviews } from "./useReviews";
 
 const at = "2026-01-01T00:00:00Z", card = (more: Partial<SessionCard> = {}): SessionCard => ({ state: "waiting_review", headline: "Three pages", updatedAt: at, reviewId: "one", ...more });
 const agent = (id: string, own: SessionCard): Session => ({ id, name: id, bridgeId: "oak", command: "claude", status: "running", createdAt: at, updatedAt: at, card: own }) as Session;
-let away: ReadonlySet<string>, dismiss: (ids: readonly string[]) => void;
-const send = vi.fn(async (_session: Session, _gone: boolean) => {});
-function Page({ sessions }: { sessions: Session[] }) { const got = useReviews({ sessions, dismissReview: send }, "me"); ({ away, dismiss } = got); return <>{got.line}</>; }
-const go = (ids: string[]) => act(async () => { dismiss(ids); }), press = (name: string) => act(async () => { fireEvent.click(screen.getByRole("button", { name })); });
+let away: ReadonlySet<string>, dismiss: (notes: readonly Pick<MapNote, "kind" | "sessionId" | "key">[]) => void;
+const send = vi.fn(async (_session: Session, _gone: boolean) => {}), unblock = vi.fn(async (_session: Session) => {});
+let shown: Session[] = [];
+function Page({ sessions }: { sessions: Session[] }) { shown = sessions; const got = useReviews({ sessions, dismissReview: send, dismissSessionBlock: unblock }, "me"); ({ away, dismiss } = got); return <>{got.line}</>; }
+const go = (ids: string[], kind: MapNote["kind"] = "review") => act(async () => { dismiss(ids.map(sessionId => { const session = shown.find(({ id }) => id === sessionId)!; return { sessionId, kind, key: kind === "stuck" ? `block:${sessionId}@${session.block!.transitionKey}` : reviewKey(session) ?? "" }; })); }), press = (name: string) => act(async () => { fireEvent.click(screen.getByRole("button", { name })); });
 
-beforeEach(() => { localStorage.clear(); send.mockReset().mockResolvedValue(undefined); });
+beforeEach(() => { localStorage.clear(); for (const way of [send, unblock]) way.mockReset().mockResolvedValue(undefined); });
 afterEach(cleanup);
 
 it("is away at once, and the computer keeps it from then on", async () => {
@@ -47,6 +49,13 @@ it("is not decided by the list this device has kept, but by the first word of th
     rerender(<Page sessions={[{ ...old, card: over }]} />); expect(away.size).toBe(0);
   }
 });
+it("holds for a question and a warning too", async () => {
+  const asks = agent("Fig", card({ state: "blocked", reviewId: undefined, blockedOn: { kind: "human", text: "Which one?" } })), stuck = { ...agent("Plum", card({ state: "working", reviewId: undefined })), block: { transitionKey: "k", detectedAt: at } } as Session;
+  const { rerender } = render(<Page sessions={[asks, stuck]} />); await go(["Fig"], "question"); await go(["Plum"], "stuck"); const both = [reviewKey(asks), stuckKey(stuck)]; expect([...away]).toEqual(both);
+  rerender(<Page sessions={[asks, stuck].map(session => ({ ...session, card: undefined, block: undefined, lastKnownOnly: true }) as Session)} />); expect([...away]).toEqual(both);
+  rerender(<Page sessions={[asks, stuck]} />); expect([...away]).toEqual(both);
+  rerender(<Page sessions={[asks, stuck].map(session => ({ ...session, card: undefined, block: undefined }) as Session)} />); expect(away.size).toBe(0);
+});
 it("keeps no more than the newest 200, for agents that never come again", async () => {
   const many = Array.from({ length: 201 }, (_, i) => agent(`a${i}`, card({ reviewId: undefined }))); render(<Page sessions={many} />);
   await go(many.map(({ id }) => id)); expect(away.size).toBe(200); expect(away.has(reviewKey(many[0])!)).toBe(false); expect(away.has(reviewKey(many[200])!)).toBe(true);
@@ -59,7 +68,7 @@ function loadPage() {
   const rpc = { publishCommand: (command: { requestId: string }) => { asked.push(command.requestId); }, onResponse: (listen: (answer: CommandResponse) => void) => { hear.add(listen); return () => { hear.delete(listen); }; }, onSubscribed: (ready: () => void) => { ready(); return () => {}; } } as unknown as BridgeRpc;
   let list: Session[] = [];
   function Loaded() {
-    const { sessions } = useSessions(client, "user", rpc), got = useReviews({ sessions, dismissReview: send }, "me"); list = sessions; ({ away, dismiss } = got);
+    const { sessions } = useSessions(client, "user", rpc), got = useReviews({ sessions, dismissReview: send, dismissSessionBlock: unblock }, "me"); list = shown = sessions; ({ away, dismiss } = got);
     const input = demoInput(smallDemo()); counted.push(buildMapModel({ ...input, computerOf: () => input.computerOf(input.sessions[0]), projects: [{ ...input.projects[0], roots: sessions.map(({ id }) => id) }], sessions, seen: got.away }).waiting.review.length); return null;
   }
   const { unmount } = render(<Loaded />);
@@ -101,4 +110,28 @@ it("comes back for another review, not for another headline", () => {
   const away = ["review:t2@one"];
   expect(mapWith(card({ headline: "Four pages", updatedAt: "2026-01-03T00:00:00Z" }), away).waiting.review).not.toContain("t2");
   expect(mapWith(card({ reviewId: "two" }), away).waiting.review).toContain("t2");
+});
+
+it("does nothing when the agent has come to something else than the person saw", async () => {
+  render(<Page sessions={[agent("Fig", card({ reviewId: "two" })), { ...agent("Plum", card({ state: "working" })), block: block() }]} />);
+  await act(async () => { dismiss([{ kind: "review", sessionId: "Fig", key: "review:Fig@one" }, { kind: "stuck", sessionId: "Plum", key: "block:Plum@auth@other" }]); });
+  expect(send).not.toHaveBeenCalled(); expect(unblock).not.toHaveBeenCalled(); expect(away.size).toBe(0); expect(screen.queryByRole("status")).toBeNull();
+});
+const human = (more: Partial<SessionCard> = {}) => card({ state: "blocked", headline: "Waits", blockedOn: { kind: "human", text: "Which colour?" }, ...more });
+const block = (detectedAt = at): Session["block"] => ({ reason: "auth", source: "terminal", transitionKey: "auth@one", detectedAt }) as unknown as Session["block"];
+it("puts a question from the card away, on the map too, until there is another", async () => {
+  const fig = agent("Fig", human()); render(<Page sessions={[fig]} />);
+  await go(["Fig"], "question"); expect(send).toHaveBeenCalledExactlyOnceWith(fig, true); expect(screen.getByText("The question of Fig is dismissed.")).toBeTruthy(); expect(screen.getByRole("button", { name: "Undo" })).toBeTruthy();
+  expect(mapWith(human()).waiting.question).toContain("t2");
+  for (const map of [mapWith(human({ reviewDismissed: true })), mapWith(human(), ["card:t2@one"])]) { expect(map.waiting.question).not.toContain("t2"); expect(map.tiles.get("t2")).toMatchObject({ state: "blocked", stateText: "asks you, dismissed", notes: [] }); }
+  expect(mapWith(human({ reviewId: "two" }), ["card:t2@one"]).waiting.question).toContain("t2");
+});
+it("puts a warning away without a way back, and a new one shows", async () => {
+  const stuck = (since?: string) => ({ ...agent("Fig", card({ state: "working" })), block: block(since) }), { rerender } = render(<Page sessions={[stuck()]} />);
+  await go(["Fig"], "stuck"); expect(unblock).toHaveBeenCalledOnce(); expect(send).not.toHaveBeenCalled(); expect([...away]).toEqual([stuckKey(stuck())]);
+  expect(screen.getByText("The warning of Fig is dismissed.")).toBeTruthy(); expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+  const input = demoInput(smallDemo()), map = (seen: string[]) => buildMapModel({ ...input, seen: new Set(seen), sessions: input.sessions.map(session => session.id === "t2" ? { ...session, card: undefined, block: block() } : session) });
+  expect(map([]).waiting.stuck).toContain("t2"); const without = map([`block:t2@auth@one@${at}`]); expect(without.waiting.stuck).not.toContain("t2"); expect(without.tiles.get("t2")!.state).not.toBe("stuck");
+  rerender(<Page sessions={[stuck("2026-01-02T00:00:00Z")]} />); expect(away.size).toBe(0);
+  unblock.mockRejectedValue(new Error("Not reached.")); await go(["Fig"], "stuck"); expect(away.size).toBe(0); expect(screen.getByRole("alert").textContent).toBe("The warning of Fig could not be changed. Not reached.");
 });

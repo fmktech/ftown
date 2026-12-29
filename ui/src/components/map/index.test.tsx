@@ -24,6 +24,7 @@ function page(change: object = {}, hidden = true) {
   const inbox = { entries: [], onClose: none, onOpenSession: none, onDismiss: none, onReply: none, onAnswer: none };
   render(<AttentionDraftsProvider><MapFace {...{ c: known, view, hidden, inbox } as unknown as MapFaceProps} /></AttentionDraftsProvider>);
   render(<>{frame!.bar[0]({ connection: "Local", problem: null, tokens: null })}</>);
+  return frame!;
 }
 
 it("says over the terminal that other computers are away or their agents not known", () => {
@@ -89,6 +90,12 @@ describe("a review on the map", () => {
     await waitFor(() => expect(note()).toBeNull()); expect(screen.getByRole("button", { name: /^Website texts, to review, dismissed/ })).toBeTruthy();
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Undo" })); }); expect(dismissReview).toHaveBeenLastCalledWith(expect.objectContaining({ id: "t2" }), false);
   });
+});
+it("shows a question from the card below its terminal, and puts it away there", async () => {
+  const dismissReview = vi.fn(async () => {}), sessions = smallDemo().sessions.map(session => session.id === "l0" ? { ...session, card: { state: "blocked" as const, headline: "Waits", blockedOn: { kind: "human" as const, text: "Which colour?" }, updatedAt: "2026-01-01T00:00:00Z", reviewId: "one" } } : session);
+  render(<>{page({ sessions, dismissReview }).band[0]}</>); expect(screen.getByRole("region", { name: "Open question" }).textContent).toContain("Which colour?");
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Dismiss the question" })); });
+  expect(dismissReview).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "l0" }), true); await waitFor(() => expect(screen.queryByRole("region", { name: "Open question" })).toBeNull());
 });
 
 describe("the menu of an agent", () => {
