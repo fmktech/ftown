@@ -46,10 +46,11 @@ export function Dashboard(props: DashboardProps) {
     <PullRequestStatusProvider send={rpc.sendCommand} sessions={projectSessions} readyBridgeIds={readyBridges.map(b => b.bridgeId)} connected={connectionStatus === "connected" || commandReadyIds.size > 0}>
     <div
       ref={rootRef}
-      className="h-dvh flex flex-col"
+      className="clear-edges h-dvh flex flex-col"
+      data-map={map || undefined}
       style={{ background: "var(--bg-void)" }}
     >
-      {boardLinkError && <div role="alert" className="flex justify-between p-2 text-sm">{boardLinkError}
+      {boardLinkError && <div role="alert" className="flex justify-between p-2 text-sm" style={map ? undefined : { paddingTop: "max(8px, var(--safe-top))" }}>{boardLinkError}
         <button className="btn-ghost" onClick={() => setBoardLinkError("")}>Dismiss</button></div>}
       {map ? null : <TodayHeader c={c} onMap={view.turnOn} />}
 

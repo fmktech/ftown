@@ -211,8 +211,8 @@ export function ModelRoutingDialog({ open, bridgeId, name, send, onClose }: { op
   const saveDisabled = (!state.dirty && !needsReplaceConfirmation) || (needsReplaceConfirmation && !replaceInvalid) || draftErrors.length > 0 || locked || !report;
 
   return <dialog ref={ref} aria-labelledby={title} onCancel={event => { event.preventDefault(); requestClose(); }} onClick={event => { if (event.target === event.currentTarget) requestClose(); }}
-    className="fixed inset-0 m-auto max-h-[calc(100dvh_-_32px)] w-[calc(100%_-_32px)] max-w-[760px] overflow-hidden rounded-xl border border-[var(--border-muted)] bg-[var(--bg-surface)] p-0 font-[family-name:var(--font-sans)] text-[var(--text-primary)] shadow-2xl backdrop:bg-black/70">
-    <div className="flex max-h-[calc(100dvh_-_34px)] flex-col text-sm leading-[1.5]">
+    className="fixed inset-0 m-auto max-h-[calc(var(--free-height)_-_32px)] w-[calc(var(--free-width)_-_32px)] max-w-[760px] overflow-hidden rounded-xl border border-[var(--border-muted)] bg-[var(--bg-surface)] p-0 font-[family-name:var(--font-sans)] text-[var(--text-primary)] shadow-2xl backdrop:bg-black/70">
+    <div className="flex max-h-[calc(var(--free-height)_-_34px)] flex-col text-sm leading-[1.5]">
       <header className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--border-muted)] p-4 sm:px-6">
         <div className="min-w-0">
           <h2 id={title} className="text-lg font-semibold leading-6">Model routing</h2>

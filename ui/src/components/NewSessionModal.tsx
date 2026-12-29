@@ -860,6 +860,7 @@ export function NewSessionModal({ isOpen, onClose, onSubmit, bridges, upgradedBr
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+      style={{ paddingTop: "max(1rem, var(--safe-top))", paddingRight: "max(1rem, var(--safe-right))", paddingBottom: "max(1rem, var(--safe-bottom))", paddingLeft: "max(1rem, var(--safe-left))" }}
       onClick={() => dismiss(true)}
       onKeyDown={handleKeyDown}
     >
@@ -867,7 +868,7 @@ export function NewSessionModal({ isOpen, onClose, onSubmit, bridges, upgradedBr
         role="dialog"
         aria-modal="true"
         aria-labelledby="new-session-title"
-        className="w-full max-w-lg lg:max-w-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] rounded-[var(--radius-md)] shadow-[var(--shadow-md)] max-h-[90dvh] overflow-y-auto new-session-dialog"
+        className="w-full max-w-lg lg:max-w-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] rounded-[var(--radius-md)] shadow-[var(--shadow-md)] max-h-[min(90dvh,var(--free-height))] overflow-y-auto new-session-dialog"
         onClick={(e) => e.stopPropagation()}
       >
         <h2

@@ -2,6 +2,7 @@
 
 import { useState, useRef, useEffect, useLayoutEffect, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { safeArea } from "@/lib/safe-area";
 
 /**
  * Shared right-click / kebab context-menu primitives, extracted from the
@@ -74,12 +75,12 @@ export function useClampedMenuPosition(
     const el = menuRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
-    const margin = 8;
-    const maxLeft = window.innerWidth - rect.width - margin;
-    const maxTop = window.innerHeight - rect.height - margin;
+    const margin = 8, safe = safeArea();
+    const maxLeft = window.innerWidth - safe.right - rect.width - margin;
+    const maxTop = window.innerHeight - safe.bottom - rect.height - margin;
     setPos({
-      top: Math.max(margin, Math.min(y, maxTop)),
-      left: Math.max(margin, Math.min(x, maxLeft)),
+      top: Math.max(safe.top + margin, Math.min(y, maxTop)),
+      left: Math.max(safe.left + margin, Math.min(x, maxLeft)),
     });
   }, [x, y, menuRef]);
   return pos;

@@ -69,7 +69,7 @@
 /* From the first letter of an answer until the form closes the keys for the terminal give their room. Not by the focus: the button that sends would move away under the finger. */
 @media (pointer: coarse) { .m2.m2-band-host[data-writing] ~ .touch-control-bar .mobile-key-row { display: none; } }
 /* The inbox over a terminal: the terminal keeps its size and stays in reach beside it. */
-.m2.m2-over-terminal { position: fixed; inset: 0; z-index: 40; background: none; pointer-events: none; }
+.m2.m2-over-terminal { position: fixed; inset: var(--safe-top) var(--safe-right) 0 var(--safe-left); z-index: 40; background: none; pointer-events: none; }
 .m2.m2-over-terminal > * { pointer-events: auto; }
 /* Two terminals: which one has the keyboard is told by a line around it, the sign in its bar and the full cursor of the terminal. */
 [data-side] { border: 3px solid #07080e; }

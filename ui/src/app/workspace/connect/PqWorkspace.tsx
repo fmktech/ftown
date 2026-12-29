@@ -346,7 +346,7 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
   }, []);
   const cancelSelection = useCallback(() => setSelection(null), []);
   if (dashboard) return <>
-    {warning && <p role="status" className="fixed inset-x-0 top-0 z-50 bg-[var(--bg-surface)] px-4 py-1 text-center text-sm">{warning}</p>}
+    {warning && <p role="status" className="fixed inset-x-0 top-0 z-50 bg-[var(--bg-surface)] px-4 py-1 text-center text-sm" style={{ paddingTop: "calc(4px + var(--safe-top))" }}>{warning}</p>}
     <ConnectedWorkspace workspace={dashboard} onDisconnect={leave} />
   </>;
   return <main className="flex min-h-dvh items-center justify-center bg-[var(--bg-base)] px-4 py-8">

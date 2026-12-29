@@ -46,8 +46,8 @@ export function SecurityPanel({ open, onClose, bridges, currentEndpointId, curre
   const selected = bridges.find(bridge => bridge.bridgeId === bridgeId);
   return <dialog ref={dialogRef} aria-labelledby={titleId} onCancel={event => { event.preventDefault(); onClose(); }}
     onClick={event => { if (event.target === event.currentTarget) onClose(); }}
-    className="fixed inset-0 m-auto max-h-[min(92dvh,920px)] w-[calc(100%_-_16px)] max-w-4xl overflow-hidden rounded-xl border border-[var(--border-muted)] bg-[var(--bg-surface)] p-0 text-[var(--text-primary)] shadow-2xl backdrop:bg-black/70">
-    <div className="flex max-h-[min(92dvh,920px)] flex-col" onClick={event => event.stopPropagation()}>
+    className="fixed inset-0 m-auto max-h-[min(92dvh,920px,var(--free-height))] w-[calc(var(--free-width)_-_16px)] max-w-4xl overflow-hidden rounded-xl border border-[var(--border-muted)] bg-[var(--bg-surface)] p-0 text-[var(--text-primary)] shadow-2xl backdrop:bg-black/70">
+    <div className="flex max-h-[min(92dvh,920px,var(--free-height))] flex-col" onClick={event => event.stopPropagation()}>
       <header className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-[var(--border-muted)] px-3 py-1.5 sm:px-4">
         <h2 id={titleId} className="shrink-0 text-base font-semibold">Security</h2>
         <div className="min-w-0 flex-1" />
