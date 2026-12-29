@@ -6,6 +6,12 @@ The runner image already provides Docker with Compose v2, passwordless sudo and 
 
 E2E runs the build, isolated local database, security and full Playwright checks with recorded-PID and Docker teardown. The workflow uploads the fixed Playwright report, test-results, UI/bridge logs and failure infrastructure log for seven days even after failure. GitHub-hosted publishing, deployment and production migration remain separate and retain their existing permissions and gates.
 
+## Downloads
+
+Whatever CI fetches from outside goes through `scripts/ci/again.sh <command>`: when the last lines of the command tell of an outage of the network or of a server, it is run again, up to six times with pauses from 5 to 60 seconds. Any other error ends it at once. `scripts/ci/again.test.mjs` fails when a workflow or CI script fetches something without it. Steps of other people's actions, such as `actions/checkout`, are not covered.
+
+On a runner, `scripts/ci/image-mirror.sh` gives Docker a second source for the images of Docker Hub. The images of the browser tests are named with their digest, so both sources give the same bytes. To take a newer image, read its digest with `docker buildx imagetools inspect <image>`.
+
 ## macOS and stacks of pull requests
 
 The `macos` workflow runs for every commit on `main`, for a single pull request, and for the top of a stack: the pull request on which no other open pull request of this repository is based. **macOS must be green on the top of the stack before the stack is merged, and that run counts only when the head of the top contains the present heads of all layers below.** A push to a lower layer starts no run of the top, which keeps its older green one: merge the layer up to the top first, then macOS runs again there. A fault found there is fixed in the layer it belongs to, and that layer is then merged up.
