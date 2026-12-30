@@ -7,7 +7,7 @@ export type SessionStatus = 'pending' | 'running' | 'completed' | 'error' | 'dis
 export type BlockReason = 'usage_limit' | 'rate_limit' | 'auth' | 'crashed' | 'exited';
 
 /** Why a program could not be started. The computer sends only these codes; the words are the page's. */
-export const START_FAULTS = ['disk_full', 'no_tmux', 'no_permission'] as const;
+export const START_FAULTS = ['disk_full', 'no_tmux', 'no_permission', 'folder_missing'] as const;
 export type StartFault = typeof START_FAULTS[number];
 
 export interface SessionBlock {

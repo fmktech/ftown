@@ -20,7 +20,8 @@ import {
   tmuxRunName,
   tmuxSessionName,
 } from './tmux.js';
-import { couldNotStart, mayHaveStarted, NOT_SHOWN, StartFailed, startFaultOf } from './program-state.js';
+import { couldNotStart, folderRefusal, mayHaveStarted, NOT_SHOWN, StartFailed, startFaultOf } from './program-state.js';
+import { FolderFault, lookAtFolder, lookAtFolderSync } from './project-folder.js';
 import { runMark } from './protocol/terminal-screen.js';
 import { shellEnvironment } from './update-options.js';
 import { applyTerminalColorEnv } from './xterm-theme.js';
@@ -143,6 +144,8 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
     endRefusedStart?: typeof endRefusedStart;
     tmuxRunName?: typeof tmuxRunName;
     isTmuxProgramOver?: typeof isTmuxProgramOver;
+    lookAtFolder?: typeof lookAtFolder;
+    lookAtFolderSync?: typeof lookAtFolderSync;
     takeTmuxEnd?: typeof takeTmuxEnd;
     now?: () => number;
     later?: (run: () => void, ms: number) => void;
@@ -197,7 +200,7 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
         initialInput: options.initialInput,
         initialInputDelay: options.initialInputDelay,
         submitSuffix: options.submitSuffix,
-      });
+      }, options.workingDir);
       return;
     }
 
@@ -462,8 +465,20 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
     command: string,
     env: Record<string, string>,
     params: Omit<TmuxAttachParams, 'env'>,
+    folder: string | undefined,
   ): Promise<void> {
     try {
+      if (folder) {
+        await (this.dependencies.lookAtFolder ?? lookAtFolder)(folder);
+        // Meanwhile it can have been stopped, or started once more.
+        if (this.generations.get(sessionId) !== generation) return;
+        if (generation.stopping) {
+          this.generations.delete(sessionId);
+          this.runtimes.delete(sessionId);
+          this.lastSizes.delete(sessionId);
+          return;
+        }
+      }
       await (this.dependencies.createTmuxSession ?? createTmuxSession)({
         sessionId,
         command,
@@ -475,16 +490,16 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
       });
     } catch (err) {
       if (this.generations.get(sessionId) !== generation) return;
-      const said = tmuxRefusal(err), gone = await (this.dependencies.endRefusedStart ?? endRefusedStart)(sessionId).catch(() => false);
+      const said = tmuxRefusal(err), gone = err instanceof FolderFault || await (this.dependencies.endRefusedStart ?? endRefusedStart)(sessionId).catch(() => false);
       if (this.generations.get(sessionId) !== generation) return;
       const wasStopping = generation.stopping;
       this.startsBegun.delete(sessionId);
       this.generations.delete(sessionId);
       this.runtimes.delete(sessionId);
       this.lastSizes.delete(sessionId);
-      console.error(`[ProcessRunner] Failed to create tmux session: ${said}`);
+      console.error(`[ProcessRunner] ${err instanceof FolderFault ? 'Nothing started' : 'Failed to create tmux session'}: ${said}`);
       if (!wasStopping) {
-        if (gone) this.emit('error', sessionId, new StartFailed(couldNotStart(said), startFaultOf(err)));
+        if (gone) this.emit('error', sessionId, new StartFailed(err instanceof FolderFault ? folderRefusal(err) : couldNotStart(said), startFaultOf(err)));
         else this.emit('outOfReach', sessionId, mayHaveStarted(said));
       }
       return;
@@ -651,6 +666,7 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
   ): void {
     let proc: IPty;
     try {
+      if (options.workingDir) (this.dependencies.lookAtFolderSync ?? lookAtFolderSync)(cwd);
       const shell = directShellCommand(command);
       proc = (this.dependencies.spawn ?? pty.spawn)(shell.file, shell.args, {
         name: 'xterm-256color',
@@ -666,7 +682,7 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
       this.generations.delete(sessionId);
       this.runtimes.delete(sessionId);
       console.error(`[ProcessRunner] Failed to spawn process:`, err);
-      this.emit('error', sessionId, new StartFailed(couldNotStart(err instanceof Error ? err.message : String(err)), startFaultOf(err)));
+      this.emit('error', sessionId, new StartFailed(err instanceof FolderFault ? folderRefusal(err) : couldNotStart(err instanceof Error ? err.message : String(err)), startFaultOf(err)));
       return;
     }
 

@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { IPty } from 'node-pty';
 import { spawn } from 'node-pty';
 import { NOT_SHOWN, StartFailed } from './program-state.js';
@@ -179,6 +182,48 @@ describe('tmux clients that end at once', () => {
     b.runner.getPreferredRuntime = () => 'direct'; b.runner.run('s', 'new');
     b.waits[0].run();
     assert.deepEqual([b.clients.length, b.runner.isRunning('s')], [3, true]);
+  });
+});
+
+describe('a program whose folder cannot be used', () => {
+  const bench = (runtime: 'tmux' | 'direct', deps: ConstructorParameters<typeof ProcessRunner>[0] = {}) => {
+    const begun: string[] = [], told: unknown[] = [];
+    const runner = new ProcessRunner({ createTmuxSession: async ({ command }) => { begun.push(command); }, endRefusedStart: async () => { throw new Error('nothing was started'); },
+      spawn: () => { if (runtime === 'direct') begun.push('direct'); return controlledPty(1).process; }, ...deps });
+    runner.getPreferredRuntime = () => runtime;
+    (runner as unknown as { killTmuxSessionLogged: () => void }).killTmuxSessionLogged = () => {};
+    runner.on('outOfReach', (_id, words) => told.push(words)); runner.on('error', (_id, error) => told.push([error instanceof StartFailed, error.message, (error as StartFailed).why]));
+    return { runner, begun, told };
+  };
+  const turns = async () => { for (let i = 0; i < 5; i++) await new Promise(setImmediate); };
+
+  for (const runtime of ['tmux', 'direct'] as const) it(`is not started: ${runtime}`, async t => {
+    const root = mkdtempSync(join(tmpdir(), 'ftown-folder-')), gone = join(root, 'gone');
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const b = bench(runtime), over = new Promise(done => b.runner.on('error', done));
+    b.runner.run('s', 'work', { workingDir: gone }); await over;
+    assert.deepEqual(b.told, [[true, `The program could not be started: the project folder is missing: ${gone}. As soon as it is back, Rerun works again.`, 'folder_missing']]);
+    assert.deepEqual([b.begun, b.runner.mayHaveProgram('s')], [[], false]);
+    mkdirSync(gone);
+    const started = new Promise(done => b.runner.on('ready', done));
+    b.runner.run('s', 'work', { workingDir: gone }); await started;
+    assert.deepEqual([b.begun.length, b.told.length], [1, 1]);
+  });
+
+  it('is not started any more after Stop during the look, and that is no fault', async () => {
+    let seen!: () => void;
+    const b = bench('tmux', { lookAtFolder: () => new Promise<void>(done => { seen = done; }) });
+    b.runner.run('s', 'work', { workingDir: '/slow' });
+    assert.equal(b.runner.stop('s'), true); seen(); await turns();
+    assert.deepEqual([b.begun, b.told, b.runner.mayHaveProgram('s')], [[], [], false]);
+  });
+
+  it('starts once when it is started again during the look, whatever the first look says', async () => {
+    const looks: { seen: () => void; fails: (fault: Error) => void }[] = [];
+    const b = bench('tmux', { lookAtFolder: () => new Promise<void>((seen, fails) => { looks.push({ seen, fails }); }) });
+    for (const command of ['one', 'two', 'three']) b.runner.run('s', command, { workingDir: '/slow' });
+    looks[2].seen(); await turns(); looks[0].seen(); looks[1].fails(new Error('late')); await turns();
+    assert.deepEqual([b.begun, b.told, b.runner.isRunning('s')], [['three'], [], true]);
   });
 });
 

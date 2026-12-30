@@ -23,6 +23,7 @@ it.each<[string, unknown, string]>([
   ["a full disk", { failed: true, why: "disk_full" }, "could not start: the disk is full"],
   ["a missing tmux", { failed: true, why: "no_tmux" }, "could not start: tmux is missing"],
   ["no permission", { failed: true, why: "no_permission" }, "could not start: no permission"],
+  ["a missing folder", { failed: true, why: "folder_missing" }, "could not start: the project folder is missing"],
   ["an unknown reason", { failed: true }, "could not start"],
   ["a reason of a newer computer", { failed: true, why: "toString" }, "could not start"],
   ["a computer that says nothing about it", undefined, "crashed"],
