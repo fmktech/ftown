@@ -97,8 +97,9 @@ export function accountUnlockChallenge(hooks: Pick<LedgerHooks, 'sha256'>, input
 // ---- Framing ----
 
 /** 4-byte big-endian length followed by a UTF-8 JSON object. Throws on an oversized message. */
-export function encodeMessage(message: object): Bytes {
-  const body = utf8(JSON.stringify(message));
+export const encodeMessage = (message: object): Bytes => encodeText(JSON.stringify(message));
+export function encodeText(text: string): Bytes {
+  const body = utf8(text);
   if (body.length > MAX_MESSAGE_BYTES) throw new Error('Session message too large');
   const frame = new Uint8Array(4 + body.length);
   frame.set(uint32(body.length), 0);
@@ -197,7 +198,25 @@ export type Welcome =
   | { t: 'welcome'; v: 1; mode: 'pair' };
 export type Refused = { t: 'refused'; reason: 'unknown' | 'expired' };
 export type RosterChunk = { t: 'roster'; seq: number; last: boolean; data: string };
+/** A page asks this by an ordinary call on a direct session once it is unlocked; a computer that does not know it refuses the call and nothing changes. */
+export const ANSWER_PARTS_REQUEST = { type: 'workspace-answer-parts', version: 1 } as const;
+export const ANSWER_PART_CHARS = 8_000;
+/** A piece of the text of one large 'rpc' message. */
+export type AnswerPart = { t: 'rpc-part'; id: number; seq: number; last: boolean; data: string };
+export function isAnswerPartsRequest(value: unknown): boolean {
+  return isPlainObject(value) && keys(value, ['type', 'version']) && value.type === ANSWER_PARTS_REQUEST.type && value.version === ANSWER_PARTS_REQUEST.version;
+}
+/** The text of an 'rpc' message as it is, or cut into parts if it is large. */
+export function answerParts(id: number, text: string): string[] {
+  if (text.length <= 2 * ANSWER_PART_CHARS) return [text];
+  const parts: string[] = [];
+  for (let at = 0; at < text.length; at += ANSWER_PART_CHARS) {
+    parts.push(JSON.stringify({ t: 'rpc-part', id, seq: parts.length, last: at + ANSWER_PART_CHARS >= text.length, data: text.slice(at, at + ANSWER_PART_CHARS) } satisfies AnswerPart));
+  }
+  return parts;
+}
 export type ServerSession =
+  | AnswerPart
   | RosterChunk
   | { t: 'unlocked'; until: number; receipt?: WorkspaceUnlockReceipt; legacyReceipt?: WorkspaceUnlockReceipt }
   | { t: 'unlock-refused'; nonce: string }
@@ -325,6 +344,8 @@ export function parseServerSession(value: Record<string, unknown>): ServerSessio
       case 'unlock-refused': case 'locked': return keys(value, ['t', 'nonce']) && str(value.nonce, NONCE);
       case 'rpc': return keys(value, ['t', 'id', 'status'], ['body']) && msgId(value.id) &&
         Number.isInteger(value.status) && (value.status as number) >= 100 && (value.status as number) <= 599;
+      case 'rpc-part': return keys(value, ['t', 'id', 'seq', 'last', 'data']) && msgId(value.id) && stamp(value.seq) && typeof value.last === 'boolean' &&
+        typeof value.data === 'string' && value.data.length > 0 && value.data.length <= ANSWER_PART_CHARS;
       case 'ws-opened': case 'ws-closed': case 'ws-close': case 'rtc-refused': case 'ping': case 'pong':
         return keys(value, ['t', 'id']) && str(value.id, SOCKET_ID);
       case 'ws': return keys(value, ['t', 'id', 'data']) && str(value.id, SOCKET_ID) && typeof value.data === 'string' && value.data.length <= MAX_WS_DATA_CHARS;

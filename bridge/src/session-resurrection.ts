@@ -1,5 +1,5 @@
 import { AUTOMATION_REMOVED_MESSAGE, isRetiredAutomationSession } from './retired-automation.js';
-import type { Session } from './types.js';
+import type { Session, SessionBlock } from './types.js';
 import type { SessionStore } from './session-store.js';
 import type { ProcessRunner } from './claude-runner.js';
 import {
@@ -10,7 +10,7 @@ import {
 } from './create-ftown-session.js';
 import { loadProviderEnv } from './provider-env-store.js';
 import { registerSessionWorkspace } from './session-registry.js';
-import { UNREACHABLE } from './program-state.js';
+import { couldNotStart, startFaultOf, UNREACHABLE } from './program-state.js';
 import { isTmuxAvailable, killTmuxSession, listFtownTmuxSessions, lookUntilSure, type TmuxLook } from './tmux.js';
 
 export const RESURRECTION_SESSION_TIMEOUT_MS = 60_000;
@@ -43,7 +43,8 @@ export interface SessionResurrectionDeps {
    * marked dead (its children's parent-routed attention items go to the human).
    * Best-effort: a failure is logged and never undoes the dead marking.
    */
-  onSessionDead?: (session: Session) => Promise<void>;
+  /** `startFailed`: ftown could not start its program again. Without it the program ended while ftown was away, or nobody knows. */
+  onSessionDead?: (session: Session, startFailed?: SessionBlock['start']) => Promise<void>;
   withSessionWrite?: (sessionId: string, task: () => Promise<void>) => Promise<void>;
   /** Upper bound on one session's resurrection; a stuck session cannot block the rest. */
   sessionTimeoutMs?: number;
@@ -76,11 +77,13 @@ export class SessionResurrection {
    * marking write is released — awaiting it inside the lock deadlocked the
    * whole resurrection loop on the first dead session.
    */
-  private pendingDead: Session[] = [];
+  private pendingDead: { session: Session; startFailed?: SessionBlock['start'] }[] = [];
+  /** Sessions whose start itself failed, with the fault. */
+  private readonly notStarted = new Map<string, unknown>();
 
   constructor(private readonly deps: SessionResurrectionDeps) {}
 
-  private async markSessionDead(session: Session, reason?: string): Promise<void> {
+  private async markSessionDead(session: Session, reason?: string, startFailed?: SessionBlock['start']): Promise<void> {
     session.status = 'error';
     session.errorReason = reason;
     session.updatedAt = new Date().toISOString();
@@ -91,7 +94,7 @@ export class SessionResurrection {
     // the human now, exactly as the live exit path escalates them. Saved first
     // so the escalation reads the dead status; deferred until the write lock
     // is released (see pendingDead).
-    if (this.deps.onSessionDead) this.pendingDead.push(session);
+    if (this.deps.onSessionDead) this.pendingDead.push({ session, startFailed });
   }
 
   private async withWrite(sessionId: string, task: () => Promise<void>): Promise<void> {
@@ -104,9 +107,9 @@ export class SessionResurrection {
 
   private async flushDead(): Promise<void> {
     const dead = this.pendingDead.splice(0);
-    for (const session of dead) {
+    for (const { session, startFailed } of dead) {
       try {
-        await withTimeout(this.deps.onSessionDead!(session), this.timeoutMs(), `escalation for ${session.id}`);
+        await withTimeout(this.deps.onSessionDead!(session, startFailed), this.timeoutMs(), `escalation for ${session.id}`);
       } catch (error) {
         console.error(`[Bridge] Failed to escalate children of dead session ${session.id}:`, error);
       }
@@ -165,7 +168,8 @@ export class SessionResurrection {
       }
       // The custom-vs-rebuilt resume-command decision lives in
       // deriveRelaunchCommand, inside relaunchFtownSession.
-      const resumeCommand = await relaunchFtownSession(sessionFactoryDeps, session, 'resume');
+      const resumeCommand = await relaunchFtownSession(sessionFactoryDeps, session, 'resume')
+        .catch((error: unknown) => { this.notStarted.set(session.id, error); throw error; });
       console.log(`[Bridge] Resurrected session ${session.id} via resume respawn: ${resumeCommand}`);
       return;
     }
@@ -273,7 +277,15 @@ export class SessionResurrection {
           if (err instanceof ResurrectionTimeoutError
             && (!shouldResurrectStoredSession(current) || this.deps.runner.isRunning(session.id))) return;
           {
-            await this.markSessionDead(current, err instanceof ResurrectionTimeoutError ? err.message : undefined);
+            // It can also have failed after the start, while the session was saved or published.
+            const fault = this.notStarted.get(session.id);
+            if (err !== fault || this.deps.runner.mayHaveProgram(session.id)) {
+              await this.markSessionDead(current, err instanceof ResurrectionTimeoutError ? err.message : undefined);
+              return;
+            }
+            const words = couldNotStart(err instanceof Error ? err.message : String(err)), why = startFaultOf(err);
+            this.deps.writeTerminal?.(session.id, `\r\n${words}\r\n`);
+            await this.markSessionDead(current, words, { failed: true, ...(why && { why }) });
           }
         };
         try {

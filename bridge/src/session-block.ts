@@ -4,7 +4,8 @@
  */
 import { sanitizeAttentionText, type Activity } from './attention-events.js';
 import { detectLimit, limitAbovePrompt, stripScreenAnsi, type LimitHit, type LimitReason } from './harness-limits.js';
-import type { BlockReason, Session, SessionBlock, SessionStatus } from './types.js';
+import { startWords } from './program-state.js';
+import type { BlockReason, Session, SessionBlock, SessionStatus, StartFault } from './types.js';
 import { AUTOMATION_REMOVED_MESSAGE } from './wire-types.js';
 
 const RING_CHARS = 16_384;
@@ -37,7 +38,7 @@ export interface FailureLifecycle {
   kind: 'output' | 'completed' | 'error';
   message?: string;
   /** There was no program at all. */
-  startFailed?: boolean;
+  startFailed?: SessionBlock['start'];
   /** For an end: no other run of the program has begun since. */
   current?: () => boolean;
 }
@@ -48,6 +49,7 @@ export interface BlockedMailContext {
   reason: BlockReason;
   resetAt?: string;
   exitCode?: number;
+  start?: SessionBlock['start'];
   worktree?: string;
   branch?: string;
   pullRequest?: string;
@@ -83,6 +85,11 @@ export function transitionKey(reason: BlockReason, resetAt: string | undefined, 
   return `${reason}|${resetAt ?? ''}|${status}`;
 }
 
+/** The block of a start that failed before a program came to be. Whoever asked for the start hears of it at once, so it counts as told. */
+export function blockOfFailedStart(why: StartFault | undefined, at: string): SessionBlock {
+  return { reason: 'crashed', screenTail: '', start: { failed: true, ...(why && { why }) }, detectedAt: at, transitionKey: transitionKey('crashed', undefined, 'error'), notifiedAt: at };
+}
+
 export function screenTail(raw: string, maxLines = SCREEN_LINES, maxChars = SCREEN_CHARS): string {
   const lines = stripScreenAnsi(raw)
     .split(/\r\n|\n|\r/)
@@ -107,6 +114,7 @@ export function buildBlockedMail(context: BlockedMailContext): string {
     `name: ${context.name}`,
     `reason: ${context.reason}`,
   ];
+  if (context.start) lines.push(`start: ${startWords(context.start)}`);
   if (context.resetAt) lines.push(`resetAt: ${context.resetAt}`);
   if (context.exitCode !== undefined) lines.push(`exitCode: ${context.exitCode}`);
   if (context.worktree) lines.push(`worktree: ${context.worktree}`);
@@ -178,7 +186,7 @@ export function classifyFailure(input: {
   now: Date;
   /** Found by other means than the screen. */
   hit?: LimitHit;
-  startFailed?: boolean;
+  startFailed?: SessionBlock['start'];
 }): ClassifiedFailure {
   const { session } = input;
   if (retirement(input.message, session.errorReason)) return { action: 'ignore', notify: false };
@@ -218,6 +226,7 @@ export function classifyFailure(input: {
     reason,
     ...(resetAt ? { resetAt } : {}),
     screenTail: storedTail,
+    ...(input.startFailed ? { start: input.startFailed } : {}),
     ...(parsedCode !== undefined ? { exitCode: parsedCode } : {}),
     detectedAt: existing?.transitionKey === key ? existing.detectedAt : input.now.toISOString(),
     transitionKey: key,
@@ -374,7 +383,7 @@ export class SessionFailureMonitor {
   }
 
   /** Classify after the terminal status write has been released. */
-  async settle(sessionId: string, event: { kind: 'completed' | 'error'; message?: string; startFailed?: boolean; current?: () => boolean }): Promise<void> {
+  async settle(sessionId: string, event: { kind: 'completed' | 'error'; message?: string; startFailed?: SessionBlock['start']; current?: () => boolean }): Promise<void> {
     this.endSilence(sessionId);
     const pending = this.timers.get(sessionId);
     if (pending) clearTimeout(pending);
@@ -536,6 +545,7 @@ export class SessionFailureMonitor {
       reason: block.reason,
       resetAt: block.resetAt,
       exitCode: block.exitCode,
+      start: block.start,
       worktree: session.worktree?.path ?? session.workingDir,
       branch: session.worktree?.branch,
       pullRequest: session.pullRequestUrl,
@@ -557,7 +567,7 @@ export class SessionFailureMonitor {
       }
       const message = sanitizeAttentionText(body, ATTENTION_CHARS);
       return await this.deps.recordAttention(session.id, {
-        title: 'Session blocked',
+        title: block.start ? 'Could not start' : 'Session blocked',
         message: message || 'Session blocked',
         notificationId: `block:${session.id}:${incident}`.slice(0, 200),
       });
