@@ -1,5 +1,4 @@
 import '../../scripts/test-env/isolate-process.mjs';
-import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -15,6 +14,7 @@ import { SessionStore } from './session-store.js';
 import { TerminalManager } from './terminal-manager.js';
 import { createTerminalOutput } from './terminal-output.js';
 import type { CentrifugoClient } from './centrifugo-client.js';
+import { endTmuxServer } from '../../scripts/test-env/tmux-server.mjs';
 
 const MODEL = 'opencode-go/kimi-k3.1-pro';
 const PROMPT = 'say pong';
@@ -247,11 +247,7 @@ describe('opencode child launch', { concurrency: 1 }, () => {
       await output.stop();
       server.getHttpServer()?.closeAllConnections();
       server.stop();
-      try {
-        execFileSync('tmux', ['-L', 'ftown', 'kill-server'], { env: process.env, stdio: 'ignore' });
-      } catch {
-        // The private server is already gone.
-      }
+      endTmuxServer(socketDir);
       if (previousTmux === undefined) delete process.env.TMUX_TMPDIR;
       else process.env.TMUX_TMPDIR = previousTmux;
       rmSync(root, { recursive: true, force: true });

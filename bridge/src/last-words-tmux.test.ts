@@ -13,6 +13,7 @@ import type { IPty } from 'node-pty';
 import { ProcessRunner } from './claude-runner.js';
 import { __resetSessionShellResolverForTest, __setSessionShellResolverForTest, createTmuxSession, isTmuxAvailable, isTmuxProgramOver, takeTmuxEnd } from './tmux.js';
 import { waitUntil } from './wait-until.test.js';
+import { endTmuxServer } from '../../scripts/test-env/tmux-server.mjs';
 
 const options = { skip: !isTmuxAvailable() && process.env.CI !== 'true' ? 'tmux is not installed' : false, timeout: 60_000 };
 
@@ -23,7 +24,7 @@ async function tmuxOfItsOwn(t: TestContext) {
   const sessions = () => { try { return String(execFileSync('tmux', ['-L', 'ftown', 'list-sessions', '-F', '#{session_name}'], { stdio: ['ignore', 'pipe', 'ignore'] })).trim(); } catch { return ''; } };
   t.after(async () => {
     for (const runner of runners) runner.stopAll();
-    try { execFileSync('tmux', ['-L', 'ftown', 'kill-server'], { stdio: 'ignore' }); } catch { /* Its last session is gone. */ }
+    endTmuxServer(root);
     for (const [name, value] of Object.entries(previous)) if (value === undefined) delete process.env[name]; else process.env[name] = value;
     for (const page of pages) page.dispose();
     await rm(root, { recursive: true, force: true });

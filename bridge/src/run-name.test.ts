@@ -13,6 +13,7 @@ import { TerminalManager } from './terminal-manager.js';
 import { createTerminalOutput } from './terminal-output.js';
 import { isTmuxAvailable, tmuxSessionName } from './tmux.js';
 import { waitUntil } from './wait-until.test.js';
+import { endTmuxServer } from '../../scripts/test-env/tmux-server.mjs';
 
 const skip = !isTmuxAvailable() && process.env.CI !== 'true' ? 'tmux is not installed' : false;
 
@@ -24,7 +25,7 @@ test('a run keeps its name over a restart of the bridge, and the next run has an
   t.after(async () => {
     await Promise.all(begun); // a session still being created would start the server again after its end
     for (const runner of runners) runner.stopAll();
-    try { execFileSync('tmux', ['-L', 'ftown', 'kill-server'], { env: process.env, stdio: 'ignore' }); } catch { /* It never started. */ }
+    endTmuxServer(root);
     for (const [name, value] of Object.entries(previous)) if (value === undefined) delete process.env[name]; else process.env[name] = value;
     await rm(root, { recursive: true, force: true });
   });
