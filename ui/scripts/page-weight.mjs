@@ -53,6 +53,10 @@ const sum = file => { try { return createHash("sha256").update(read(file)).diges
 const needed = [...new Set([...html.matchAll(/_next\/(static\/(?:chunks|css)\/[^"'?\\\s]+\.(?:js|css))/g)].map(found => found[1]).concat(map))];
 const missing = needed.filter(file => !listed.has(file)), other = [...listed].filter(([file, hash]) => sum(file) !== hash).map(([file]) => file);
 say(needed.length > map.length && !missing.length && !other.length, missing.length ? `the page's list of its files misses ${missing.join(", ")}` : other.length ? `the page's list has another SHA-256 than the file: ${other.join(", ")}` : `the page lists its ${listed.size} files with the right SHA-256`);
+/** A style file that comes late stops the whole page while it hangs, unless its loader puts it beside the page (src/lib/late-styles.ts). */
+const styled = Object.entries(JSON.parse(readFileSync(join(dir, "react-loadable-manifest.json"), "utf8"))).filter(([, part]) => part.files.some(file => file.endsWith(".css"))).map(([name]) => name);
+const holding = styled.filter(name => { try { return !readFileSync(new URL(`../src/${name.split(" -> ")[0]}`, import.meta.url), "utf8").includes("stylesBesideThePage();"); } catch { return true; } });
+say(styled.length > 0 && !holding.length, holding.length ? `a late style file would hold up the whole page: ${holding.join(", ")}` : `${styled.length} late part${styled.length === 1 ? "" : "s"} with styles, beside the page`);
 /** What the worker saves so that the map opens without internet: all that its import loads and nothing else. */
 const extra = (/<meta name="ftown-workspace-map" content="([^"]*)"/.exec(html)?.[1] ?? "").split(" ").filter(Boolean).map(name => `static/${name}`);
 const loadable = Object.entries(JSON.parse(readFileSync(join(dir, "react-loadable-manifest.json"), "utf8"))).filter(([name]) => name.endsWith(" -> @/components/map")).flatMap(([, part]) => part.files);
