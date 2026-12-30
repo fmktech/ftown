@@ -295,6 +295,7 @@ export function useDashboardController({ client, connectionStatus, connectionErr
     account: accountId ?? userId, sendCommand: rpc.sendCommand, securityRuntime, commandReadyIds, bridges, peerRoutes, bridgeIdentities, sessions, kept, projectSessions, sessionActivity,
     answerSessionAttention, answerAttentionItem, clearSessionAttention, dismissAttentionItem, refreshSessionAttention });
   const keepBegun = useBegunReplies({ client, account: accountId ?? userId, ready: commandReadyIds, inbox, sendCommand: rpc.sendCommand });
+  const keptText = keepBegun.replies;
   const openInboxFromNotification = useCallback(() => {
     setOpenBoard(null);
     setInboxOpen(true);
@@ -338,8 +339,9 @@ export function useDashboardController({ client, connectionStatus, connectionErr
     const ownerBridgeId = rawSessions.find((s) => s.id === sessionId)?.bridgeId;
     const ownerOnline = ownerBridgeId !== undefined && (commandReadyIds.has(ownerBridgeId) || (!accountId && activeBridgeIds.has(ownerBridgeId)));
     removeSession(sessionId, onlyIfFinished, ownerOnline);
+    if (ownerOnline && !onlyIfFinished) keptText.dropMessage({ bridgeId: ownerBridgeId, sessionId });
     leave(placesOf(latest.current.sides).filter(place => latest.current.sides.ids[place] === sessionId));
-  }, [removeSession, leave, rawSessions, activeBridgeIds, commandReadyIds, accountId]);
+  }, [removeSession, leave, rawSessions, activeBridgeIds, commandReadyIds, accountId, keptText]);
 
   const handleCreateSessionOnBridge = useCallback((bridgeId: string) => {
     setSessionDefaults({ bridgeId });
