@@ -9,7 +9,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { MailDeliveryService, type MailContinuation } from './mail-delivery.js';
-import { mkdtempSync, rmSync, readFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync, readFileSync, existsSync, writeFileSync } from 'node:fs';
 import { AttentionStore, AttentionError } from './attention-store.js';
 import type { AttentionItem } from './attention-events.js';
 import type { PushNotice } from './push-notifier.js';
@@ -731,6 +731,17 @@ describe('LocalApiServer explicit session attention and PR metadata', () => {
     assert.equal((await api(f.port, f.token, 'POST', `${root}/reply`, { id: '12345678-1234-4234-8234-123456789abd', text: 'reply' })).status, 200);
     const page = await api(f.port, f.token, 'GET', root); assert.equal(page.status, 200); assert.equal((page.data.turns as unknown[]).length, 2);
     assert.equal((await api(f.port, f.token, 'GET', `${root}?cursor=other%3A0`)).status, 400);
+  });
+  it('answers a preview registration with the note about media, and says why a large one is refused', async t => {
+    const f = await sessionToolsFixture(t);
+    const root = mkdtempSync(join(realpathSync(tmpdir()), 'ftown-preview-api-')); t.after(() => rmSync(root, { recursive: true, force: true }));
+    await f.store.saveSession({ ...f.sample, workingDir: root });
+    f.server.setSessionController(new SessionController({ store: f.store, runner: { stop: () => false }, publishSessionUpdate: async () => {}, removeSession: async () => null }));
+    const put = (name: string, html: string) => { writeFileSync(join(root, name), html); return api(f.port, f.token, 'PUT', `/api/sessions/${f.sample.id}/preview`, { paths: [join(root, name)], mode: 'replace' }); };
+    const film = await put('film.html', '<video src="data:video/mp4;base64,AAAA"></video>');
+    assert.equal(film.status, 200); assert.match(String(film.data.note), /^Previews do not play video or sound: film\.html, line 1\./);
+    const large = await put('large.html', 'x'.repeat(4 * 1024 * 1024));
+    assert.equal(large.status, 413); assert.match(String(large.data.error), /^large\.html: 4\.0 MB, at most 3 MB\./);
   });
   it('accepts structured questions on POST attention and rejects invalid ones', async t => {
     const f = await sessionToolsFixture(t);

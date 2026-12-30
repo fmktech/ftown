@@ -556,7 +556,7 @@ export class SessionController {
     });
   }
 
-  async setPreview(sessionId: string, paths: unknown): Promise<SessionControllerResult<{ session: Session }>> {
+  async setPreview(sessionId: string, paths: unknown): Promise<SessionControllerResult<{ session: Session; note?: string }>> {
     return this.withSessionMutation(sessionId, async () => {
       const session = await this.deps.store.loadSession(sessionId);
       if (!session) return { ok: false, code: 'not_found', message: 'Session not found' };
@@ -566,7 +566,7 @@ export class SessionController {
         session.updatedAt = new Date().toISOString();
         await this.deps.store.saveSession(session);
         await this.deps.publishSessionUpdate(session);
-        return { ok: true, session };
+        return { ok: true, session, ...(prepared.note && { note: prepared.note }) };
       } catch (error) {
         if (error instanceof PreviewError) return { ok: false, code: error.reason === 'too_large' ? 'too_large' : 'invalid', message: error.message && error.message !== 'Preview unavailable' ? error.message : 'Invalid preview file' };
         throw error;
@@ -574,7 +574,7 @@ export class SessionController {
     });
   }
 
-  async addPreview(sessionId: string, paths: unknown): Promise<SessionControllerResult<{ session: Session }>> {
+  async addPreview(sessionId: string, paths: unknown): Promise<SessionControllerResult<{ session: Session; note?: string }>> {
     return this.withSessionMutation(sessionId, async () => {
       const session = await this.deps.store.loadSession(sessionId);
       if (!session) return { ok: false, code: 'not_found', message: 'Session not found' };
@@ -598,7 +598,7 @@ export class SessionController {
           session.updatedAt = new Date().toISOString();
           await this.deps.store.saveSession(session);
           await this.deps.publishSessionUpdate(session);
-          return { ok: true, session };
+          return { ok: true, session, ...(prepared.note && { note: prepared.note }) };
         } catch (error) {
           if (error instanceof PreviewError) return { ok: false, code: error.reason === 'too_large' ? 'too_large' : 'invalid', message: error.message && error.message !== 'Preview unavailable' ? error.message : 'Invalid preview file' };
           throw error;
@@ -613,7 +613,7 @@ export class SessionController {
         session.updatedAt = new Date().toISOString();
         await this.deps.store.saveSession(session);
         await this.deps.publishSessionUpdate(session);
-        return { ok: true, session };
+        return { ok: true, session, ...(prepared.note && { note: prepared.note }) };
       } catch (error) {
         if (error instanceof PreviewError) return { ok: false, code: error.reason === 'too_large' ? 'too_large' : 'invalid', message: error.message && error.message !== 'Preview unavailable' ? error.message : 'Invalid preview file' };
         throw error;

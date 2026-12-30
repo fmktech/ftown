@@ -584,7 +584,8 @@ async function cliFixture(run: (requests: Recorded[], output: string[]) => Promi
     if (last.method === 'GET' && urlText.includes('/api/sessions/')) {
       return new Response(JSON.stringify({ capabilities: { sessionMetadata: { preview: true } } }));
     }
-    return new Response(JSON.stringify({ session: { id: 'sess-1', preview: { id: 'x', files: [] } } }));
+    const note = JSON.stringify(last.body ?? '').includes('film.html') ? { note: 'Previews do not play video' } : {};
+    return new Response(JSON.stringify({ session: { id: 'sess-1', preview: { id: 'x', files: [] } }, ...note }));
   }, 12345);
   writeFileSync(join(home, '.ftown', 'bridge.json'), JSON.stringify(secure.pointer));
   globalThis.fetch = secure.fetch;
@@ -630,6 +631,11 @@ test('CLI preview supports replace, --add, --remove, --clear with mutual exclusi
     // JSON output carries the session (files at preview.files)
     const parsed = JSON.parse(output.at(-1) ?? '{}') as { session?: { preview?: { files?: unknown[] } } };
     assert.ok(parsed.session);
+    // a note of the bridge reaches the agent, a line of its own in the plain form
+    assert.equal(await runSessions(['preview', 'film.html']), 0);
+    assert.equal((JSON.parse(output.at(-1)!) as { note?: string }).note, 'Previews do not play video');
+    assert.equal(await runSessions(['preview', '--plain', 'film.html']), 0);
+    assert.equal(output.at(-1), 'preview registered for sess-1\nPreviews do not play video');
     // mutual exclusivity and usage errors mutate nothing
     const before = requests.length;
     assert.equal(await runSessions(['preview', '--add', 'a.html', '--remove', 'b.md']), 1);
