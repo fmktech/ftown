@@ -3,6 +3,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { SessionController } from './session-controller.js';
+import { TerminalManager } from './terminal-manager.js';
 import { STARTING, UNREACHABLE } from './program-state.js';
 import type { SessionControllerDeps, SessionStoreLike } from './session-controller.js';
 import type { SessionWorktree, WorktreeApi, WorktreeRetireDecision, WorktreeStatus } from './coordination/contract-b.js';
@@ -874,4 +875,14 @@ it('project moves set projectName and projectId together and reparenting inherit
   result = await h.controller.update('mover', { parent: { value: 'root' } });
   assert.ok(result.ok);
   assert.deepEqual([result.session.projectName, result.session.projectId], ['App', 'proj-app']);
+});
+
+describe('SessionController.clearTerminal', () => {
+  it('takes the text away and leaves the size of the terminal', async () => {
+    const terminals = new TerminalManager(), { controller } = setup([makeSession()], { terminals, flushTerminalBuffer: () => {} });
+    terminals.write('sess-1', 'text'); terminals.resize('sess-1', 126, 38);
+    assert.deepEqual(await controller.clearTerminal('sess-1'), { cleared: true });
+    assert.equal(terminals.has('sess-1'), false);
+    assert.deepEqual(terminals.getSize('sess-1'), { cols: 126, rows: 38 });
+  });
 });

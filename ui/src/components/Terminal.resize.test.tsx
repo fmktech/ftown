@@ -80,8 +80,11 @@ it.each([["a desktop", 126, 38], ["a phone", 45, 24]])("%s says its size once mo
     expect(await sizes(screen("c3"))).toEqual([`${cols}x${rows}`]);
     focus.mockReturnValue(false); // somebody works on another page
     expect(await sizes(output("d4"))).toEqual([]);
-    focus.mockReturnValue(true); p.layOut(null); // hidden
+    focus.mockReturnValue(true);
+    const visible = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden"); // another tab, or the screen is off
     expect(await sizes(output("e5"))).toEqual([]);
+    visible.mockRestore(); p.layOut(null); // the terminal itself is hidden
+    expect(await sizes(output("f6"))).toEqual([]);
   } finally { p.end(); }
 });
 

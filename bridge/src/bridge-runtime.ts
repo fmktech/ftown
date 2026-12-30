@@ -1184,7 +1184,7 @@ program
       onRerun: async (id) => { await failureMonitor?.newRun(id); },
       onSessionEnding: (session) => coordination.onSessionExit(session.id, session),
       flushTerminalBuffer: (sid) => pump.flush(sid),
-      destroyTerminal: (sid) => terminalManager.clear(sid),
+      terminals: terminalManager,
     });
     // A held preview status must not keep an update waiting: once admission freezes, held requests answer within one check.
     sessionController.setPreviewWaitGate(() => !updateAdmission.isFrozen);
