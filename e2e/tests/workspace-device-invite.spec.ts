@@ -54,7 +54,8 @@ for (const face of ["classic", "map"] as const) test(`an authorized browser appr
       const image = new Image();
       image.src = "data:image/png;base64," + data;
       await image.decode();
-      Object.defineProperty(navigator.mediaDevices, "getUserMedia", { value: async () => {
+      // On the prototype: WebKit does not keep what is put on navigator.mediaDevices itself.
+      Object.defineProperty(MediaDevices.prototype, "getUserMedia", { value: async () => {
         const canvas = document.createElement("canvas");
         canvas.width = image.width;
         canvas.height = image.height;

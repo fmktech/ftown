@@ -87,7 +87,7 @@ jobs:
         run: |
           bash "$GITHUB_WORKSPACE/scripts/ci/again.sh" npm ci
           npm run build
-          npm test
+          bash "$GITHUB_WORKSPACE/scripts/ci/bridge-tests.sh" macos
       # The steps below check other things, so they also run after a failure.
       - name: UI unit tests
         if: ${{ !cancelled() }}
