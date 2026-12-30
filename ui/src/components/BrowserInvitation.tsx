@@ -61,7 +61,7 @@ export function BrowserInvitation() {
     finally { runtime?.dispose(); if (alive.current) setBusy(false); }
   }
 
-  return <main className="flex min-h-dvh items-center justify-center bg-[var(--bg-base)] p-4">
+  return <main className="flex min-h-dvh items-center justify-center p-4">
     <section className="w-full max-w-xl space-y-5 rounded-xl border border-[var(--border-muted)] bg-[var(--bg-surface)] p-5 sm:p-8">
       <h1 className="text-2xl font-semibold">Approve this browser</h1>
       <p className="text-sm leading-relaxed text-[var(--text-muted)]">An invitation establishes encrypted trust with one computer. Verify the account and computer fingerprint before granting this browser administrator access.</p>

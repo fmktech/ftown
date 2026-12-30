@@ -79,7 +79,7 @@ export function WorkspaceConnect() {
   }, []);
   if (error) return <main className="space-y-4 p-6"><p role="alert">{error}</p>
     <button className={button} onClick={() => location.replace(location.pathname)}>Return to workspaces</button></main>;
-  if (view === 'loading') return <main className="flex min-h-dvh items-center justify-center bg-[var(--bg-base)] px-4 py-8"><Opening>Opening workspace…</Opening></main>;
+  if (view === 'loading') return <main className="flex min-h-dvh items-center justify-center px-4 py-8"><Opening>Opening workspace…</Opening></main>;
   const openPair = (fragment: string) => {
     const link = parseWorkspacePairingLink(fragment, location.origin);
     history.replaceState(history.state, '', location.pathname);
@@ -259,7 +259,7 @@ function PrivateWorkspaceConnect({ onInvitation }: { onInvitation: (fragment: st
     return () => { clearTimeout(timer); document.removeEventListener('visibilitychange', relock); };
   }, [until, lock]);
   if (until > Date.now() && selection) return <LocalDashboard workspacePeer={selection.peer} onWorkspaceDisconnect={lock} />;
-  return <main className="flex min-h-dvh items-center justify-center bg-[var(--bg-base)] px-4 py-8">
+  return <main className="flex min-h-dvh items-center justify-center px-4 py-8">
     <section className="w-full max-w-md space-y-5 rounded-xl border border-[var(--border-muted)] bg-[var(--bg-surface)] p-6">
       <h1 className="text-xl font-semibold">{strict ? 'Open the installed FTown client' : device ? 'Unlock your workspace' : 'Connect to a workspace'}</h1>
       {error && <p role="alert" className="text-sm text-[var(--status-error)]">{error}</p>}

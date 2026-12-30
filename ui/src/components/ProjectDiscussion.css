@@ -12,7 +12,7 @@
   height: 100%;
   min-height: 0;
   color: var(--text-primary);
-  background: var(--bg-base);
+  background: var(--bg-void);
 }
 .discussion-rail {
   min-width: 0;

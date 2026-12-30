@@ -349,7 +349,7 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
     {warning && <p role="status" className="fixed inset-x-0 top-0 z-50 bg-[var(--bg-surface)] px-4 py-1 text-center text-sm" style={{ paddingTop: "calc(4px + var(--safe-top))" }}>{warning}</p>}
     <ConnectedWorkspace workspace={dashboard} onDisconnect={leave} />
   </>;
-  return <main className="flex min-h-dvh items-center justify-center bg-[var(--bg-base)] px-4 py-8">
+  return <main className="flex min-h-dvh items-center justify-center px-4 py-8">
     <section className="w-full max-w-md space-y-4 rounded-xl border border-[var(--border-muted)] bg-[var(--bg-surface)] p-6">
       <h1 className="text-xl font-semibold">{invite ? 'Pair this installation' : 'Your workspaces'}</h1>
       {error && <p role="alert">{error}</p>}

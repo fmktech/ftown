@@ -1,6 +1,6 @@
 .project-workspace {
   container: project-workspace / inline-size;
-  background: var(--bg-base);
+  background: var(--bg-void);
   color: var(--text-primary);
   font-family: var(--font-sans);
   --project-gutter: clamp(.875rem, 2.5cqi, 2rem);

@@ -74,6 +74,22 @@ describe("light and dark", () => {
       lines.flatMap((line, at) => [...line.replace(/\/\*.*?\*\/|\{?\/\*.*|^\s*(\*|\/\/).*|&#\d+;/g, "").matchAll(colour)].filter(([word]) => !black.test(word)).map(([word]) => `${name}:${at + 1} ${word}`)));
     expect(found).toEqual([]);
   });
+  it("lets the ground of the map be seen behind a whole page", () => {
+    const pages = files.flatMap(({ name, lines }) => lines.filter(line => /className="[^"]*min-h-dvh/.test(line)).map(line => `${name} ${line.match(/min-h-dvh[^"]*/)![0]}`));
+    expect(pages.length).toBeGreaterThan(5);
+    expect(pages.filter(page => /bg-\[/.test(page))).toEqual([]);
+    for (const [name, rule] of [["project-workspace.css", ".project-workspace"], ["ProjectDiscussion.css", ".discussion-layout"]]) {
+      const css = files.find(file => file.name === `components/${name}`)!.lines.join("\n");
+      expect(css.slice(css.indexOf(`${rule} {`)).split("}")[0], rule).toContain("background: var(--bg-void);");
+    }
+  });
+  it("draws the edge of a field so that it can be seen", () => {
+    // The rule for all fields in look.css is weaker than a rule with a class.
+    const css = files.find(file => file.name === "app/globals.css")!.lines.join("\n").replace(/\/\*[\s\S]*?\*\//g, "");
+    const fields = [...css.matchAll(/([^{}]*(?:select|textarea|input(?!\[type=(?:checkbox|radio)))[^{}]*)\{([^}]*)\}/g)].filter(([, , body]) => /border(-color)?:\s*[^;]*var\(/.test(body));
+    expect(fields.length).toBeGreaterThan(1);
+    expect(fields.filter(([, , body]) => /border(-color)?:[^;]*var\(--border-(subtle|muted|default)\)/.test(body)).map(([, name]) => name.trim())).toEqual([]);
+  });
   it("shows a page of an agent on white, whatever the look", () => {
     expect(readFileSync(path.join(root, "app/globals.css"), "utf8")).toMatch(/\.session-preview-content iframe \{[^}]*background: white;/);
   });
