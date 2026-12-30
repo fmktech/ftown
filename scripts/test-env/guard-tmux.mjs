@@ -39,9 +39,10 @@ export function guardTmux() {
   if (process.platform === 'win32') return;
   for (const name of ['execFile', 'execFileSync', 'spawn', 'spawnSync']) {
     const real = childProcess[name], guarded = Object.assign(function (file, ...rest) { check(file, rest); return real.call(this, file, ...rest); }, real);
-    // Without this promisify(execFile) would give only the output and not { stdout, stderr }.
+    // Without this promisify(execFile) would give only the output and not { stdout, stderr }. Its promise has the program on it as `child`, so it is
+    // passed on as it is: an async function would make another one.
     const promised = real[promisify.custom];
-    if (promised) Object.defineProperty(guarded, promisify.custom, { value: async (file, ...rest) => { check(file, rest); return promised(file, ...rest); } });
+    if (promised) Object.defineProperty(guarded, promisify.custom, { value: (file, ...rest) => { try { check(file, rest); } catch (error) { return Promise.reject(error); } return promised(file, ...rest); } });
     childProcess[name] = guarded;
   }
   // `import { execFile }` would keep the old one otherwise.
