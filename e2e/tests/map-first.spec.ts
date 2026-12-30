@@ -135,3 +135,24 @@ test("keys that are pressed while the page waits for the map go nowhere", async 
     await expect(page.locator('dialog[open], [role="dialog"]:visible, [role="menu"]:visible')).toHaveCount(0);
   });
 });
+
+test("a map whose files hang holds up nothing: the list comes, a terminal works, and a new person hears no complaint", async ({ page }) => {
+  test.setTimeout(180_000);
+  const [one] = names("Works");
+  await withShells([one], async () => {
+    await loginWorkspace(page, { face: "never chosen", bridge: "writer" });
+    await expect(tile(page, one)).toBeVisible({ timeout: 30_000 });
+    // The next start is again the one of somebody who has never seen the map.
+    await page.addInitScript(() => { for (const key of Object.keys(localStorage)) if (key.startsWith("ftown:map2:")) localStorage.removeItem(key); });
+    const files = await mapFiles(page), held: string[] = [];
+    await page.route(url => files.some(file => url.pathname.endsWith(file)), route => { held.push(route.request().url()); });
+    await page.reload();
+    await unlocked(page, list(page));
+    expect(held).toHaveLength(files.length);
+    await expect(map(page)).toHaveCount(0);
+    await expect(page.getByText(/The map/)).toHaveCount(0);
+    await page.getByRole("button", { name: new RegExp(one) }).first().click();
+    await terminalRoundTrip(page);
+    expect(await choice(page)).toEqual([]);
+  });
+});
