@@ -22,12 +22,15 @@ export function phoneRow(before: PhoneRow | null, key: string, offered: Readonly
     return { key, slots };
   }
   const slots = [...before.slots];
-  // A newcomer stands beside the name, so that no other button moves; and not while somebody types.
-  if (!typing) for (const place of ORDER) if (offered.has(place) && !slots.includes(place) && slots.length < room) slots.push(place);
-  // The one that is open always has its button: opened from the menu it takes a gap, or the place of the one that gives way.
-  if (offered.has(open) && !slots.includes(open)) {
-    const gap = slots.findIndex(place => !offered.has(place));
-    if (slots.length < room) slots.push(open); else slots[gap >= 0 ? gap : givesWay(slots)] = open;
-  }
+  /** Beside the name, or with a full row into a gap: so no other button moves. */
+  const enter = (place: PhonePlace) => {
+    const gap = slots.findIndex(other => !offered.has(other));
+    if (slots.length < room) slots.push(place); else if (gap >= 0) slots[gap] = place; else return false;
+    return true;
+  };
+  // Not while somebody types.
+  if (!typing) for (const place of ORDER) if (offered.has(place) && !slots.includes(place)) enter(place);
+  // The one that is open always has its button: opened from the menu it takes the very place of the one that gives way.
+  if (offered.has(open) && !slots.includes(open) && !enter(open)) slots[givesWay(slots)] = open;
   return slots.length === before.slots.length && slots.every((place, at) => place === before.slots[at]) ? before : { key, slots };
 }

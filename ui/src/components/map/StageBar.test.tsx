@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { readFileSync } from "node:fs";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { Session } from "@/types";
 import { StageBar, type StageBarProps } from "./StageBar";
@@ -94,6 +94,13 @@ it("what finds no room is in the menu, with a mark on it: a diamond for what wai
   const q = show({}, { phone: phone({ ...all, pane: { waits: false, more: false } }), own: { count: 2, onOpen } });
   const waits = screen.getByRole("button", { name: "More about Search page. 2 waiting" }); expect(waits.className).toContain("m2-stage-waits"); fireEvent.click(waits);
   const [line] = q.actions.openAgentMenu.mock.lastCall![4]; expect(line.label).toBe("Waiting, 2"); line.run(); expect(onOpen).toHaveBeenCalledTimes(1);
+});
+it("the order is made anew for another agent, and when the phone is turned", () => {
+  wide(430); const props = { color: 2, now: { connection: null, problem: null, tokens: null }, actions: { openAgentMenu: vi.fn(), openComputers: vi.fn(), openPreview: vi.fn(), openReview: vi.fn() } };
+  const bar = (session: object, overview: boolean) => <StageBar {...props} tile={{ ...tile, session: session as Session }} phone={phone({ overview })} />, fig = { id: "fig", bridgeId: "b1" }, more = { preview: { id: "p" }, pullRequestUrl: session.pullRequestUrl };
+  const { rerender } = render(bar(fig, true)); rerender(bar({ ...fig, ...more }, true)); expect(tabs()).toEqual(["PR review", "Preview", "Overview", "Terminal*"]);
+  rerender(bar({ ...more, id: "plum", bridgeId: "b1" }, true)); expect(tabs()).toEqual(["PR review", "Overview", "Preview", "Terminal*"]);
+  act(() => { wide(320); window.dispatchEvent(new Event("resize")); }); expect(tabs()).toEqual(["Overview", "Preview", "Terminal*"]);
 });
 it("a preview that arrives while somebody types marks the menu, and comes into the bar afterwards", () => {
   wide(390); const bare = { id: "s1", bridgeId: "b1" } as Session, both = { tile: { ...tile, session: { ...bare, preview: { id: "p" } } as unknown as Session }, previewNew: true }, base = { color: 2, now: { connection: null, problem: null, tokens: null }, actions: { openAgentMenu: vi.fn(), openComputers: vi.fn(), openPreview: vi.fn(), openReview: vi.fn() } };

@@ -641,6 +641,7 @@ describe("inbox document title", () => {
 const childPrompt = { channel: "mail" as const, questions: [{ question: "Which database?", options: [{ label: "Postgres" }, { label: "SQLite" }], multiSelect: false, allowText: false }] };
 
 describe("coordinator attention", () => {
+  beforeAll(async () => { await import("@/components/map"); }, 60_000);
   const childNotice = { type: "agent_needs_input" as const, title: "Database", message: "Which database?", receivedAt: 10, attentionId: "att-child", attentionSequence: 1, route: "parent" as const, routedTo: "boss", prompt: childPrompt };
 
   function bossSessions() {
@@ -676,6 +677,16 @@ describe("coordinator attention", () => {
     return notice;
   }
 
+  it("the map's bar on a phone says that a worker's question waits, and not that it is a preview", async () => {
+    useLayout("mobile"); bossSessions(); localStorage.setItem("ftown:map2:user", "true");
+    mountDashboard(); fireEvent.click(await screen.findByRole("button", { name: /^Boss, / }, { timeout: 10_000 }));
+    const views = () => within(screen.getByTestId("terminal-header")).getAllByRole("tab").map(tab => `${tab.getAttribute("aria-label")}${tab.getAttribute("aria-selected") === "true" ? "*" : ""}`), press = (name: string) => fireEvent.click(within(screen.getByTestId("terminal-header")).getByRole("tab", { name }));
+    expect(views()).toEqual(["Overview", "Terminal*"]); press("Overview");
+    await waitFor(() => expect(overview()).toBeTruthy());
+    fireEvent.click(within(overview()!).getByRole("button", { name: /Worker/ })); fireEvent.click(within(overview()!).getByRole("button", { name: /Database · with Boss/ }));
+    expect(views()).toEqual(["Waiting*", "Overview", "Terminal"]); expect(childPane()).toBeTruthy();
+    press("Terminal"); expect(views()).toEqual(["Waiting, 1", "Overview", "Terminal*"]); press("Waiting, 1"); expect(views()).toEqual(["Waiting*", "Overview", "Terminal"]); expect(childPane()).toBeTruthy();
+  });
   it.each(layouts)("opens a question waiting with the manager from the child row and answers it in the side pane (%s)", async layout => {
     useLayout(layout);
     bossSessions();

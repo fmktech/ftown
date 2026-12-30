@@ -7,7 +7,7 @@ import type { MessageClient } from "@/lib/message-client";
 import type { Session } from "@/types";
 import { Dashboard } from "../Dashboard";
 
-beforeAll(async () => { await import("@/components/map"); }, 60_000);
+beforeAll(async () => { await Promise.all([import("@/components/map"), import("../management")]); }, 60_000);
 const state = vi.hoisted(() => ({ sessions: [] as unknown[], activity: new Map<string, unknown>() }));
 vi.mock("@/hooks/useSessions", () => ({ useSessions: () => ({ sessions: state.sessions, listing: "done", actionError: "", clearActionError: vi.fn(), waitsForStop: new Set(), missingLists: new Map(), createSession: vi.fn(), handoffSession: vi.fn(), stopSession: vi.fn(), retrySession: vi.fn(), removeSession: vi.fn(), renameSession: vi.fn(), setSessionParent: vi.fn(), refreshSessions: vi.fn() }) }));
 vi.mock("@/hooks/useBridgeRpc", () => { const rpc = { bridgeExec: vi.fn(async () => ({ stdout: "", stderr: "", exitCode: 0 })), sendCommand: vi.fn(async () => ({ success: false, error: "not here" })), onSubscribed: () => () => {}, onResponse: () => () => {} }; return { useBridgeRpc: () => rpc }; });
@@ -82,6 +82,13 @@ it.each([["preview", { fig: { preview } }], ["worker", { more: [agent("plum", "P
   stop(); expect(row()).toBeTruthy(); expect(screen.getByRole("tab", { name: "Terminal" }).getAttribute("aria-selected")).toBe("true");
   const slot = () => screen.getByRole("tab", { name: "Terminal" }).style.gridColumn, before = slot(); expect(screen.getAllByRole("tab")).toHaveLength(2);
   type(); await news({ fig: { preview: undefined }, more: [] }); stop(); expect(screen.getAllByRole("tab")).toHaveLength(1); expect(slot()).toBe(before); expect(around().row).toBe(false);
+});
+it("a tap back to an open review shows it as it was, and does not open it from the beginning", async () => {
+  const { news } = await open(); await news({ fig: { pullRequestUrl: "https://github.com/acme/shop/pull/8" } });
+  const tab = (name: string) => screen.getByRole("tab", { name }), press = (name: string) => { act(() => tab(name).focus()); fireEvent.click(tab(name)); nextFrame(); };
+  press("PR review"); expect(tab("PR review").getAttribute("aria-selected")).toBe("true"); press("Terminal"); expect(tab("Terminal").getAttribute("aria-selected")).toBe("true");
+  // Opened anew it would take the focus away from the button.
+  press("PR review"); expect(tab("PR review").getAttribute("aria-selected")).toBe("true"); expect(document.activeElement).toBe(tab("PR review"));
 });
 it("text somebody began stays with its line when the question is closed elsewhere and they go back into the terminal", async () => {
   const { news } = await open(), withText = (key: string) => { const map = asks(key); Object.assign(map.get("fig")!.attention, { prompt: { questions: [{ question: `Question ${key}`, multiSelect: false, allowText: true, options: [{ label: "SQLite" }, { label: "Postgres" }] }] } }); return map; };

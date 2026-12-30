@@ -914,7 +914,7 @@ test.describe("mobile preview", () => {
       await page.locator(".xterm").evaluate((element, value) => element.setAttribute("data-made", value), mark);
       await fixture.register(session, fileName);
       const bar = page.getByTestId("terminal-header"), document = documentFrame(page, fileName).getByRole("heading", { name: `Paper ${mark}` }).first();
-      const offered = bar.getByRole("button", { name: "Preview, new", exact: true });
+      const offered = bar.getByRole("tab", { name: "Preview, new", exact: true });
       await expect(offered).toBeVisible({ timeout: 30_000 });
       await expect(page.locator(".xterm")).toBeVisible();
       await offered.tap();

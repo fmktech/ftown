@@ -26,6 +26,11 @@ it("moves no button when others come and go, in whatever order", () => {
   expect(phoneRow(now, "plum", ALL, "terminal", 4, false).slots).toEqual(["terminal", "preview", "overview", "review"]);
 });
 
+it("puts a newcomer into a gap when the row is full", () => {
+  const ended = row(new Set([...of("preview"), "relaunch" as const]), "terminal", 3); expect(ended.slots).toEqual(["terminal", "preview", "relaunch"]);
+  expect(row(of("preview", "overview"), "terminal", 3, ended).slots).toEqual(["terminal", "preview", "overview"]);
+});
+
 it("lets nothing in while somebody types, and nothing where there is no room", () => {
   const start = row(of(), "terminal", 3); expect(row(of("preview"), "terminal", 3, start, true)).toBe(start);
   const full = row(of("preview", "review"), "terminal", 3); expect(row(ALL, "terminal", 3, full)).toBe(full);
