@@ -29,6 +29,9 @@ export const STARTING = 'ftown is still starting. Try again in a moment.';
 /** What a person is told in the terminal, at Rerun and at Stop. */
 export const UNREACHABLE = 'This agent may still be running, but ftown cannot reach it. To go on, restart the computer, or end the agent yourself and then restart ftown.';
 
+/** Its tmux client ends each time at once. The program is in tmux, so Stop still reaches it. */
+export const NOT_SHOWN = 'This agent is still running, but ftown cannot show its terminal. You can stop it, or restart ftown to try again.';
+
 /** After a refused start of which nobody knows whether it left a program. */
 export const mayHaveStarted = (reason: string): string => `${UNREACHABLE} The start was refused: ${sanitizeAttentionText(reason, 300)}`;
 

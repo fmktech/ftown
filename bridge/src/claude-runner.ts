@@ -20,7 +20,7 @@ import {
   tmuxRunName,
   tmuxSessionName,
 } from './tmux.js';
-import { couldNotStart, mayHaveStarted, StartFailed } from './program-state.js';
+import { couldNotStart, mayHaveStarted, NOT_SHOWN, StartFailed } from './program-state.js';
 import { runMark } from './protocol/terminal-screen.js';
 import { shellEnvironment } from './update-options.js';
 import { applyTerminalColorEnv } from './xterm-theme.js';
@@ -29,7 +29,7 @@ import { directShellCommand } from './direct-shell.js';
 import type { SessionRuntime } from './types.js';
 
 export interface ProcessRunnerEvents {
-  /** A start was refused, and nobody can say whether its program runs. It has not ended: the session stays as it is. */
+  /** A start was refused, and nobody can say whether its program runs, or no client stays attached to it. It has not ended: the session stays as it is. */
   outOfReach: [sessionId: string, words: string];
   ready: [sessionId: string];
   /** A program is about to be started, also when that fails later. */
@@ -73,6 +73,8 @@ interface TmuxAttachParams {
 interface ProcessGeneration {
   stopping: boolean;
   detachOnly: boolean;
+  /** How many tmux clients in a row ended at once. */
+  shortClients?: number;
   /** PTY removed from activeProcesses by its stop timeout but awaiting exit. */
   forcedStopProcess?: IPty;
 }
@@ -80,6 +82,10 @@ interface ProcessGeneration {
 /** So long, and so much, output of a program that is attached again waits for the name of its run. */
 export const NAME_LIMIT_MS = 5000;
 export const NAME_LIMIT_CHARS = 1024 * 1024;
+
+/** A tmux client that ends sooner has not shown its program. The pauses before the next one; after the last nobody tries again. */
+export const CLIENT_STAYS_MS = 1000;
+export const CLIENT_PAUSES_MS = [0, 250, 500, 1000, 2000, 4000];
 
 /** So long a program may take to start before nobody waits for it. */
 export const START_MAX_MS = 60_000;
@@ -139,6 +145,7 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
     isTmuxProgramOver?: typeof isTmuxProgramOver;
     takeTmuxEnd?: typeof takeTmuxEnd;
     now?: () => number;
+    later?: (run: () => void, ms: number) => void;
   } = {}) {
     super();
   }
@@ -309,6 +316,8 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
 
   stopAll(): void {
     this.lastSizes.clear();
+    // Those that wait for their next tmux client have none now.
+    for (const generation of this.generations.values()) if (generation.shortClients) generation.detachOnly = true;
     for (const [sessionId, proc] of this.activeProcesses) {
       if (this.runtimes.get(sessionId) === 'tmux') {
         // Detach only — the tmux session keeps running and survives bridge restarts.
@@ -504,6 +513,7 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
       params = { ...params, cols: size.cols, rows: size.rows };
     }
 
+    const begun = this.now();
     let proc: IPty;
     try {
       proc = (this.dependencies.spawn ?? pty.spawn)(
@@ -513,7 +523,8 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
           name: 'xterm-256color',
           cols: params.cols,
           rows: params.rows,
-          cwd: params.cwd,
+          // The program has its own folder. The client needs none, and could not start in one that is gone.
+          cwd: '/',
           env: params.env,
         },
       );
@@ -578,7 +589,7 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
 
       if (!end && this.hasTmuxSession(sessionId)) {
         // Client detached but the command is still running — reattach to keep streaming.
-        this.attachTmux(sessionId, generation, { ...params, initialInput: undefined }, true);
+        this.attachAgain(sessionId, generation, { ...params, initialInput: undefined }, this.now() - begun < CLIENT_STAYS_MS);
         return;
       }
 
@@ -604,6 +615,28 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
 
     this.emit('ready', sessionId);
     this.scheduleInitialInput(sessionId, proc, params.initialInput, params.initialInputDelay, params.submitSuffix);
+  }
+
+  private attachAgain(sessionId: string, generation: ProcessGeneration, params: TmuxAttachParams, short: boolean): void {
+    const before = generation.shortClients ?? 0, pause = short ? CLIENT_PAUSES_MS[before] : 0;
+    generation.shortClients = short ? before + 1 : 0;
+    if (!pause) {
+      if (pause === 0) { this.attachTmux(sessionId, generation, params, true); return; }
+      this.generations.delete(sessionId);
+      this.lastSizes.delete(sessionId);
+      console.error(`[ProcessRunner] No tmux client stays attached to ${sessionId}`);
+      this.emit('outOfReach', sessionId, NOT_SHOWN);
+      return;
+    }
+    // Stop has to find it meanwhile.
+    this.runtimes.set(sessionId, 'tmux');
+    (this.dependencies.later ?? ((run, ms) => { setTimeout(run, ms).unref(); }))(() => {
+      if (this.generations.get(sessionId) !== generation) return;
+      if (!generation.stopping && !generation.detachOnly) { this.attachTmux(sessionId, generation, params, true); return; }
+      this.generations.delete(sessionId);
+      this.runtimes.delete(sessionId);
+      this.lastSizes.delete(sessionId);
+    }, pause);
   }
 
   private runDirect(

@@ -38,6 +38,8 @@ bridge/src/workspace/relay-line-dead.test.ts | own address gone, with output run
 bridge/src/workspace/relay-line-dead.test.ts | woken after a long sleep: a new line in seconds; a line that answers is kept
 
 # This job tests without zsh, tmux and jq on purpose. These tests run in the job unit-tests, on macOS too.
+bridge/src/attach-without-folder-process.test.ts | an agent whose folder is gone goes on over a restart of ftown, and ftown attaches to it once
+bridge/src/attach-without-folder-process.test.ts | an agent whose terminal cannot be shown says so after a few tries, goes on, and can be stopped and started again
 bridge/src/bridge-restart-process.test.ts | a bridge and its tmux sessions end when the test process that started them is gone
 bridge/src/bridge-restart-process.test.ts | a bridge attached to a terminal is not restarted
 bridge/src/bridge-restart-process.test.ts | a bridge starts and restarts with a notice when the setup record names a newer version, until its command corrects that
