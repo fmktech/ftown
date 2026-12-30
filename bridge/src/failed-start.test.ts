@@ -91,6 +91,15 @@ test('the same for the first start', async t => {
   assert.deepEqual([b.queued, session.name], [[session.id], 'renamed meanwhile']);
 });
 
+test('a session removed before its failed first start is noted does not come back', async t => {
+  const b = await bench(t); b.fault.start = true;
+  let shownToPage = 0; b.hook.published = async () => { shownToPage++; };
+  b.setBefore(async id => { await b.store.deleteSession(id); shownToPage = 0; });
+  await assert.rejects(createFtownSession(b.factory, { name: 'new', projectName: 'P', command: 'zsh', shellType: 'shell', workingDir: b.dir }), /no terminal/);
+  assert.equal(b.queued.length, 1);
+  assert.deepEqual([await b.sessions(), shownToPage, b.shown], [[], 0, []]);
+});
+
 for (const parentSessionId of [undefined, 'p']) test(`a failed start is no second crash${parentSessionId ? ' for the manager' : ''}`, async t => {
   const b = await bench(t), told = () => b.notices.length + b.mail.length;
   await b.stored('error'); await b.controller.retry('s');

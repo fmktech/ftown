@@ -436,6 +436,13 @@ test('the old session gets its work back when the new one cannot take it, but ne
   }
 });
 
+test('a pull request that the old session got meanwhile stays when its work comes back', async () => {
+  const h = harness({ ...noGit, before: (id, sessions) => { if (id === 'new-session') { sessions.delete(id); sessions.get('old')!.pullRequestUrl = 'https://github.com/owner/repo/pull/11'; } } });
+  h.sessions.set('old', session({ id: 'old', ...WORK }));
+  await assert.rejects(handoffSession(h.deps, 'old', { shellType: 'grok' }), /could not finish moving old/);
+  assert.deepEqual(work(h.sessions.get('old')!), { ...WORK, pullRequestUrl: 'https://github.com/owner/repo/pull/11' });
+});
+
 test('an archive failure names the session that was already created', async () => {
   const h = harness({ archive: async () => { throw new Error('disk full'); } });
   h.sessions.set('old', session({ id: 'old' }));
