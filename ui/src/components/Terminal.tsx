@@ -809,13 +809,13 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
 
   return (
     <div
-      className="flex-1 flex flex-col min-h-0"
+      className="small-buttons flex-1 flex flex-col min-h-0"
       style={{ background: "var(--terminal-ground)", position: "relative" }}
     >
       {sessionId && bar?.({ connection: connection || null, problem, tokens })}
       {sessionId && !bar && phoneBar && (
         // Above the scroll button, which reaches the bar on a very low screen; with its menu open also above the top bar.
-        <div data-testid="terminal-header" className="relative z-20 flex h-11 shrink-0 items-center gap-2 pl-3 has-[[aria-expanded=true]]:z-[45]" style={{ borderBottom: "1px solid var(--border-subtle)", background: "var(--bg-surface)" }}>
+        <div data-testid="terminal-header" className="classic-type relative z-20 flex h-11 shrink-0 items-center gap-2 pl-3 has-[[aria-expanded=true]]:z-[45]" style={{ borderBottom: "1px solid var(--border-subtle)", background: "var(--bg-surface)" }}>
           <span className="inline-flex shrink-0 items-center justify-center" style={{ minWidth: 14 }}>{phoneBar.status}</span>
           <span className="min-w-0 flex-1 truncate" style={{ fontSize: 13, color: "var(--text-primary)" }}>{sessionName}</span>
           {/* The notice over the terminal is read out, and says since when. */}
@@ -830,7 +830,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
           {/* Terminal header */}
           <div
             data-testid="terminal-header"
-            className="terminal-head shrink-0 flex items-center gap-x-2 px-3"
+            className="terminal-head classic-type shrink-0 flex items-center gap-x-2 px-3"
             style={{
               minHeight: 44,
               borderBottom: "1px solid var(--border-subtle)",
@@ -930,7 +930,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
           onSend={() => liveTransport.sendHeld?.(sessionId)} onDiscard={() => liveTransport.discardHeld?.(sessionId)} onCopy={text => void copyFromTerminal(text)} />}
         {scrolledUp && (
           <button
-            className="touch-area"
+            className="on-terminal touch-area"
             onClick={() => {
               const term = xtermRef.current;
               if (term) {
@@ -969,9 +969,9 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
           role="status"
           data-terminal-offline={offline ? "" : undefined}
           className="flex items-center justify-center px-4 text-center"
-          style={{ position: "absolute", inset: 0, background: "color-mix(in srgb, var(--bg-base, #000) 70%, transparent)", zIndex: 5, pointerEvents: "none" }}
+          style={{ position: "absolute", inset: 0, background: "color-mix(in srgb, var(--terminal-ground) 70%, transparent)", zIndex: 5, pointerEvents: "none" }}
         >
-          <div className="rounded-lg px-4 py-3" style={{ fontSize: 12, color: "var(--text-muted)", background: "var(--bg-base, #000)" }}>
+          <div className="on-terminal rounded-lg px-4 py-3" style={{ fontSize: 13, color: "var(--text-muted)", background: "var(--bg-base)" }}>
             <p>{cover}</p>
             {late && <button type="button" className="btn-ghost mt-2 min-h-11 px-4" style={{ pointerEvents: "auto" }}
               onMouseDown={event => event.preventDefault()} onClick={() => { dimmedRef.current = true; setAsked(count => count + 1); }}>Load again</button>}
@@ -984,7 +984,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
 
       {!sessionId && (
         <div
-          className="flex items-center justify-center"
+          className="on-terminal flex items-center justify-center"
           style={{ position: "absolute", inset: 0 }}
         >
           <div className="text-center" style={{ animation: "fade-in 0.3s ease-out" }}>

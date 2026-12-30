@@ -73,17 +73,9 @@
 .m2 .m2-switch[aria-checked="true"] > i { background: var(--m2-green); border-color: var(--m2-green); }
 .m2 .m2-switch[aria-checked="true"] > i::after { left: 23px; background: var(--m2-card); }
 .m2 .m2-body .m2-last { margin-top: 14px; padding-top: 8px; border-top: 2px solid var(--m2-line); }
-/* Parts of today's page inside the map: they take their colours from these variables. */
-.m2 .m2-today {
-  --bg-void: var(--m2-card); --bg-base: var(--m2-card); --bg-surface: var(--m2-card); --bg-elevated: var(--m2-hover); --bg-overlay: var(--m2-card); --bg-hover: var(--m2-hover); --on-accent: var(--m2-card); --on-error: var(--m2-card);
-  --border-subtle: var(--m2-line); --border-muted: var(--m2-line); --border-default: var(--m2-line); --border-strong: var(--m2-muted);
-  --text-primary: var(--m2-ink); --text-secondary: var(--m2-ink); --text-muted: var(--m2-muted); --text-faint: var(--m2-muted);
-  --accent: var(--m2-green); --accent-bright: var(--m2-green); --accent-dim: var(--m2-line); --accent-glow: transparent;
-  --status-pending: var(--m2-ink); --status-error: var(--m2-red); --status-running: var(--m2-green); --status-done: var(--m2-muted);
-  padding: 0 12px;
-}
-.m2 .m2-today .btn-ghost, .m2 .m2-today .btn-accent { font: 600 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; letter-spacing: 0; border-radius: 10px; }
-.m2 .m2-today .btn-ghost { border: 2px solid var(--m2-line); color: var(--m2-ink); }
+/* Parts of today's page inside the map. */
+.m2 .m2-today { padding: 0 12px; }
+.m2 .m2-today .btn-ghost { color: var(--m2-ink); }
 /* The panel has its own title and its own way out. The heading stays for the focus and for screen readers. */
 .m2 .m2-inbox-today { padding: 0; }
 .m2 .m2-inbox-today section > div { padding: 4px; max-width: none; }

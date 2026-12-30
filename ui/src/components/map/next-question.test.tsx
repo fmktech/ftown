@@ -11,7 +11,7 @@ const entry = (attentionId: string, question: string): InboxEntry => ({ session:
   notice: { type: "ask_user", title: "Question", message: question, attentionId, receivedAt: 1, prompt: { channel: "mail" as const, questions: [{ question, options: [{ label: "A" }], multiSelect: false, allowText: true }] } } });
 const a = entry("a1", "Which paper width?"), b = entry("a2", "Which printer?"), c = entry("a3", "Delete the disk?");
 const fns = { onDismiss: async () => {}, onReply: async () => {}, onAnswer: vi.fn(async () => ({ ok: true, message: "Sent." })), onTerminal: vi.fn() };
-const at = (entries: InboxEntry[]) => <AttentionDraftsProvider><textarea aria-label="Terminal" /><AnswerBand sessionId="s1" entries={entries} look="light" {...fns} /></AttentionDraftsProvider>;
+const at = (entries: InboxEntry[]) => <AttentionDraftsProvider><textarea aria-label="Terminal" /><AnswerBand sessionId="s1" entries={entries} {...fns} /></AttentionDraftsProvider>;
 const wait = () => act(async () => { await new Promise(done => setTimeout(done, 20)); });
 const panel = () => document.querySelector<HTMLElement>(".m2-band-panel");
 const openIt = () => { const button = screen.queryByRole("button", { name: "Answer" }); if (button) fireEvent.click(button); };

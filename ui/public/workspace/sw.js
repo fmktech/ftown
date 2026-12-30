@@ -147,10 +147,11 @@ function known(url) {
     : (name === 'session' || name === 'attention') && /^[A-Za-z0-9_-]{1,200}$/.test(url.searchParams.get(name)));
 }
 function sorry() {
-  return new Response('<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>ftown</title></head>' +
-    '<body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0a0a0d;color:#e8e8f0;font:16px/1.5 system-ui,-apple-system,sans-serif">' +
+  return new Response('<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>ftown</title>' +
+    '<style>:root{color-scheme:light dark;--paper:#dfe4ea;--ink:#1c1b2b;--green:#0f6b3d;--on:#fff}@media(prefers-color-scheme:dark){:root{--paper:#14151f;--ink:#f0f1f8;--green:#7fe3a6;--on:#242638}}</style></head>' +
+    '<body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:var(--paper);color:var(--ink);font:16px/1.5 system-ui,-apple-system,sans-serif">' +
     '<main style="padding:24px;max-width:400px"><h1 style="margin:0 0 8px;font-size:20px">ftown could not be opened</h1><p style="margin:0 0 20px">Check the connection, then load the page again.</p>' +
-    '<button onclick="location.reload()" style="min-height:44px;padding:0 20px;border:0;border-radius:8px;background:#00ff88;color:#000;font:inherit;font-weight:600">Reload</button></main></body></html>',
+    '<button onclick="location.reload()" style="min-height:44px;padding:0 20px;border:0;border-radius:8px;background:var(--green);color:var(--on);font:inherit;font-weight:600">Reload</button></main></body></html>',
     { status: 503, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'content-security-policy': "frame-ancestors 'none'; base-uri 'none'; object-src 'none'" } });
 }
 /** The whole page within the limit. The limit also cuts a body that is still on its way, and half a page stays dark. */

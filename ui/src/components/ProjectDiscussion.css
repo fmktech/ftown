@@ -31,7 +31,7 @@
   margin: 0 4px 13px;
 }
 .discussion-rail h3, .discussion-rail summary {
-  font: 600 11px/1.5 var(--font-mono);
+  font: 600 12px/1.5 var(--font-mono);
   color: var(--text-muted);
 }
 .discussion-rail h3 { text-transform: uppercase; letter-spacing: .08em; }
@@ -147,7 +147,7 @@
   align-items: baseline;
   gap: 2px 8px;
   color: var(--text-muted);
-  font: 11px/1.55 var(--font-mono);
+  font: 12px/1.55 var(--font-mono);
   overflow-wrap: anywhere;
 }
 .discussion-byline > :not(:first-child)::before { content: "·"; margin-right: 8px; color: var(--text-muted); }

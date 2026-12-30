@@ -242,12 +242,12 @@ export function ConnectionDiagnostics({ connectionStatus, connectionError, centr
         </div>
         {onDismiss && <button className="btn-ghost" onClick={onDismiss}>Back to terminals</button>}
         {connectionError && (
-          <div style={{ fontSize: 11, color: "var(--status-error)", marginBottom: 12, lineHeight: 1.5 }}>
+          <div style={{ fontSize: 12, color: "var(--status-error)", marginBottom: 12, lineHeight: 1.5 }}>
             {connectionError}
           </div>
         )}
         {!connectionError && (
-          <div style={{ fontSize: 11, color: "var(--text-muted)", marginBottom: 12 }}>
+          <div style={{ fontSize: 12, color: "var(--text-muted)", marginBottom: 12 }}>
             Status: {connectionStatus}
           </div>
         )}
@@ -258,11 +258,11 @@ export function ConnectionDiagnostics({ connectionStatus, connectionError, centr
               <div key={i} style={{ display: "flex", alignItems: "flex-start", gap: 8 }}>
                 <StatusIcon status={check.status} />
                 <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontSize: 11, color: "var(--text-primary)", fontWeight: 600 }}>{check.name}</div>
+                  <div style={{ fontSize: 12, color: "var(--text-primary)", fontWeight: 600 }}>{check.name}</div>
                   {check.detail && (
                     <div
                       style={{
-                        fontSize: 10,
+                        fontSize: 12,
                         color: check.status === "fail" ? "var(--status-error)" : check.status === "warn" ? "var(--status-pending)" : "var(--text-muted)",
                         lineHeight: 1.4,
                         wordBreak: "break-word",
@@ -278,7 +278,7 @@ export function ConnectionDiagnostics({ connectionStatus, connectionError, centr
         )}
 
         {hasFail && (
-          <div style={{ fontSize: 10, color: "var(--text-muted)", marginBottom: 12, lineHeight: 1.5, background: "var(--bg-void)", borderRadius: 4, padding: "8px 10px" }}>
+          <div style={{ fontSize: 12, color: "var(--text-muted)", marginBottom: 12, lineHeight: 1.5, background: "var(--bg-void)", borderRadius: 4, padding: "8px 10px" }}>
             {checks.some((c) => c.name === "Token audience" && c.status === "fail")
               ? "Your token is missing the required audience claim. This usually means the page was cached. Try: reload page, or log out and back in."
               : checks.some((c) => c.name === "Token expiry" && c.status === "fail")
@@ -292,7 +292,7 @@ export function ConnectionDiagnostics({ connectionStatus, connectionError, centr
         )}
 
         {allPass && (
-          <div style={{ fontSize: 10, color: "var(--status-running)", marginBottom: 12, lineHeight: 1.5, background: "var(--bg-void)", borderRadius: 4, padding: "8px 10px" }}>
+          <div style={{ fontSize: 12, color: "var(--status-running)", marginBottom: 12, lineHeight: 1.5, background: "var(--bg-void)", borderRadius: 4, padding: "8px 10px" }}>
             All checks passed. The connection may have been temporarily interrupted. Click Retry to reconnect.
           </div>
         )}

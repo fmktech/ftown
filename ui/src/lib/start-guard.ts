@@ -84,17 +84,17 @@ export const startGuardScript = (build: string) => `(() => {
     hide();
     box = element('div', 'position:fixed;inset:0;z-index:2147483647;display:flex;align-items:center;justify-content:center;overflow:auto;' +
       'padding:max(24px,env(safe-area-inset-top)) 24px max(24px,env(safe-area-inset-bottom));box-sizing:border-box;' +
-      'background:#0a0a0d;color:#e8e8f0;font:16px/1.5 system-ui,-apple-system,sans-serif;');
+      'background:var(--bg-void,#0a0a0d);color:var(--text-primary,#e8e8f0);font:16px/1.5 system-ui,-apple-system,sans-serif;');
     box.setAttribute('role', 'alertdialog'); box.setAttribute('aria-modal', 'true'); box.setAttribute('aria-label', WORDS[problem][0]); box.id = 'ftown-start-problem';
     const card = element('div', 'width:100%;max-width:400px;');
-    const status = element('p', 'margin:12px 0 0;color:#ffaa00;'); status.setAttribute('role', 'status');
-    const again = element('button', BUTTON + 'border:0;background:#00ff88;color:#000;font-weight:600;', 'Reload');
+    const status = element('p', 'margin:12px 0 0;color:var(--status-pending,#ffaa00);'); status.setAttribute('role', 'status');
+    const again = element('button', BUTTON + 'border:0;background:var(--accent,#00ff88);color:var(--on-accent,#000);font-weight:600;', 'Reload');
     actions = new Map([[again, async () => {
       again.disabled = true; status.textContent = 'Checking the connection…';
       if (!await reload()) { again.disabled = false; status.textContent = 'No connection. Check the network, then try again.'; }
     }]]);
-    const copy = element('button', BUTTON + 'border:1px solid rgba(255,255,255,.16);background:none;color:inherit;margin-left:12px;', 'Copy details');
-    const text = element('pre', 'margin:12px 0 0;max-height:35vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;color:#aaaac0;-webkit-user-select:text;user-select:text;');
+    const copy = element('button', BUTTON + 'border:1px solid var(--border-strong,rgba(255,255,255,.16));background:none;color:inherit;margin-left:12px;', 'Copy details');
+    const text = element('pre', 'margin:12px 0 0;max-height:35vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;color:var(--text-muted,#aaaac0);-webkit-user-select:text;user-select:text;');
     actions.set(copy, () => {
       text.textContent = details();
       const failed = () => { status.textContent = 'Could not copy. Select the text below.'; };

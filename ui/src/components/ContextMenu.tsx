@@ -18,21 +18,19 @@ export const menuButtonStyle = {
   background: "transparent",
   border: "none",
   cursor: "pointer",
-  fontFamily: "var(--font-mono)",
-  fontSize: 11,
+  fontSize: 14,
 };
 
 export const contextMenuPanelStyle = {
   position: "fixed" as const,
   zIndex: 9999,
-  background: "var(--bg-elevated)",
-  border: "1px solid var(--border-muted)",
-  borderRadius: 6,
+  background: "var(--bg-surface)",
+  border: "3px solid var(--m2-border)",
+  borderRadius: "var(--radius-md)",
   padding: "4px 0",
   minWidth: 120,
-  boxShadow: "0 4px 12px rgba(0, 0, 0, 0.4)",
-  fontFamily: "var(--font-mono)",
-  fontSize: 11,
+  boxShadow: "0 5px 0 var(--m2-shadow)",
+  fontSize: 14,
 };
 
 export function useDismissContextMenu(onClose: () => void, menuRef: React.RefObject<HTMLDivElement | null>): void {

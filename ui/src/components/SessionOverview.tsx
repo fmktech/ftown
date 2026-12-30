@@ -304,7 +304,7 @@ function firstSegment(summary: string): string {
 
 // ───────────────── Styles ─────────────────
 
-const MONO: CSSProperties = { fontFamily: "var(--font-mono)", fontSize: 11 };
+const MONO: CSSProperties = { fontFamily: "var(--font-mono)", fontSize: 12 };
 const resetButton: CSSProperties = { background: "none", border: "none", padding: 0, margin: 0, font: "inherit", color: "inherit", textAlign: "left", cursor: "pointer" };
 const STYLE_SHEET = `
 .ov-row{border-radius:4px}

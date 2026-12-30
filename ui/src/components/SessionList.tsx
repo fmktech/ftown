@@ -574,8 +574,8 @@ export function SessionListView({
                 borderRadius: 8,
                 flexShrink: 0,
                 color: "var(--accent)",
-                background: "rgba(0, 255, 136, 0.08)",
-                border: "1px solid rgba(0, 255, 136, 0.15)",
+                background: "var(--accent-dim)",
+                border: "1px solid var(--accent)",
                 fontVariantNumeric: "tabular-nums",
               }}
             >

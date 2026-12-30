@@ -1,0 +1,82 @@
+/* The look of ftown: every colour, the type, the corners and the edges, for the map, all windows and the pages before it. This is the only file with values.
+   Light or dark hangs on one attribute at the root. Without it the device decides; "dark" is set for today's page (lib/look.ts), and either by the map's preview tool. No other file asks the device. */
+:root {
+  color-scheme: light;
+  --m2-ink: #1c1b2b; --m2-muted: #454a5c; --m2-paper: #dfe4ea; --m2-dot: #b7c0cb; --m2-card: #fff; --m2-border: #1c1b2b; --m2-line: #d4dae2; --m2-hover: #eceef3;
+  --m2-tint: #fff; --m2-mix: 30%; --m2-red: #b92718; --m2-green: #0f6b3d; --m2-blue: #1f4fe0; --m2-shadow: #1c1b2b2e;
+  /* Yellow that can be read as text, and the edge of a field, which has no words in it. */
+  --look-amber: #7a5a00; --look-edge: #767d8f;
+  --shell-claude: #4a55c4; --shell-codex: #0b7259; --shell-cursor: #2f5fc4; --shell-opencode: #b3246f; --shell-shell: #8f2fae; --shell-generic: #006c94;
+  --harness-claude: #b04f2c; --harness-shell: #8a6500; --harness-deepseek: #3453e0; --harness-fireworks: #6d3fe0;
+  --pr-hunk-fg: #1f4fe0; --pr-merged: #6d3fc4; --pr-renamed: #1f4fe0;
+}
+:root[data-look="dark"] {
+  color-scheme: dark;
+  --m2-ink: #f0f1f8; --m2-muted: #b4b8ca; --m2-paper: #14151f; --m2-dot: #30334a; --m2-card: #242638; --m2-border: #07080e; --m2-line: #3a3d54; --m2-hover: #33364c;
+  --m2-tint: #171925; --m2-mix: 20%; --m2-red: #ff9284; --m2-green: #7fe3a6; --m2-blue: #93adff; --m2-shadow: #0006;
+  --look-amber: #ffd75e; --look-edge: #7b80a0;
+  --shell-claude: #a8b4ff; --shell-codex: #3ec9a3; --shell-cursor: #93b4f5; --shell-opencode: #ff8ac5; --shell-shell: #d68ce8; --shell-generic: #5fd3ff;
+  --harness-claude: #e08a6b; --harness-shell: #f0aa22; --harness-deepseek: #8fa2ff; --harness-fireworks: #b095ff;
+  --pr-hunk-fg: #93adff; --pr-merged: #b9a2ff; --pr-renamed: #93adff;
+}
+/* The same values once more, for a dark device: look.test.ts holds both lists together. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-look="light"]) {
+    color-scheme: dark;
+    --m2-ink: #f0f1f8; --m2-muted: #b4b8ca; --m2-paper: #14151f; --m2-dot: #30334a; --m2-card: #242638; --m2-border: #07080e; --m2-line: #3a3d54; --m2-hover: #33364c;
+    --m2-tint: #171925; --m2-mix: 20%; --m2-red: #ff9284; --m2-green: #7fe3a6; --m2-blue: #93adff; --m2-shadow: #0006;
+    --look-amber: #ffd75e; --look-edge: #7b80a0;
+    --shell-claude: #a8b4ff; --shell-codex: #3ec9a3; --shell-cursor: #93b4f5; --shell-opencode: #ff8ac5; --shell-shell: #d68ce8; --shell-generic: #5fd3ff;
+    --harness-claude: #e08a6b; --harness-shell: #f0aa22; --harness-deepseek: #8fa2ff; --harness-fireworks: #b095ff;
+    --pr-hunk-fg: #93adff; --pr-merged: #b9a2ff; --pr-renamed: #93adff;
+  }
+}
+
+/* The same in light and dark. */
+:root {
+  /* Text on a project's colour, and the three papers with their text. */
+  --m2-on-color: #1c1b2b; --m2-ask: #ffe14d; --m2-on-ask: #2a2200; --m2-stuck: #ffb3a8; --m2-on-stuck: #3d0700; --m2-review: #c6f0d6; --m2-on-review: #05301a;
+  /* What lies around a terminal, whose own colours stay as they are, and below the clock of an installed phone app: iOS writes in white there. */
+  --terminal-ground: #060608; --clock-ground: #060608;
+  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  /* Code, paths, numbers that are compared, the keys of the phone. */
+  --font-mono: "JetBrains Mono", "Fira Code", "Cascadia Code", ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+  --m2-mono: ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+  --radius-sm: 8px; --radius-md: 12px; --radius-lg: 20px;
+  --shadow-sm: 0 1px 2px var(--m2-shadow); --shadow-md: 0 6px 18px var(--m2-shadow);
+  --focus-ring: 0 0 0 2px var(--m2-card), 0 0 0 5px var(--m2-blue);
+}
+/* Buttons. Smaller where the room is given: today's page and around a terminal, but not in what the map puts there. */
+:root, .m2 {
+  --button-text: 600 14px/1.4 var(--font-sans); --button-room: 7px 14px; --button-corner: 10px; --button-edge: 2px;
+}
+
+/* The names that the windows use. `.on-terminal` stands on the ground of a terminal, which is dark in both looks. */
+:root {
+  --bg-void: var(--m2-paper); --bg-base: var(--m2-card); --bg-surface: var(--m2-card); --bg-elevated: var(--m2-hover); --bg-overlay: var(--m2-hover); --bg-hover: var(--m2-hover);
+  --border-subtle: var(--m2-line); --border-muted: var(--m2-line); --border-default: var(--m2-line); --border-strong: var(--m2-muted);
+  --text-primary: var(--m2-ink); --text-secondary: var(--m2-ink); --text-muted: var(--m2-muted); --text-faint: var(--m2-muted);
+  --accent: var(--m2-green); --accent-bright: var(--m2-green); --accent-dim: color-mix(in srgb, var(--m2-green) 12%, transparent); --accent-glow: transparent;
+  --on-accent: var(--m2-card); --on-error: var(--m2-card);
+  --status-running: var(--m2-green); --status-pending: var(--look-amber); --status-error: var(--m2-red); --status-done: var(--m2-muted);
+  --status-running-glow: transparent; --status-pending-glow: transparent; --status-error-glow: transparent;
+  --status-thinking: var(--status-pending); --status-tool-use: var(--accent);
+  --error-tint: color-mix(in srgb, var(--m2-red) 9%, transparent); --pending-tint: color-mix(in srgb, var(--look-amber) 10%, transparent);
+}
+.on-terminal {
+  color-scheme: dark;
+  --bg-base: #14151f; --bg-elevated: #242638; --bg-hover: #33364c; --border-muted: #7b80a0; --border-strong: #b4b8ca; --text-primary: #f0f1f8; --text-secondary: #f0f1f8; --text-muted: #b4b8ca; --text-faint: #b4b8ca;
+}
+
+/* Today's page keeps its letters and the size of its buttons: whoever goes back finds the page they know. */
+.classic-type { font-family: var(--font-mono); }
+.classic-type, .small-buttons { --button-text: 400 11px/1.5 var(--font-sans); --button-room: 5px 10px; --button-corner: 6px; --button-edge: 1px; }
+.classic-type { --button-text: 400 11px/1.5 var(--font-mono); --radius-sm: 4px; --radius-md: 8px; }
+
+/* Every window. */
+:is(dialog, .window):not(.m2) { border: 3px solid var(--m2-border); border-radius: var(--radius-lg); box-shadow: 0 10px 0 var(--m2-shadow); }
+
+/* The edge of every field that has one. */
+input:not([type="checkbox"], [type="radio"]), select, textarea { border-color: var(--look-edge); }
+input[type="checkbox"], input[type="radio"] { accent-color: var(--m2-green); }
+::placeholder { color: var(--m2-muted); opacity: 1; }

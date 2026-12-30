@@ -82,7 +82,7 @@ export function ClaudeSessionPicker({ bridgeId, computer, workingDir, account, o
       <div
         role="alert"
         aria-live="assertive"
-        className="fade-in mt-2 px-3 py-2 border border-[var(--status-error)] rounded-[var(--radius-sm)] bg-[rgba(255,68,102,0.08)]"
+        className="fade-in mt-2 px-3 py-2 border border-[var(--status-error)] rounded-[var(--radius-sm)] bg-[var(--error-tint)]"
       >
         <div className="flex items-start gap-2 text-xs text-[var(--status-error)]">
           <span aria-hidden>⚠</span>
@@ -110,7 +110,7 @@ export function ClaudeSessionPicker({ bridgeId, computer, workingDir, account, o
 
   return (
     <div className="mt-2 border border-[var(--border-default)] rounded-[var(--radius-sm)] bg-[var(--bg-overlay)] max-h-48 overflow-y-auto" role="listbox" aria-label="Resume a Claude session">
-      <div className="px-3 py-1.5 text-[10px] text-[var(--text-muted)] uppercase tracking-wider border-b border-[var(--border-default)]">
+      <div className="px-3 py-1.5 text-xs text-[var(--text-muted)] uppercase tracking-wider border-b border-[var(--border-default)]">
         Resume a Claude session
       </div>
       {sessions.map((s) => (
@@ -126,7 +126,7 @@ export function ClaudeSessionPicker({ bridgeId, computer, workingDir, account, o
             <span className="text-xs text-[var(--text-secondary)] truncate flex-1">
               {s.summary || "Empty session"}
             </span>
-            <span className="text-[10px] text-[var(--text-faint)] shrink-0 tabular-nums">
+            <span className="text-xs text-[var(--text-faint)] shrink-0 tabular-nums">
               {relativeTime(s.timestamp)}
             </span>
           </div>

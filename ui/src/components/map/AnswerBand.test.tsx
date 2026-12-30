@@ -12,7 +12,7 @@ const entry = (id: string, attentionId: string, question: string | null, more: P
 const paper = entry("s1", "a1", "Which paper width?"), other = entry("s1", "a2", "Which printer?");
 function show(entries: InboxEntry[] = [paper]) {
   const calls = { onDismiss: vi.fn(async () => {}), onReply: vi.fn(async () => {}), onAnswer: vi.fn(async () => ({ ok: true, message: "Answer delivered to s1." })), onTerminal: vi.fn() };
-  const element = (props: Partial<AnswerBandProps>) => <AttentionDraftsProvider><textarea aria-label="Terminal" /><AnswerBand sessionId="s1" entries={entries} look="light" {...calls} {...props} /></AttentionDraftsProvider>;
+  const element = (props: Partial<AnswerBandProps>) => <AttentionDraftsProvider><textarea aria-label="Terminal" /><AnswerBand sessionId="s1" entries={entries} {...calls} {...props} /></AttentionDraftsProvider>;
   const { rerender, container } = render(element({}));
   return { ...calls, container, again: (props: Partial<AnswerBandProps>) => rerender(element(props)), press: (name: string | RegExp) => fireEvent.click(screen.getByRole("button", { name })) };
 }
@@ -36,7 +36,7 @@ it("sends the chosen answer for this item and says what became of it", async () 
 it("gives the keyboard back to the terminal after sending, also when the button loses the focus while it sends", async () => {
   let arrived!: () => void; const s = show([paper, other]), wait = { onAnswer: vi.fn(() => new Promise<{ ok: true; message: string }>(done => { arrived = () => done({ ok: true, message: "Sent." }); })) }; s.again({ entries: [paper], ...wait }); s.press("Answer");
   fireEvent.click(screen.getByRole("radio", { name: "80 mm" })); const send = screen.getByRole("button", { name: "Send answer" }); send.focus(); act(() => send.blur()); fireEvent.click(send);
-  s.again({ entries: [paper], ...wait, look: "dark" }); expect(document.activeElement).toBe(s.container.querySelector("section")); expect(s.onTerminal).not.toHaveBeenCalled();
+  s.again({ entries: [paper], ...wait }); expect(document.activeElement).toBe(s.container.querySelector("section")); expect(s.onTerminal).not.toHaveBeenCalled();
   await act(async () => arrived()); s.again({ entries: [] }); await waitFor(() => expect(s.onTerminal).toHaveBeenCalledTimes(1));
 });
 

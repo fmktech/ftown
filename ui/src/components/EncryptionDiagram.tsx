@@ -9,7 +9,7 @@ function Endpoint({ title, children, trusted = false }: { title: string; childre
 
 export function EncryptionDiagram() {
   return <section aria-labelledby="encryption-heading" className="mt-12 w-full max-w-[960px] space-y-5 rounded-xl border border-[var(--border-muted)] bg-[var(--bg-surface)] p-4 sm:mt-16 sm:p-6">
-    <div><p className="mb-2 text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--accent)]">Encryption &amp; trust</p>
+    <div><p className="mb-2 text-xs font-semibold uppercase tracking-[0.08em] text-[var(--accent)]">Encryption &amp; trust</p>
       <h2 id="encryption-heading" className="font-[family-name:var(--font-sans)] text-2xl font-semibold tracking-tight">Follow the data, know the endpoints.</h2>
       <p className="mt-3 max-w-3xl text-sm leading-relaxed text-[var(--text-secondary)]">Approved endpoints encrypt application content before it leaves the device. Every route uses the same authenticated framing; a failed direct connection selects another encrypted route.</p>
     </div>
@@ -28,7 +28,7 @@ export function EncryptionDiagram() {
         <div className="flex min-w-0 flex-col justify-center gap-2 rounded-lg border border-[var(--border-muted)] p-4 text-center text-xs">
           <div className="font-semibold text-[var(--accent)]">Application encryption ↔</div>
           <div className="leading-relaxed text-[var(--text-muted)]">Local HTTP / WebSocket · WebRTC P2P · Centrifugo relay</div>
-          <div className="rounded border border-dashed border-[var(--border-muted)] p-2 text-[11px] text-[var(--text-faint)]">Relay carries opaque content; routing metadata remains visible.</div>
+          <div className="rounded border border-dashed border-[var(--border-muted)] p-2 text-xs text-[var(--text-faint)]">Relay carries opaque content; routing metadata remains visible.</div>
         </div>
         <Endpoint title="The computer that runs ftown" trusted>Encryption key and pinned signed account history stay in its local data directory. It cannot sign account device approvals. Decrypted sessions, terminal history, and mail are processed here.</Endpoint>
       </div>

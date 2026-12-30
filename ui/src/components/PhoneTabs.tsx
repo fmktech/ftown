@@ -18,7 +18,7 @@ export function PhoneTabs({ c, map = false, count }: { c: DashboardController; m
   const waits = attentionShown || openAttentionPane === "shown" || !previewOpen;
   const mark = mobileTab === "preview" ? null : waits ? { count: 1, words: "1 waiting" } : previewNew ? { words: "New preview" } : null;
   return !openBoard && <div
-      className="flex md:hidden shrink-0" role="tablist" aria-label="Workspace navigation" onKeyDown={event => {
+      className={`flex md:hidden shrink-0 ${map ? "" : "classic-type"}`} role="tablist" aria-label="Workspace navigation" onKeyDown={event => {
         if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
         const tabs = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
         const index = tabs.indexOf(document.activeElement as HTMLButtonElement);

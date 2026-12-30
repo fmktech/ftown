@@ -53,7 +53,7 @@ export function TerminalClipboardNotices({ input, missed, onHideMissed, paste, c
 /** What this browser does when a program in a terminal copies text. */
 export function CopyModeSetting({ clipboard, className = "" }: { clipboard: Pick<SessionClipboard, "copyMode" | "setCopyMode">; className?: string }) {
   return (
-    <label className={`flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)] ${className}`}>
+    <label className={`flex items-center justify-between gap-2 text-xs text-[var(--text-muted)] ${className}`}>
       Copy from terminal
       <select className="rounded border border-[var(--border-muted)] bg-[var(--bg-surface)] px-1 py-1 text-[var(--text-primary)]"
         value={clipboard.copyMode} onChange={event => clipboard.setCopyMode(event.target.value as CopyMode)}>

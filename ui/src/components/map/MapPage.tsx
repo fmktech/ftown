@@ -18,7 +18,6 @@ type Kind = keyof MapModel["waiting"];
 export interface MapPageProps {
   model: MapModel;
   actions: MapActions;
-  look: "light" | "dark";
   hidden?: boolean;
   phone: boolean;
   menu: Omit<MenuProps, "onClose" | "workers" | "hiddenProjects" | "actions" | "offline"> & { hiddenProjects: string[]; offline: number; actions: Omit<MenuActions, "toggleWorkers"> };
@@ -43,7 +42,7 @@ export interface MapPageProps {
 }
 
 /** The map with its bars and panels, from plain data: the page and the preview both draw this. */
-export function MapPage({ model, actions, look, hidden = false, phone, menu, onAllWorkers, inboxOpen, inbox, onSearch, notes, surface, page: given, camera, onCamera, last, about, empty }: MapPageProps) {
+export function MapPage({ model, actions, hidden = false, phone, menu, onAllWorkers, inboxOpen, inbox, onSearch, notes, surface, page: given, camera, onCamera, last, about, empty }: MapPageProps) {
   const [menuOpen, setMenuOpen] = useState(false), [open, setOpen] = useState<{ note: MapNote; opener: HTMLElement }>();
   const onOpenNote = useCallback((note: MapNote, opener: HTMLElement) => setOpen({ note, opener }), []), closeNote = useCallback(() => setOpen(undefined), []);
   const noStart = useContext(NoStart), own = useRef<HTMLDivElement>(null), page = given ?? own, turn = useRef<Partial<Record<Kind, string>>>({});
@@ -119,7 +118,7 @@ export function MapPage({ model, actions, look, hidden = false, phone, menu, onA
   };
 
   // Cut off at its edges: the ring of the map would show as a line where a phone's camera leaves room at the sides.
-  return <div ref={page} className="m2 relative overflow-clip min-h-0 min-w-0 flex-1" data-look={look} style={{ display: hidden ? "none" : "block" }} aria-hidden={hidden} onKeyDown={key}>
+  return <div ref={page} className="m2 relative overflow-clip min-h-0 min-w-0 flex-1" style={{ display: hidden ? "none" : "block" }} aria-hidden={hidden} onKeyDown={key}>
     {phone ? <PhoneList model={model} actions={actions} onOpenNote={onOpenNote} about={about && <div className="m2-about m2-today">{about}</div>} empty={empty} onShowHidden={() => showHidden()} />
       : <Surface ref={surface} model={model} actions={actions} onOpenNote={onOpenNote} Tile={Tile} ProjectHead={ProjectHead} camera={camera} onCamera={onCamera} last={last} />}
     {!phone && (about || !model.projects.length) && <div className="m2-about m2-today">{about}{!model.projects.length && <div className="m2-nothing">{empty ?? "No agents yet"}</div>}</div>}

@@ -8,7 +8,7 @@ export function ClearSavedDialog({ title, text, onConfirm, onClose }: { title: s
   const [shared, setShared] = useState(true);
   const titleId = useId(), textId = useId();
   useLayoutEffect(() => { const dialog = ref.current; dialog?.showModal(); keep.current?.focus(); return () => dialog?.close(); }, []);
-  return <dialog ref={ref} aria-labelledby={titleId} aria-describedby={textId} className="computers-dialog p-4 font-mono" style={{ width: "min(26rem, calc(100vw - 2rem))" }}
+  return <dialog ref={ref} aria-labelledby={titleId} aria-describedby={textId} className="computers-dialog p-4" style={{ width: "min(26rem, calc(100vw - 2rem))" }}
     onCancel={event => { event.preventDefault(); onClose(); }} onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
     <h2 id={titleId} className="text-sm font-semibold">{title}</h2>
     <p id={textId} className="mt-1.5 text-xs leading-relaxed text-[var(--text-secondary)]">{text}</p>

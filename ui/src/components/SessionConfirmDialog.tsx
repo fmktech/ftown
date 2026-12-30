@@ -51,7 +51,7 @@ export function SessionConfirmDialog({ action, sessionId, name, running, working
     onConfirm();
     onClose();
   };
-  return createPortal(<dialog ref={ref} aria-labelledby={titleId} aria-describedby={textId} className="computers-dialog p-4 font-mono"
+  return createPortal(<dialog ref={ref} aria-labelledby={titleId} aria-describedby={textId} className="computers-dialog p-4"
     style={{ width: "min(22rem, calc(100vw - 2rem))" }}
     onCancel={event => { event.preventDefault(); onClose(); }}
     onClick={event => { if (event.target === event.currentTarget) onClose(); }}>

@@ -1,6 +1,9 @@
+// @vitest-environment jsdom
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
+import { lookScript } from "@/lib/look-script";
+import { onlyClassic } from "@/lib/map-loader";
 
 const root = path.resolve(__dirname, "..");
 const files = readdirSync(root, { recursive: true, encoding: "utf8" })
@@ -16,12 +19,66 @@ describe("names of the colours", () => {
     expect(places(/text-\[(color:)?var\(--bg-|(^|[^\w-])color:\s*["'`]?var\(--bg-/)).toEqual([]);
   });
   it("gives the ground around a terminal its own colour", () => {
-    expect(places(/var\(--terminal-ground\)/)).toEqual([expect.stringMatching(/^components\/Terminal\.tsx:/)]);
+    const used = places(/var\(--terminal-ground\)/);
+    expect(used).not.toEqual([]);
+    expect(used.filter(place => !place.startsWith("components/Terminal.tsx:"))).toEqual([]);
   });
   it("gives the text on the accent a value wherever the accent gets one", () => {
     for (const { name, lines } of files) {
       const text = lines.join("\n");
       if (/[\s;{]--accent:/.test(text)) for (const own of ["--on-accent:", "--on-error:"]) expect(text, `${own} in ${name}`).toContain(own);
     }
+  });
+});
+
+const look = readFileSync(path.join(root, "app/look.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+const valuesOf = (start: string) => {
+  const at = look.indexOf(start); expect(at, start).toBeGreaterThanOrEqual(0);
+  const open = look.indexOf("{", at + start.length - 1), block = look.slice(open + 1, look.indexOf("}", open));
+  return Object.fromEntries([...block.matchAll(/(--[\w-]+):\s*([^;]+);/g)].map(([, name, value]) => [name, value.trim()]));
+};
+const light = valuesOf(":root {"), dark = valuesOf(':root[data-look="dark"] {'), device = valuesOf(':root:not([data-look="light"]) {');
+const bright = (hex: string) => {
+  const full = hex.length === 4 ? [...hex.slice(1)].map(x => x + x).join("") : hex.slice(1, 7);
+  const [r, g, b] = [0, 2, 4].map(i => parseInt(full.slice(i, i + 2), 16) / 255).map(v => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+const contrast = (a: string, b: string) => { const [low, high] = [bright(a), bright(b)].sort((x, y) => x - y); return (high + 0.05) / (low + 0.05); };
+
+describe("light and dark", () => {
+  it("has the same names in both, and the same dark values for the attribute and for the device", () => {
+    expect(Object.keys(dark)).toEqual(Object.keys(light));
+    expect(device).toEqual(dark);
+  });
+  it.each([["light", light], ["dark", dark]])("%s: text can be read on every ground, and a field and an icon can be seen", (_name, values) => {
+    const grounds = ["--m2-card", "--m2-hover", "--m2-paper"];
+    const text = ["--m2-ink", "--m2-muted", "--m2-red", "--m2-green", "--m2-blue", "--look-amber", "--pr-merged"];
+    for (const ground of grounds) for (const name of text) expect(contrast(values[name], values[ground]), `${name} on ${ground}`).toBeGreaterThanOrEqual(4.5);
+    for (const ground of ["--m2-card", "--m2-paper"]) expect(contrast(values["--look-edge"], values[ground]), `edge on ${ground}`).toBeGreaterThanOrEqual(3);
+    for (const name of Object.keys(values).filter(name => /^--(shell|harness)-/.test(name))) expect(contrast(values[name], values["--m2-card"]), name).toBeGreaterThanOrEqual(3);
+  });
+  it("is decided in one file", () => {
+    expect(places(/prefers-color-scheme|data-look|--m2-(ink|card|paper):/).filter(place => !place.startsWith("app/look.css:"))).toEqual([]);
+  });
+});
+
+describe("the script in the head", () => {
+  const WORD = "ftown:map2:";
+  beforeEach(() => { localStorage.clear(); delete document.documentElement.dataset.look; });
+  it.each<[string, Record<string, string>, boolean]>([
+    ["nothing known", {}, false],
+    ["only the other page, by hand", { [`${WORD}a`]: "false" }, true],
+    ["the map, by hand", { [`${WORD}a`]: "true" }, false],
+    ["the map as first page", { [`${WORD}a`]: "default" }, false],
+    ["the map failed in this build", { [`${WORD}a`]: "failed:" }, true],
+    ["the map failed in another build", { [`${WORD}a`]: "failed:other" }, false],
+    ["left in an older release", { [`${WORD}a:camera`]: "{}" }, true],
+    ["one of each", { [`${WORD}a`]: "false", [`${WORD}b`]: "true" }, false],
+    ["both the other page", { [`${WORD}a`]: "false", [`${WORD}a:seen`]: "[]", [`${WORD}b:digests`]: "{}" }, true],
+  ])("%s: says the same as the page", (_name, stored, classic) => {
+    for (const [key, value] of Object.entries(stored)) localStorage.setItem(key, value);
+    window.eval(lookScript(process.env.FTOWN_UI_BUILD_ID ?? ""));
+    expect(document.documentElement.dataset.look).toBe(classic ? "dark" : undefined);
+    expect(onlyClassic()).toBe(classic);
   });
 });

@@ -78,14 +78,14 @@ export function SecurityAccessMap({ scope = "account", browsers, bridges, accoun
   const cardClass = (current: boolean, active: boolean) => `relative z-10 min-w-0 rounded-md border bg-[var(--bg-base)] ${current ? "border-[var(--shell-claude)]" : "border-[var(--border-muted)]"} ${active ? "outline outline-1 outline-offset-2 outline-[var(--text-secondary)]" : ""}`;
   const badgeId = (key: string) => `access-badge-${key.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
   const Badge = ({ node, kind }: { node: { id: string; badge?: AccessBadge }; kind: string }) => node.badge ? <>
-    <span data-access-badge={`${kind}:${node.id}`} className="mt-0.5 inline-block rounded border border-[var(--status-pending)] px-1 text-[10px] font-semibold text-[var(--text-primary)]"><span aria-hidden="true">⚠ </span>{node.badge.text}</span>
+    <span data-access-badge={`${kind}:${node.id}`} className="mt-0.5 inline-block rounded border border-[var(--status-pending)] px-1 text-xs font-semibold text-[var(--text-primary)]"><span aria-hidden="true">⚠ </span>{node.badge.text}</span>
     <span id={badgeId(`${kind}:${node.id}`)} className="sr-only">{node.badge.description}</span></> : null;
   const describedBy = (kind: string, node: { id: string; badge?: AccessBadge }) => node.badge ? badgeId(`${kind}:${node.id}`) : undefined;
   const buttonClass = (edge: AccessEdgeCertainty) => `relative flex min-h-11 w-full items-start gap-2 rounded-md px-2 py-2 text-left hover:bg-[var(--bg-hover)] ${edge === "current" ? "text-[var(--text-primary)]" : "text-[var(--text-muted)]"}`;
   const currentStyle = { background: "color-mix(in srgb, var(--shell-claude) 9%, var(--bg-base))" };
   return <section aria-label="Browser and computer access map" className="space-y-2">
     {toolbar}
-    <p className="text-[10px] text-[var(--text-muted)]">{scope === "workspace" ? "Enrolled clients → Signed workspace roster → Computers. Solid lines are routes verified online from this client; dashed lines are enrolled members whose live status is unknown or offline." : <>{scope === "account" ? "Approved browsers → Account access → Shared computers." : "Approved browsers → Computer access → Selected computer. Approvals apply only to that computer."} Lines show access, not network connections.</>}</p>
+    <p className="text-xs text-[var(--text-muted)]">{scope === "workspace" ? "Enrolled clients → Signed workspace roster → Computers. Solid lines are routes verified online from this client; dashed lines are enrolled members whose live status is unknown or offline." : <>{scope === "account" ? "Approved browsers → Account access → Shared computers." : "Approved browsers → Computer access → Selected computer. Approvals apply only to that computer."} Lines show access, not network connections.</>}</p>
     <div ref={root} className="relative grid grid-cols-1 items-center gap-x-6 gap-y-3 sm:gap-y-6 sm:grid-cols-[minmax(0,1fr)_6.5rem_minmax(0,1fr)]">
       <svg aria-hidden="true" className="pointer-events-none absolute inset-0 h-full w-full overflow-visible" fill="none">
         {edges.filter(node => node.edge !== "none").map(node => {
@@ -103,8 +103,8 @@ export function SecurityAccessMap({ scope = "account", browsers, bridges, accoun
             return <li key={node.id} data-access-card={`browser:${node.id}`} data-current-device={node.current ? "browser" : undefined} className={`${cardClass(node.current, active)} ${active && selectedDetails ? "col-span-full sm:col-span-1" : ""} ${renderBrowserName ? "has-[[data-browser-name-editing]]:col-span-full sm:has-[[data-browser-name-editing]]:col-span-1" : ""}`} style={node.current ? currentStyle : undefined}>
             {renderBrowserName ? <div ref={element => { if (element) nodes.current.set(`browser:${node.id}`, element); else nodes.current.delete(`browser:${node.id}`); }} className="relative flex min-w-0 flex-wrap items-start gap-1 rounded-md px-2 py-1">
               <div className="min-w-[4.5rem] flex-1">{renderBrowserName(node, label)}
-                {node.current && label !== "This browser" && <span className="block text-[10px] text-[var(--shell-claude)]">This browser</span>}
-                <span className="hidden break-words text-[10px] leading-4 text-[var(--text-muted)] sm:block">{node.accessText}</span><Badge node={node} kind="browser" /></div>
+                {node.current && label !== "This browser" && <span className="block text-xs text-[var(--shell-claude)]">This browser</span>}
+                <span className="hidden break-words text-xs leading-4 text-[var(--text-muted)] sm:block">{node.accessText}</span><Badge node={node} kind="browser" /></div>
               <button type="button" data-access-kind="browser" data-access-node={node.id} aria-describedby={describedBy("browser", node)} aria-pressed={active} aria-label={`Browser ${label}${node.current ? " (this browser)" : ""}: ${node.accessText}`}
                 className={`flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1 rounded-md px-1 text-left hover:bg-[var(--bg-hover)] ${node.edge === "current" ? "text-[var(--text-primary)]" : "text-[var(--text-muted)]"}`} onClick={() => onSelect({ kind: "browser", id: node.id })}>
                 <span className="hidden shrink-0 sm:block"><DeviceIcon browser /></span>
@@ -113,9 +113,9 @@ export function SecurityAccessMap({ scope = "account", browsers, bridges, accoun
             </div> : <button type="button" ref={element => { if (element) nodes.current.set(`browser:${node.id}`, element); else nodes.current.delete(`browser:${node.id}`); }}
               data-access-kind="browser" data-access-node={node.id} aria-describedby={describedBy("browser", node)} aria-pressed={active} aria-label={`Browser ${label}${node.current ? " (this browser)" : ""}: ${node.accessText}`}
               className={buttonClass(node.edge)} onClick={() => onSelect({ kind: "browser", id: node.id })}>
-              <span className="hidden shrink-0 pt-0.5 sm:block"><DeviceIcon browser /></span><span className="min-w-0 flex-1"><span className="block break-words text-[10px] font-semibold sm:text-xs [overflow-wrap:anywhere]">{label}</span>
-                {node.current && label !== "This browser" && <span className="block text-[10px] text-[var(--shell-claude)]">This browser</span>}
-                <span className="mt-0.5 hidden text-[10px] leading-4 text-[var(--text-muted)] sm:block">{node.accessText}</span><Badge node={node} kind="browser" /></span>
+              <span className="hidden shrink-0 pt-0.5 sm:block"><DeviceIcon browser /></span><span className="min-w-0 flex-1"><span className="block break-words text-xs font-semibold sm:text-xs [overflow-wrap:anywhere]">{label}</span>
+                {node.current && label !== "This browser" && <span className="block text-xs text-[var(--shell-claude)]">This browser</span>}
+                <span className="mt-0.5 hidden text-xs leading-4 text-[var(--text-muted)] sm:block">{node.accessText}</span><Badge node={node} kind="browser" /></span>
               <SecurityLockIcon state={node.lockState} className={`shrink-0 ${node.edge === "current" ? "text-[var(--accent)]" : "text-[var(--text-muted)]"}`} />
             </button>}{active && selectedDetails && <div className="border-t border-[var(--border-subtle)] p-2">{selectedDetails}</div>}</li>;
           })}
@@ -123,7 +123,7 @@ export function SecurityAccessMap({ scope = "account", browsers, bridges, accoun
       </div>
       <div ref={hub} className="relative z-10 mx-auto flex w-fit max-w-full items-center gap-2 rounded-md border border-[var(--border-muted)] bg-[var(--bg-surface)] px-3 py-2 text-left sm:block sm:w-full sm:p-2 sm:text-center">
         <SecurityLockIcon state={account.lockState} className="shrink-0 text-[var(--text-muted)] sm:mx-auto sm:mb-1" />
-        <h3 className="text-xs font-semibold">{scope === "account" ? "Account access" : scope === "workspace" ? "Workspace roster" : "Computer access"}</h3><p className="text-[10px] leading-4 text-[var(--text-muted)] sm:mt-1">{account.statusText}</p>
+        <h3 className="text-xs font-semibold">{scope === "account" ? "Account access" : scope === "workspace" ? "Workspace roster" : "Computer access"}</h3><p className="text-xs leading-4 text-[var(--text-muted)] sm:mt-1">{account.statusText}</p>
       </div>
       <div className="relative space-y-1">
         <h3 className="text-xs font-semibold">Your computers</h3>
@@ -135,14 +135,14 @@ export function SecurityAccessMap({ scope = "account", browsers, bridges, accoun
               data-access-kind="bridge" data-access-node={node.id} data-computer-access={node.id} aria-describedby={describedBy("bridge", node)} aria-pressed={active} aria-label={`Computer ${node.label}${node.current ? " (this computer)" : ""}: ${node.accessText}. ${node.connectionText}`}
               className={buttonClass(node.edge)} onClick={() => onSelect({ kind: "bridge", id: node.id })}>
               <span className="shrink-0 pt-0.5"><DeviceIcon browser={false} /></span><span className="min-w-0 flex-1"><span className="block break-words text-xs font-semibold [overflow-wrap:anywhere]">{node.label}</span>
-                {node.current && <span className="block text-[10px] text-[var(--shell-claude)]">This computer</span>}
-                <span className="mt-0.5 flex flex-wrap gap-x-2 text-[10px] leading-4 text-[var(--text-muted)] sm:block"><span>{node.accessText}</span><span className="text-[var(--text-faint)] sm:block">{node.connectionText}</span></span><Badge node={node} kind="bridge" /></span>
+                {node.current && <span className="block text-xs text-[var(--shell-claude)]">This computer</span>}
+                <span className="mt-0.5 flex flex-wrap gap-x-2 text-xs leading-4 text-[var(--text-muted)] sm:block"><span>{node.accessText}</span><span className="text-[var(--text-faint)] sm:block">{node.connectionText}</span></span><Badge node={node} kind="bridge" /></span>
               <SecurityLockIcon state={node.lockState} className={`shrink-0 ${node.edge === "current" ? "text-[var(--accent)]" : "text-[var(--text-muted)]"}`} />
             </button>{active && selectedDetails && <div className="border-t border-[var(--border-subtle)] p-2">{selectedDetails}</div>}</li>;
           })}
         </ul>
       </div>
     </div>
-    <p className="flex flex-wrap gap-x-3 gap-y-1 text-[10px] text-[var(--text-faint)]"><span>Solid: verified access now</span><span>Dashed: last verified, reconnect to check</span><span>No line: access not verified</span></p>
+    <p className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-[var(--text-faint)]"><span>Solid: verified access now</span><span>Dashed: last verified, reconnect to check</span><span>No line: access not verified</span></p>
   </section>;
 }

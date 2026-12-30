@@ -50,6 +50,6 @@ export function HeaderTooltip({ label, children, className, focusable = false }:
       onClick={() => { suppressed.current = true; hide(); }}>
       {child}
     </span>
-    {visible && createPortal(<span ref={tooltip} id={id} role="tooltip" style={{ position: "fixed", left: position.left, top: position.top, zIndex: 10000, maxWidth: "min(280px, calc(100vw - 16px))", padding: "6px 8px", borderRadius: 6, border: "1px solid var(--border-muted)", background: "var(--bg-elevated)", color: "var(--text-primary)", boxShadow: "0 4px 12px rgba(0,0,0,.4)", fontSize: 11, lineHeight: 1.4, whiteSpace: "normal", pointerEvents: "none" }}>{label}</span>, document.body)}
+    {visible && createPortal(<span ref={tooltip} id={id} role="tooltip" style={{ position: "fixed", left: position.left, top: position.top, zIndex: 10000, maxWidth: "min(280px, calc(100vw - 16px))", padding: "6px 8px", borderRadius: 6, border: "2px solid var(--m2-border)", background: "var(--bg-surface)", color: "var(--text-primary)", boxShadow: "var(--shadow-md)", fontSize: 13, lineHeight: 1.4, whiteSpace: "normal", pointerEvents: "none" }}>{label}</span>, document.body)}
   </>;
 }

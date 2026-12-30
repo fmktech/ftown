@@ -15,7 +15,6 @@ export interface StageBarProps {
   tile: MapTile;
   /** The project's colour, 0 to 7. */
   color: number;
-  look: "light" | "dark";
   now: TerminalNow;
   actions: Pick<MapActions, "openAgentMenu" | "openComputers" | "openPreview" | "openReview">;
   /** Missing in the second of two terminals. */
@@ -41,7 +40,7 @@ export interface StageBarProps {
 /** `data-page`: a button for the whole page. It stands in the left bar, but pressing it does not make the left side the active one. */
 
 /** The thin bar over an open terminal. */
-export function StageBar({ tile, color, look, now, actions, onBack, others, own, overview, previewNew, elsewhere, relaunch, onSplit, keys, onClose }: StageBarProps) {
+export function StageBar({ tile, color, now, actions, onBack, others, own, overview, previewNew, elsewhere, relaunch, onSplit, keys, onClose }: StageBarProps) {
   const { session, computer } = tile, path = PATH[computer.path], unsure = computer.path !== "offline" && computer.line ? LINE[computer.line] : null;
   // What the terminal knows of its own line comes first.
   const connection = now.connection ?? unsure ?? path.words, problem = now.problem ?? unsure;
@@ -54,7 +53,7 @@ export function StageBar({ tile, color, look, now, actions, onBack, others, own,
   const count = others && (others.count > 99 ? "99+" : others.count);
   const steps = tile.progress && tile.progress.total > 1 ? tile.progress : undefined;
   return (
-    <header className="m2 m2-stage-host" data-look={look} data-testid="terminal-header">
+    <header className="m2 m2-stage-host" data-testid="terminal-header">
       <div className="m2-stage-bar" data-color={color} data-other={keys === false || undefined}>
         {onBack && <button type="button" {...forPage} className="m2-button m2-stage-back" aria-label={waiting ? `Back to the map. ${waiting}` : "Back to the map"} title="Back to the map" onClick={onBack}>
           <Icon name="map" />{waiting && <b aria-hidden="true">{count}</b>}
