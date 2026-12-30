@@ -5,6 +5,7 @@ import {
   type SessionCard,
   type TreeEvent,
 } from './contract.js';
+import { startWords } from '../program-state.js';
 
 const ROLLUP_ORDER: readonly BoardRollupKey[] = [...CARD_STATES, 'unset'];
 
@@ -53,7 +54,8 @@ export function formatBoardRow(card: SessionCard, nowMs: number): string {
   }
   if (card.derived.block) {
     const reset = card.derived.block.resetAt ? ` resets ${formatLocalHHMM(card.derived.block.resetAt)}` : '';
-    suffix += `  blocked ${card.derived.block.reason}${reset}`;
+    const start = startWords(card.derived.block.start);
+    suffix += `  blocked ${card.derived.block.reason}${start ? `, ${start}` : ''}${reset}`;
   }
   if (card.derived.pr) {
     suffix += `  PR:${card.derived.pr.state}`;

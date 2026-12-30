@@ -10,6 +10,7 @@ import type { PlanItem, SessionPlan } from './coordination/contract-c.js';
 import { AccountSelectionError, type CreateFtownSessionInput } from './create-ftown-session.js';
 import { normalizeShellType, type ShellType } from './harness-registry.js';
 import { screenTail } from './session-block.js';
+import { startWords } from './program-state.js';
 import type { Session } from './types.js';
 
 const execFileAsync = promisify(execFile);
@@ -358,7 +359,7 @@ export function buildHandoffBrief(input: {
     '',
     'Block:',
     session.block
-      ? [`reason: ${session.block.reason}`, session.block.resetAt ? `resetAt: ${session.block.resetAt}` : '', session.lastError ? `lastError: ${session.lastError}` : ''].filter(Boolean).join('\n')
+      ? [`reason: ${session.block.reason}`, session.block.start ? `start: ${startWords(session.block.start)}` : '', session.block.resetAt ? `resetAt: ${session.block.resetAt}` : '', session.lastError ? `lastError: ${session.lastError}` : ''].filter(Boolean).join('\n')
       : '(none)',
     '',
     'Git:',

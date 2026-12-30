@@ -1,4 +1,5 @@
-import { couldNotStart } from './program-state.js';
+import { couldNotStart, startFaultOf } from './program-state.js';
+import { blockOfFailedStart } from './session-block.js';
 import { resolveSessionParent, type RemoteParentLookup, type SessionHierarchyWrites } from './session-parent.js';
 import { findProject, projectDirectory } from './session-project.js';
 import { assertSessionCanLaunch } from './retired-automation.js';
@@ -478,8 +479,9 @@ export type RelaunchMode = 'retry' | 'resume';
 async function noteFailedStart(deps: CreateFtownSessionDeps, session: Session, error: unknown): Promise<void> {
   if (deps.runner.mayHaveProgram?.(session.id)) return;
   const words = couldNotStart(error instanceof Error ? error.message : String(error));
+  const at = new Date().toISOString();
   try {
-    Object.assign(session, { status: 'error', errorReason: words, lastError: words, updatedAt: new Date().toISOString() });
+    Object.assign(session, { status: 'error', errorReason: words, lastError: words, block: blockOfFailedStart(startFaultOf(error), at), updatedAt: at });
     await deps.store.saveSession(session);
     await deps.centrifugo.publishSessionUpdate(deps.userId, session);
     // Pages show no reason of an error, but they show the terminal.

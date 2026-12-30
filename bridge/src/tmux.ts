@@ -484,10 +484,14 @@ export function listFtownTmuxSessions(): string[] {
   }
 }
 
+/** The call of tmux itself failed, as without the program or the right to run it. Then nothing was started, and there is nobody to ask. */
+export const tmuxNotRun = (error: unknown): boolean => /^spawn\b/.test(String((error as { syscall?: unknown } | null)?.syscall ?? ''));
+
 /** What tmux itself said, or its code. If tmux was not called at all, as without space for the files of the start, the fault speaks for itself. */
 export function tmuxRefusal(error: unknown): string {
   const { stderr, code, cmd } = (error ?? {}) as { stderr?: unknown; code?: unknown; cmd?: unknown };
   if (cmd === undefined) return error instanceof Error ? error.message : String(error);
+  if (tmuxNotRun(error) && (code === 'ENOENT' || code === 'EACCES')) return code === 'ENOENT' ? 'tmux is missing' : 'no permission to run tmux';
   return String(stderr ?? '').trim() || `tmux gave no reason${code === undefined || code === null ? '' : ` (${String(code)})`}`;
 }
 

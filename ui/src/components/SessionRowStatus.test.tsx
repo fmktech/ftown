@@ -20,6 +20,7 @@ const cases: [string, Session, SessionActivity["activity"] | undefined, string][
   ["working", session({}), "thinking", "Thinking"],
   ["idle with a card", session({ card: card({ headline: "Fix the login" }) }), "idle", "Idle · Fix the login"],
   ["limit without a reset time", session({ block }), "idle", "Blocked: usage limit"],
+  ["a start that failed", session({ status: "error", block: { ...block!, reason: "crashed", start: { failed: true, why: "disk_full" } } }), undefined, "Blocked: could not start: the disk is full"],
   ["disconnected with a card", session({ status: "disconnected", card: card({ state: "waiting_review", headline: "Ready for review" }) }), undefined, "Disconnected · Ready for review"],
   ["card without a headline", session({ card: card({ state: "waiting_review" }) }), "idle", "Review"],
 ];

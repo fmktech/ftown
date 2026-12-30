@@ -75,7 +75,7 @@ export function SessionStage({ c: page, hidden = false, frame, place = 0 }: { c:
     />}
     {selectedSessionId && frame?.band[place]}
     {selectedSessionId && (
-      <MobileControlBar ref={mobileControlRef} onSendInput={(data) => terminalRef.current?.sendInput(data)} onPaste={handleMobilePaste} onHostPaste={hostPasteAvailable ? handleHostPaste : undefined} onSelectText={handleMobileSelectText} />
+      <MobileControlBar ref={mobileControlRef} onSendInput={(data) => terminalRef.current?.sendInput(data)} onKey={(event) => terminalRef.current?.pressKey(event) ?? false} onPaste={handleMobilePaste} onHostPaste={hostPasteAvailable ? handleHostPaste : undefined} onSelectText={handleMobileSelectText} />
     )}
     </SessionWorkspace>
     </div>
