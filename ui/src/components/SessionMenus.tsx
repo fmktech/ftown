@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { ProjectBoardControls, ProjectGroups } from "@/hooks/dashboard/useProjectGroups";
 import { parsePullRequestUrl } from "@/lib/pull-request-url";
@@ -13,17 +13,19 @@ import { useClampedMenuPosition, useDismissContextMenu } from "./ContextMenu";
 import { MenuIcon, type MenuIconName } from "./menu-icons";
 import { SidebarFormDialog } from "./SidebarFormDialog";
 
-type ContextMenuState = { kind: "session"; session: Session; x: number; y: number; /** Lines above the entries. */ details?: readonly string[] };
+type ContextMenuState = { kind: "session"; session: Session; x: number; y: number; /** Lines above the entries. */ details?: readonly string[]; /** Entries before all others. */ first?: readonly MenuEntry[] };
+/** `icon`: a drawing with the class `menu-icon`. */
+export interface MenuEntry { icon: ReactNode; label: string; run: () => void; disabled?: boolean }
 
 /** Its look is in app/menus.css. `kind`: the colour of the words. */
 function ContextMenuButton({ icon, label, onClick, kind, disabled = false }: {
-  icon: MenuIconName;
+  icon: MenuIconName | MenuEntry["icon"];
   label: string;
   onClick: () => void;
   kind?: "open" | "waits" | "danger";
   disabled?: boolean;
 }) {
-  return <button type="button" role="menuitem" onClick={onClick} disabled={disabled} className="session-context-menu-item" data-kind={kind}><MenuIcon name={icon} />{label}</button>;
+  return <button type="button" role="menuitem" onClick={onClick} disabled={disabled} className="session-context-menu-item" data-kind={kind}>{typeof icon === "string" ? <MenuIcon name={icon as MenuIconName} /> : icon}{label}</button>;
 }
 
 export function ProjectMenu({ anchor, onClose, onSettings, onHide, moveUp, moveDown }: {
@@ -106,6 +108,7 @@ function SessionContextMenu({
       style={pos}
     >
       {!!menu.details?.length && <div className="menu-details">{menu.details.map((line, index) => <p key={index}>{line}</p>)}</div>}
+      {menu.first?.map(({ icon, label, run, disabled }) => <ContextMenuButton key={label} icon={icon} label={label} kind="open" disabled={disabled} onClick={() => { onClose(); run(); }} />)}
       {pullRequest && onReviewPullRequest ? (
         <ContextMenuButton icon="pr" label="Review pull request" kind="open" onClick={() => { onReviewPullRequest(menu.session.id); onClose(); }} />
       ) : pullRequest && (
@@ -171,7 +174,7 @@ export function useSessionMenu({ groups, onAddSession, onRenameSession, onReview
   const closeContextMenu = useCallback(() => {
     setContextMenu(null);
   }, []);
-  const openMenu = useCallback((session: Session, x: number, y: number, details?: readonly string[]) => setContextMenu({ kind: "session", session, x, y, details }), []);
+  const openMenu = useCallback((session: Session, x: number, y: number, details?: readonly string[], first?: readonly MenuEntry[]) => setContextMenu({ kind: "session", session, x, y, details, first }), []);
 
   const at = (session: Session) => locations.get(session.id)?.project ?? "";
 

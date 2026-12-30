@@ -23,6 +23,17 @@
 /* What this agent wants, while somebody types on a phone. Its line comes when the keyboard is gone. */
 .m2 .m2-stage-bar .m2-stage-own { flex: none; gap: 4px; min-width: 44px; justify-content: center; background: var(--m2-ask); color: var(--m2-on-ask); font-size: 14px; }
 .m2 .m2-stage-new { position: relative; }
+/* On a phone: the views of the agent, each in its own slot, so that none moves when another comes or goes. The open one is as the page below it. */
+.m2 .m2-stage-places { flex: none; display: grid; }
+.m2 .m2-stage-places > [role="tablist"] { display: contents; }
+.m2 .m2-stage-bar .m2-stage-place { position: relative; justify-content: center; width: 44px; height: 44px; padding: 0; }
+.m2 .m2-stage-bar .m2-stage-place[aria-selected="true"] { background: var(--m2-card); color: var(--m2-ink); }
+.m2 .m2-stage-bar .m2-stage-place[aria-selected="true"]:focus-visible { outline-color: var(--m2-ink); }
+.m2 .m2-stage-place[data-waits] .m2-mark { width: 20px; height: 20px; }
+.m2 .m2-stage-place b { position: absolute; top: 2px; right: 1px; min-width: 18px; padding: 0 4px; border-radius: 9px; background: var(--m2-ask); color: var(--m2-on-ask); font-size: 12px; line-height: 18px; text-align: center; }
+/* What waits and found no room is in the menu: a diamond on it, not the dot of a new preview. */
+.m2 .m2-stage-waits { position: relative; }
+.m2 .m2-stage-waits::after { content: ""; position: absolute; top: 5px; right: 4px; width: 12px; height: 12px; border: 2px solid var(--m2-on-color); background: var(--m2-ask); transform: rotate(45deg); }
 /* The closed Overview of a manager. What became of an answer stands before it for a moment. */
 .m2 .m2-stage-bar .m2-stage-overview { flex: none; gap: 6px; border: 1.5px solid currentColor; font-size: 14px; }
 .m2 .m2-stage-overview b { min-width: 20px; padding: 0 5px; border-radius: 10px; background: var(--m2-ask); color: var(--m2-on-ask); font-size: 13px; line-height: 20px; text-align: center; }

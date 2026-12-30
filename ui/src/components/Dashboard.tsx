@@ -69,7 +69,7 @@ export function Dashboard(props: DashboardProps) {
 
       <ConnectComputerBar c={c} onClose={map ? () => c.setShowToken(false) : undefined} />
 
-      {map && (covered || isDesktop) ? null : <PhoneTabs c={c} map={map} count={view.count} />}
+      {map ? null : <PhoneTabs c={c} />}
 
       {/* ── Main Layout ── */}
       <div className="flex-1 flex min-h-0">
