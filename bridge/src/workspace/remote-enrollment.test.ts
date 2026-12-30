@@ -12,6 +12,7 @@ import { promisify } from 'node:util';
 import { readWorkspace } from './authority.js';
 import { initializeWorkspace } from './device.js';
 import { workspaceRendezvousCryptoAvailable } from './rendezvous-crypto.js';
+import { CONNECTION_BROKE } from './remote-enrollment-peer.js';
 import { parseRemoteInviteSignal, REMOTE_INVITE_PATH, type RemoteInviteSignal } from './remote-enrollment-signal.js';
 import { rendezvousCapabilityDigest, rendezvousNamespace, type SignalFrame } from './rendezvous-wire.js';
 import { isolatedEnv } from '../../../scripts/test-env/real-config-env.mjs';
@@ -20,7 +21,23 @@ const execute = promisify(execFile);
 const cli = fileURLToPath(new URL('../ftown-cli.ts', import.meta.url));
 const testTimeout = 40_000;
 
-for (const role of ['client', 'bridge'] as const) test(`native ${role} CLI enrolls through a one-off signaling broker`, {
+/** Closes the first connection of a process as soon as its path is found. Its channel never opens. */
+const breakConnection = `
+import library from ${JSON.stringify(new URL('./node-datachannel.mjs', import.meta.resolve('node-datachannel')).href)};
+const Real = library.PeerConnection;
+const bound = (object, own) => new Proxy(object, { get: (_, name) => own[name] ?? (typeof object[name] === 'function' ? object[name].bind(object) : object[name]) });
+library.PeerConnection = function (...options) {
+  const connection = new Real(...options);
+  return bound(connection, {
+    createDataChannel: (...args) => bound(connection.createDataChannel(...args), { isOpen: () => false, onOpen() {} }),
+    onIceStateChange: listener => connection.onIceStateChange(state => { listener(state); if (state === 'connected') connection.close(); }),
+  });
+};
+`;
+/** The WebRTC library breaks a few connections in 10,000. Only these words get a new invitation; every other failure is one of the test. */
+const ATTEMPTS = 3;
+
+for (const [role, broken] of [['client', 0], ['bridge', 0], ['bridge', 1]] as const) test(`native ${role} CLI enrolls through a one-off signaling broker${broken ? ', with a new invitation after a connection that broke' : ''}`, {
   skip: !workspaceRendezvousCryptoAvailable(), timeout: testTimeout,
 }, async t => {
   const started = performance.now();
@@ -153,6 +170,7 @@ for (const role of ['client', 'bridge'] as const) test(`native ${role} CLI enrol
           if (args[0] === 'join' && expected === 0) assert.ok(printedEnrollment, 'Applicant did not report completed enrollment');
         } finally { controller.abort(); }
       },
+      interrupt() { child.kill('SIGINT'); },
       release() { assert.ok(child.kill('SIGUSR2'), 'Stalled writer exited before it was released'); },
     };
   };
@@ -161,15 +179,32 @@ for (const role of ['client', 'bridge'] as const) test(`native ${role} CLI enrol
   await start(applicant, ['workspace', 'remote-request', request]).exitsWith(0);
   assert.deepEqual(seen, []);
 
-  const inviteFile = join(base, 'invite');
-  checkpoint('open signal slot');
-  const issuing = start(owner, ['invite', '--remote-request', request, '--broker', origin, '--out', inviteFile,
-    ...(role === 'client' ? ['--role', 'client'] : [])]);
-  await issuing.expect(/Keep this command running/);
-  const invite = JSON.parse(readFileSync(inviteFile, 'utf8')) as { inviteId: string; secret: string; workspaceId: string };
-  checkpoint('negotiate WebRTC and prove pinned TLS identity');
-  const joining = start(applicant, ['join', inviteFile, '--remote', '--name', 'Private applicant name']);
-  const comparison = (await joining.expect(/Compare ([A-F0-9]{10}) on both devices/))[1];
+  const breaking = join(base, 'break-connection.mjs');
+  writeFileSync(breaking, breakConnection);
+  const connect = async (attempt: number) => {
+    const inviteFile = join(base, `invite-${attempt}`);
+    checkpoint(`open signal slot ${attempt}`);
+    const issuing = start(owner, ['invite', '--remote-request', request, '--broker', origin, '--out', inviteFile,
+      ...(role === 'client' ? ['--role', 'client'] : [])]);
+    await issuing.expect(/Keep this command running/);
+    const invite = JSON.parse(readFileSync(inviteFile, 'utf8')) as { inviteId: string; secret: string; workspaceId: string };
+    checkpoint('negotiate WebRTC and prove pinned TLS identity');
+    const joining = start(applicant, ['join', inviteFile, '--remote', '--name', 'Private applicant name'], attempt <= broken ? breaking : undefined);
+    const comparison = (await joining.expect(new RegExp(`Compare ([A-F0-9]{10}) on both devices|${CONNECTION_BROKE.replaceAll('.', '\\.')}`)))[1];
+    return { attempt, inviteFile, issuing, invite, joining, comparison };
+  };
+  let connected = await connect(1);
+  while (!connected.comparison) {
+    t.diagnostic(`Attempt ${connected.attempt}: ${CONNECTION_BROKE}`);
+    assert.ok(connected.attempt < ATTEMPTS, 'the connection broke three times in a row');
+    await connected.joining.exitsWith(1);
+    connected.issuing.interrupt();
+    await connected.issuing.exitsWith(1);
+    assert.equal(slots.size, 0);
+    connected = await connect(connected.attempt + 1);
+  }
+  const { attempt, inviteFile, issuing, invite, joining, comparison } = connected;
+  if (broken) assert.ok(attempt > broken);
   checkpoint('approve device');
   await start(owner, ['approve', invite.inviteId, comparison]).exitsWith(0);
   checkpoint('import receipt and stop both CLIs');
@@ -178,8 +213,8 @@ for (const role of ['client', 'bridge'] as const) test(`native ${role} CLI enrol
   const member = enrolled.members.find(entry => entry.label === 'Private applicant name')!;
   assert.equal(enrolled.workspaceId, invite.workspaceId);
   assert.equal(member.role, role);
-  assert.equal(seen.filter(message => message.type === 'offer').length, 1);
-  assert.equal(seen.filter(message => message.type === 'answer').length, 1);
+  assert.equal(seen.filter(message => message.type === 'offer').length, attempt);
+  assert.equal(seen.filter(message => message.type === 'answer').length, attempt);
   assert.equal(slots.size, 0);
   const traffic = JSON.stringify(seen);
   for (const text of [invite.secret, invite.inviteId, invite.workspaceId, comparison, 'Private writer name', 'Private applicant name'])
