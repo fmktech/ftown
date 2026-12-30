@@ -28,6 +28,7 @@ import type { AcceptMailResult } from './mail-delivery.js';
 import { clearSessionBlock } from './session-block.js';
 import { STARTING, UNREACHABLE } from './program-state.js';
 import type { ProgramState } from './tmux.js';
+import type { TerminalManager } from './terminal-manager.js';
 
 /**
  * Transport-agnostic session operations, defined ONCE and shared by the two
@@ -104,7 +105,7 @@ export interface SessionControllerDeps {
   withSessionWrite?(sessionId: string, task: () => Promise<void>): Promise<void>;
   unregisterSession?(sessionId: string): void;
   flushTerminalBuffer?(sessionId: string): void;
-  destroyTerminal?(sessionId: string): void;
+  terminals?: Pick<TerminalManager, 'clear'>;
   /** After a retry has started the program, still inside the session's write. */
   onRerun?(sessionId: string): Promise<void>;
   /**
@@ -833,7 +834,7 @@ export class SessionController {
   async clearTerminal(sessionId: string): Promise<{ cleared: true }> {
     this.require(this.deps.flushTerminalBuffer, 'flushTerminalBuffer')(sessionId);
     await this.deps.store.clearTerminalLog(sessionId);
-    this.require(this.deps.destroyTerminal, 'destroyTerminal')(sessionId);
+    this.require(this.deps.terminals, 'terminals').clear(sessionId);
     return { cleared: true };
   }
 }
