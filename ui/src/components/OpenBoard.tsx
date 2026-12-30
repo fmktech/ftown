@@ -1,15 +1,15 @@
 "use client";
 
 import { type ComponentProps, useEffect, useLayoutEffect, useRef } from "react";
-import { useManagement } from "@/hooks/useManagement";
-import type { Management } from "@/lib/management-loader";
+import { useLatePart } from "@/hooks/useManagement";
+import { type Board, boardHere, loadBoard } from "@/lib/board-loader";
 import { StillLoading } from "./Later";
 
-type Props = Omit<ComponentProps<Management["ProjectBoardPanel"]>, "takesKeyboard">;
+type Props = Omit<ComponentProps<Board["ProjectBoardPanel"]>, "takesKeyboard">;
 
 /** The board of a project. Its code loads after the first terminal, nearly always it is here already. */
 export function OpenBoard(props: Props) {
-  const { parts, failed, again } = useManagement(), busy = useRef(false);
+  const { parts, failed, again } = useLatePart(loadBoard, boardHere), busy = useRef(false);
   if (parts) return <parts.ProjectBoardPanel {...props} takesKeyboard={() => !busy.current} />;
   return <Waiting name={props.project.name} failed={failed} again={again} close={props.close} left={inUse => { busy.current = inUse; }} />;
 }

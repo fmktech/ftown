@@ -5,11 +5,11 @@ import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { OpenBoard } from "./OpenBoard";
 
 const net = vi.hoisted(() => ({ here: undefined as unknown, asked: [] as { come: () => void; fail: () => void }[], parts: {} as Record<string, unknown> }));
-vi.mock("@/lib/management-loader", () => ({
-  managementHere: () => net.here,
-  loadManagement: () => new Promise((come, no) => { net.asked.push({ come: () => { net.here = net.parts; come(net.parts); }, fail: () => no(new Error("offline")) }); }),
+vi.mock("@/lib/board-loader", () => ({
+  boardHere: () => net.here,
+  loadBoard: () => new Promise((come, no) => { net.asked.push({ come: () => { net.here = net.parts; come(net.parts); }, fail: () => no(new Error("offline")) }); }),
 }));
-beforeAll(async () => { net.parts = { ProjectBoardPanel: (await import("./ProjectBoardPanel")).ProjectBoardPanel }; }, 60_000);
+beforeAll(async () => { net.parts = await import("./ProjectBoardPanel"); }, 60_000);
 beforeEach(() => { net.here = undefined; net.asked = []; });
 afterEach(() => { cleanup(); localStorage.clear(); });
 
