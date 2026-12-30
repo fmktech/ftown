@@ -13,6 +13,7 @@ import {
 } from "../helpers/app";
 import { bridgeApiFetch, readBridgePointer, waitForSessionId } from "../helpers/bridge-api";
 import { restartBridge } from "../helpers/bridge-process";
+import { holdIncoming } from "../helpers/pq-transport";
 import { BRIDGE_HOME, seedClaudeTranscript } from "../helpers/bridge-fixtures";
 
 /**
@@ -410,6 +411,39 @@ test.describe("session lifecycle", () => {
       await removeSessionQuietly(child);
       await removeSessionQuietly(parentA);
       await removeSessionQuietly(parentB);
+    }
+  });
+
+  test("drag a manager with its agents to one project and at once to another: all of them end in the last one", async ({ page }) => {
+    const line = await holdIncoming(page);
+    await login(page);
+    await waitForBridgeOnline(page);
+    const suffix = randomUUID().slice(0, 8), names = ["manager", "first", "second"].map(name => `${name}-${suffix}`), projects = ["One", "Two"].map(name => `${name} ${suffix}`);
+    const ids: string[] = [];
+    try {
+      for (const name of names) ids.push(await createGroupedSession(name, ids[0]));
+      for (const project of projects) {
+        await page.getByRole("button", { name: "+ Create project", exact: true }).click();
+        await page.getByRole("dialog").getByLabel("Project name", { exact: true }).fill(project);
+        await page.getByRole("button", { name: "Create", exact: true }).click();
+        await expect(page.getByRole("dialog")).toHaveCount(0);
+      }
+      const manager = page.getByRole("button", { name: new RegExp(names[0]) }), section = (project: string) => page.getByRole("region", { name: project, exact: true });
+      await manager.getByRole("button", { name: "Expand children" }).click();
+      for (const name of names) await expect(page.getByRole("button", { name: new RegExp(name) })).toBeVisible();
+      // No answer comes back until both are dropped: the second drop is always made while the first move is on its way.
+      await line.hold();
+      for (const project of projects) {
+        await manager.dragTo(section(project).getByRole("button", { name: project, exact: true }));
+        for (const name of names) await expect(section(project).getByRole("button", { name: new RegExp(name) })).toBeVisible();
+      }
+      await line.release();
+      const projectOf = async (id: string) => ((await bridgeApiFetch("GET", `/api/sessions/${id}`)).body as { session?: { projectName?: string } }).session?.projectName;
+      await expect.poll(async () => Promise.all(ids.map(projectOf)), { timeout: 45_000 }).toEqual(ids.map(() => projects[1]));
+      for (const name of names) await expect(section(projects[1]).getByRole("button", { name: new RegExp(name) })).toBeVisible();
+      await expect(section(projects[0]).getByRole("button", { name: new RegExp(names[0]) })).toHaveCount(0);
+    } finally {
+      for (const id of ids.reverse()) await removeSessionQuietly(id);
     }
   });
 
