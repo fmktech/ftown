@@ -202,6 +202,7 @@ function createHarness(options?: {
   let fakeBoard!: FakeBoardService;
 
   const coord = createCoordination({
+    withSessionWrite: async (_id, task) => task(),
     store: {
       loadSession: async (id) => {
         if (loadSessionShouldThrow) throw new Error('loadSession failed');

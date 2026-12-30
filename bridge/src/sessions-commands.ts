@@ -16,6 +16,7 @@ import { formatAttentionAnswerText } from './attention-prompt.js';
 import { ANSWER_RECEIVED_TIMEOUT_MS, ATTENTION_ITEM_WAIT_MAX_SECONDS, type AnswerMailState, type AttentionAnswer, type AttentionPrompt } from './attention-prompt-protocol.js';
 import { PREVIEW_CHAT_TEXT_BYTES } from './protocol/preview-chat.js';
 import { validateChatInput } from './preview-chat.js';
+import { UNREACHABLE } from './program-state.js';
 import { api as request, currentPeerTarget, loadPointer, readInboxForCli, sessionApiAt } from './cli-client.js';
 import {
   MAIL_TYPES,
@@ -334,6 +335,16 @@ async function waitForChildLaunch(id: string): Promise<void> {
     }
     await attentionClock.sleep(LAUNCH_POLL_MS);
   }
+}
+
+/** A refused start that may have left a program is no failure, but whoever created the session has to know. Only the terminal says it. */
+async function warnIfOutOfReach(id: string): Promise<void> {
+  try {
+    const { data } = await api('GET', `/api/sessions/${encodeURIComponent(id)}/screen?offset=0&limit=200`);
+    // The terminal breaks lines at its width.
+    const plain = (text: string): string => text.replace(/\s+/g, '');
+    if (plain(((data as { lines?: string[] } | null)?.lines ?? []).join('')).includes(plain(UNREACHABLE))) console.error(`warning: ${UNREACHABLE}`);
+  } catch { /* The session is created all the same. */ }
 }
 
 const ATTENTION_MAX_TIMEOUT_SECONDS = 86400;
@@ -684,6 +695,7 @@ async function executeSessionCommand(cmd: SessionCommand, rest: string[], option
         if (!createdId) throw new Error('Create did not return a session');
         await waitForChildLaunch(createdId);
         console.log(jsonOut ? JSON.stringify(data, null, 2) : formatCreated(data));
+        await warnIfOutOfReach(createdId);
         break;
       }
 

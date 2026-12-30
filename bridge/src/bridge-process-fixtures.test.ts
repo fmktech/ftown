@@ -7,6 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { isTmuxAvailable } from './tmux.js';
 import { endsWithTest } from '../../scripts/test-env/with-test.mjs';
+import { endTmuxServer } from '../../scripts/test-env/tmux-server.mjs';
 
 // Real bridges in a temporary home with their own tmux socket. They run the built package, like an installed ftown.
 export const built = fileURLToPath(new URL('../dist/ftown-cli.js', import.meta.url));
@@ -66,7 +67,7 @@ export async function installation(t: TestContext, owner = process.pid) {
       return !left.length;
     });
     await until('bridge ended', () => !running.some(alive));
-    try { execFileSync('tmux', ['-L', 'ftown', 'kill-server'], { env: { ...process.env, TMUX_TMPDIR: env.TMUX_TMPDIR }, stdio: 'ignore' }); } catch { /* No tmux session. */ }
+    endTmuxServer(env.TMUX_TMPDIR);
     rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   });
   const setup = await cli(['setup']);

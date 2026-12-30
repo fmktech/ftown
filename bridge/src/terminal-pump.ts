@@ -1,4 +1,5 @@
 import { namesRun, SCREEN_RESET } from './protocol/terminal-screen.js';
+import { StartFailed } from './program-state.js';
 import type { ProcessRunner } from './claude-runner.js';
 import type { SessionStore } from './session-store.js';
 import type { TerminalManager } from './terminal-manager.js';
@@ -39,7 +40,7 @@ export interface TerminalPumpDeps {
    * After the status write has been released. Awaited before unregister so a
    * failure notice sees the saved status. Absent callers keep the old cleanup.
    */
-  onLifecycle?: (sessionId: string, event: { kind: 'completed' | 'error'; message?: string; current: () => boolean }) => Promise<void> | void;
+  onLifecycle?: (sessionId: string, event: { kind: 'completed' | 'error'; message?: string; startFailed?: boolean; current: () => boolean }) => Promise<void> | void;
 }
 
 const FLUSH_INTERVAL_MS = 16;
@@ -137,6 +138,7 @@ export class TerminalPump {
     runner.on('starting', (sessionId) => { this.starts.set(sessionId, (this.starts.get(sessionId) ?? 0) + 1); });
     runner.on('complete', (sessionId) => this.handleComplete(sessionId));
     runner.on('error', (sessionId, error) => this.handleError(sessionId, error));
+    runner.on('outOfReach', (sessionId, words) => this.sayLast(sessionId, `\r\n${words}\r\n`));
   }
 
   handleData(sessionId: string, data: string): void {
@@ -278,6 +280,12 @@ export class TerminalPump {
     }
   }
 
+  /**
+   * The one queue in which a session's record is read, changed and saved. Every saving writes the whole record, so whoever saves outside of it
+   * takes back what somebody else has just saved.
+   *
+   * Who holds a session's queue may wait for its manager's, never for a child's or its own: that would wait for ever.
+   */
   withSessionWrite(sessionId: string, task: () => Promise<void>): Promise<void> {
     const prev = this.sessionWrites.get(sessionId) ?? Promise.resolve();
     const run = prev.then(task);
@@ -402,6 +410,9 @@ export class TerminalPump {
     // Capture what's still buffered BEFORE flush drains it — the errorReason
     // tail needs it if the (unawaited) flush append hasn't hit the store yet.
     const pendingAtError = this.pending.get(sessionId)?.data ?? '';
+    // No program wrote anything. Pages show no reason of an error, but they show the terminal.
+    const startFailed = error instanceof StartFailed;
+    if (startFailed) this.take(sessionId, `\r\n${error.message}\r\n`);
     this.flush(sessionId);
     this.publishSyntheticStop(sessionId, 'error');
     void this.track(this.withSessionWrite(sessionId, async () => {
@@ -409,7 +420,7 @@ export class TerminalPump {
       const session = await this.deps.store.loadSession(sessionId);
       if (session) {
         session.status = 'error';
-        session.errorReason = await this.buildErrorReason(sessionId, error, pendingAtError);
+        session.errorReason = startFailed ? error.message : await this.buildErrorReason(sessionId, error, pendingAtError);
         session.updatedAt = new Date().toISOString();
         await this.deps.store.saveSession(session);
         await this.deps.publishSessionUpdate(session);
@@ -428,7 +439,7 @@ export class TerminalPump {
       }
       return this.track((async () => {
         try {
-          await settle(sessionId, { kind: 'error', message: error.message, current });
+          await settle(sessionId, { kind: 'error', message: error.message, ...(startFailed ? { startFailed } : {}), current });
         } catch (err) {
           console.error(`[Bridge] Failed to settle session ${sessionId}:`, err instanceof Error ? err.message : err);
         }

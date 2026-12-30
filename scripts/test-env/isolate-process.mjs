@@ -3,7 +3,9 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { guardTmux } from './guard-tmux.mjs';
 import { dropRealConfigEnv } from './real-config-env.mjs';
+import { endTmuxServer } from './tmux-server.mjs';
 
 const home = mkdtempSync(join(tmpdir(), 'ftown-test-home-'));
 // Keep a login zsh from asking first-run or insecure-directory questions.
@@ -13,4 +15,8 @@ writeFileSync(join(home, '.zshrc'), '');
 dropRealConfigEnv(process.env, Object.keys(process.env).filter(name => name.startsWith('FTOWN_TEST_')));
 process.env.HOME = home;
 process.env.USERPROFILE = home;
-process.on('exit', () => rmSync(home, { recursive: true, force: true }));
+// A tmux of its own too. The home itself: the path of a socket may have only 104 characters on macOS.
+process.env.TMUX_TMPDIR = home;
+guardTmux();
+// The server first: without its socket nobody could reach it any more.
+process.on('exit', () => { endTmuxServer(home); rmSync(home, { recursive: true, force: true }); });

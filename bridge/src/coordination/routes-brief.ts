@@ -77,25 +77,25 @@ async function loadSessionOr404(ctx: RouteContext, id: string): Promise<Session>
 }
 
 /**
- * Reloads the session just before saving and derives the next brief from it via `mutate`,
- * so concurrent writers never lose each other's changes. undefined removes the brief.
+ * Reads, changes and saves alone, so that nobody loses the change of another. undefined removes the brief.
  */
 async function mutateBrief(
   ctx: RouteContext,
   id: string,
   mutate: (existing: SessionBrief | undefined) => SessionBrief | undefined,
 ): Promise<SessionBrief | undefined> {
-  const fresh = await ctx.loadSession(id);
-  if (!fresh) throw new RouteError(404, 'Session not found');
-  const next = mutate(fresh.brief);
-  const saved: Session = { ...fresh };
-  if (next === undefined) {
-    delete saved.brief;
-  } else {
-    saved.brief = next;
-  }
-  await ctx.saveSession(saved);
-  ctx.publishSession(saved);
+  let next: SessionBrief | undefined;
+  await ctx.withSession(id, async () => {
+    const saved: Session = { ...await loadSessionOr404(ctx, id) };
+    next = mutate(saved.brief);
+    if (next === undefined) {
+      delete saved.brief;
+    } else {
+      saved.brief = next;
+    }
+    await ctx.saveSession(saved);
+    ctx.publishSession(saved);
+  });
   return next;
 }
 

@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 
 import { HARNESSES } from './harness-registry.js';
+import { endTmuxServer } from '../../scripts/test-env/tmux-server.mjs';
 import {
   quoteShellArgument,
   resolveSessionShell,
@@ -193,11 +194,7 @@ describe('real tmux launch under bash', () => {
       assert.equal(readFileSync(out, 'utf8').trim(), MARKER);
     } finally {
       await killTmuxSession(sessionId);
-      try {
-        execFileSync('tmux', ['-L', 'ftown', 'kill-server'], { stdio: 'ignore', env: process.env });
-      } catch {
-        // The private server is already gone.
-      }
+      endTmuxServer(socketDir);
       if (previousTmpdir === undefined) delete process.env.TMUX_TMPDIR;
       else process.env.TMUX_TMPDIR = previousTmpdir;
       __resetSessionShellResolverForTest();

@@ -73,6 +73,7 @@ function makeHarness(): Harness {
   const published: Session[] = [];
   const stats = { loads: 0, saves: 0 };
   const store = new PlanStore({
+    withSession: async (_id, task) => task(),
     loadSession: async (id) => {
       stats.loads += 1;
       const session = sessions.get(id);
@@ -384,7 +385,7 @@ test('store emits and publishes once per change and keeps the rest of the sessio
   assert.equal(emitted.length, 1);
   assert.equal(published.length, 1);
   assert.equal(stats.saves, 1);
-  assert.equal(stats.loads - loadsBeforeAdd, 2);
+  assert.equal(stats.loads - loadsBeforeAdd, 1);
   assert.equal(emitted[0].summary, 'p1 todo: Ship it → ready: p1');
   assert.equal(emitted[0].session.workingDir, '/tmp/work');
   assert.equal(emitted[0].session.name, 'name-s1');
@@ -427,23 +428,16 @@ test('store emits and publishes once per change and keeps the rest of the sessio
   assert.equal(emitted[5].summary, 'p3 todo: Third → ready: p3');
 });
 
-test('store reload uses the second snapshot, and a rejected edit does not save or emit', async () => {
+test('store reads when its turn comes, and a rejected edit does not save or emit', async () => {
   const sessions = new Map<string, Session>();
   sessions.set('s1', makeSession('s1'));
-  let calls = 0;
   const emitted: string[] = [];
   const store = new PlanStore({
-    loadSession: async (id) => {
-      calls += 1;
-      const current = sessions.get(id);
-      if (!current) return null;
-      if (calls === 1) {
-        const concurrent = applyAdd({ items: [], seq: 1 }, { title: 'First' }, T0);
-        sessions.set(id, { ...current, plan: concurrent });
-        return structuredClone(current);
-      }
-      const latest = sessions.get(id);
-      return latest ? structuredClone(latest) : null;
+    loadSession: async (id) => structuredClone(sessions.get(id) ?? null),
+    withSession: async (id, task) => {
+      // Somebody before it in the queue.
+      sessions.set(id, { ...sessions.get(id)!, plan: applyAdd({ items: [], seq: 1 }, { title: 'First' }, T0) });
+      await task();
     },
     saveSession: async (session) => { sessions.set(session.id, structuredClone(session)); },
     publishSession: () => {},
@@ -473,13 +467,16 @@ test('store reload uses the second snapshot, and a rejected edit does not save o
 });
 
 test('startForChild and completeForChild transition the linked item and emit once', async () => {
-  const { sessions, emitted, published, store } = makeHarness();
+  const { sessions, emitted, published, stats, store } = makeHarness();
   sessions.set('s1', makeSession('s1'));
   await store.add('s1', { title: 'Blocker' });
   await store.add('s1', { title: 'Next', after: ['p1'], priority: 2 });
   await store.add('s1', { title: 'Soon', after: ['p1'], priority: 1 });
 
   await store.startForChild('s1', 'p1', 'child-1');
+  const saves = stats.saves;
+  await store.startForChild('s1', 'p1', 'child-1');
+  assert.equal(stats.saves, saves, 'the same once more changes nothing');
   const started = sessions.get('s1')?.plan?.items.find((entry) => entry.id === 'p1');
   assert.equal(started?.state, 'started');
   assert.equal(started?.sessionId, 'child-1');
@@ -570,6 +567,7 @@ test('store publishes before emit, and an emit failure still leaves the plan pub
   console.warn = (...args: unknown[]) => { warnings.push(args); };
   try {
     const store = new PlanStore({
+    withSession: async (_id, task) => task(),
       loadSession: async (id) => {
         const session = sessions.get(id);
         return session ? structuredClone(session) : null;

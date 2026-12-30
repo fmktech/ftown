@@ -5,7 +5,8 @@ import { loadOrCreateIdentity } from './security/bridge/identity.js';
 import { BridgeSecurityService } from './security/bridge/security.js';
 import { apiResponse } from './cli-client.js';
 import type { BridgePointer } from './wire-types.js';
-import { describe, it } from 'node:test';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { describe, it, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { MailDeliveryService, type MailContinuation } from './mail-delivery.js';
@@ -30,6 +31,7 @@ import { SessionStore } from './session-store.js';
 import { TerminalManager } from './terminal-manager.js';
 import { saveAccounts } from './accounts.js';
 import { UNREACHABLE } from './program-state.js';
+import { TerminalPump } from './terminal-pump.js';
 import { SessionController } from './session-controller.js';
 import { PreviewChatStore } from './preview-chat.js';
 import type { CentrifugoClient } from './centrifugo-client.js';
@@ -1326,6 +1328,7 @@ it('child idle emits an idle tree event, sends no mail, and rejects ineligible t
   const mail = new MailStore(id => join(dir, id));
   const emitted: Array<{ sessionId: string; kind: string; summary: string }> = [];
   const coord = createCoordination({
+    withSessionWrite: async (_id, task) => task(),
     store,
     attention: { list: async () => ({ activity: { state: 'idle' }, openCount: 0 }) },
     prStatus: async () => null,
@@ -1373,7 +1376,7 @@ it('child idle emits an idle tree event, sends no mail, and rejects ineligible t
 });
 
 describe('LocalApiServer coordination routes and attention tree events (via dispatchSecure)', () => {
-  async function coordFixture(t: { after: (fn: () => void) => void }) {
+  async function coordFixture(t: { after: (fn: () => void) => void }, withSessionWrite: (id: string, task: () => Promise<void>) => Promise<void> = (_id, task) => task()) {
     const home = mkdtempSync(join(tmpdir(), 'ftown-coord-routes-'));
     const store = new SessionStore(join(home, 'data'));
     const server = new BaseLocalApiServer();
@@ -1395,6 +1398,7 @@ describe('LocalApiServer coordination routes and attention tree events (via disp
     server.setMailStore(mail);
 
     const coordination = createCoordination({
+      withSessionWrite,
       store,
       attention,
       prStatus: async (url) => ({
@@ -1621,6 +1625,7 @@ describe('LocalApiServer coordination routes and attention tree events (via disp
     const arm = () => { begun = new Promise(resolve => { begin = resolve; }); };
     arm();
     f.server.setCoordination(createCoordination({
+      withSessionWrite: async (_id, task) => task(),
       store: f.store, attention: new AttentionStore((id) => f.store.sessionDir(id), 500), prStatus: async () => null,
       prStatusFresh: (_url, signal) => new Promise(resolve => {
         const status = (state: string) => ({ state: state as 'passed', stale: false, checkedAt: '2026-11-13T12:00:00.000Z' });
@@ -1706,6 +1711,7 @@ describe('LocalApiServer coordination routes and attention tree events (via disp
     let throwPr = false;
     let notFresh = false;
     const coord = createCoordination({
+      withSessionWrite: async (_id, task) => task(),
       store: f.store,
       attention: new AttentionStore((id) => f.store.sessionDir(id), 500),
       prStatus: async () => null,
@@ -2191,6 +2197,7 @@ describe('LocalApiServer coordination routes and attention tree events (via disp
     let started!: () => void, failed!: (error: Error) => void;
     const runner = new ProcessRunner({
       createTmuxSession: () => new Promise<void>((resolve, reject) => { started = resolve; failed = reject; }),
+      endRefusedStart: async () => true,
       spawn: () => ({ pid: 1, onData: () => ({ dispose() {} }), onExit: () => ({ dispose() {} }), write() {}, kill() {} }) as never,
     });
     runner.getPreferredRuntime = () => 'tmux';
@@ -2244,6 +2251,7 @@ describe('LocalApiServer coordination routes and attention tree events (via disp
     const factory = {
       store: f.store, runner, userId: 'user-1', bridgeId: 'bridge-1', hookPort: 0, hookToken: '', notifyScriptPath: '', wireTerminalInput() {},
       // Told between the save and the start: here a child asks.
+      withSession: async (_id: string, task: () => Promise<void>) => task(),
       centrifugo: { publishSessionUpdate: async (_user: string, manager: Session) => {
         if (manager.status !== 'running') return;
         await f.store.saveSession({ ...(await f.store.loadSession('child-a'))!, parentSessionId: manager.id });
@@ -2636,6 +2644,77 @@ describe('LocalApiServer coordination routes and attention tree events (via disp
       assert.deepEqual([answer.status, answer.body.error], [409, UNREACHABLE], method + path);
     }
     assert.equal((await f.store.loadSession('root-1'))?.status, 'running');
+  });
+
+  // Everybody reads the whole record of a session, changes a part of it and saves the whole. Who does not wait for the others takes their change back.
+  const savings = {
+    plan: { do: f => f.call('POST', '/api/sessions/root-1/plan', { title: 'Ship it' }), kept: s => s.plan?.items.length === 1 },
+    brief: { do: f => f.call('PUT', '/api/sessions/root-1/brief', { text: 'The goal' }), kept: s => s.brief?.text === 'The goal' },
+    note: { do: f => f.call('POST', '/api/sessions/root-1/brief/notes', { text: 'Seen' }), kept: s => s.brief?.notes.length === 1 },
+    card: { do: f => f.coordination.cards.set('root-1', { state: 'working', headline: 'New' }), kept: s => s.card?.headline === 'New' },
+    dismiss: { do: f => f.controller.dismissBlock('root-1', 'bridge-1', 'crash', 'then'), kept: s => s.block === undefined },
+    end: { do: f => f.turn('root-1', async () => { const s = (await f.store.loadSession('root-1'))!; s.status = 'completed'; await f.store.saveSession(s); }), kept: s => s.status === 'completed' },
+  } satisfies Record<string, { do: (f: Awaited<ReturnType<typeof savingsFixture>>) => Promise<unknown>; kept: (s: Session) => boolean }>;
+
+  async function savingsFixture(t: TestContext) {
+    // The bridge's own queue. It tells when somebody has to wait.
+    const pump = new TerminalPump({} as never), busy = new Map<string, number>(), holds = new AsyncLocalStorage<string>();
+    let waits = () => {};
+    const turn = async (id: string, task: () => Promise<void>) => {
+      if (busy.get(id)) waits();
+      busy.set(id, (busy.get(id) ?? 0) + 1);
+      try { await pump.withSessionWrite(id, () => holds.run(id, task)); } finally { busy.set(id, busy.get(id)! - 1); }
+    };
+    const f = await coordFixture(t, turn);
+    const controller = new SessionController({ store: f.store, runner: { stop: () => false }, publishSessionUpdate: async () => {}, withSessionWrite: turn,
+      removeSession: async id => { const s = await f.store.loadSession(id); await f.store.deleteSession(id); return s; }, onSessionEnding: s => f.coordination.onSessionExit(s.id, s) });
+    f.server.setSessionController(controller);
+    await f.store.saveSession({ ...(await f.store.loadSession('root-1'))!, bridgeId: 'bridge-1', block: { reason: 'crashed', screenTail: '', detectedAt: 'then', transitionKey: 'crash' } });
+    // Nobody saves a session without its queue.
+    const save = f.store.saveSession.bind(f.store);
+    f.store.saveSession = async session => { assert.equal(holds.getStore(), session.id, 'saved without the queue'); await save(session); };
+    return { ...f, controller, turn, nextWait: () => new Promise<void>(resolve => { waits = resolve; }) };
+  }
+
+  for (const [first, a] of Object.entries(savings)) for (const [second, b] of Object.entries(savings)) if (first !== second && !(first in { brief: 1, note: 1 } && second in { brief: 1, note: 1 })) {
+    it(`keeps both when a ${second} comes while a ${first} is being saved`, async t => {
+      const f = await savingsFixture(t), save = f.store.saveSession.bind(f.store);
+      let other: Promise<unknown> | undefined;
+      t.mock.method(f.store, 'saveSession', async (session: Session) => {
+        if (!other) { const wait = f.nextWait(); other = b.do(f as never); await Promise.race([other, wait]); }
+        await save(session);
+      });
+      await a.do(f as never); await other;
+      const saved = (await f.store.loadSession('root-1'))!;
+      assert.deepEqual([a.kept(saved), b.kept(saved)], [true, true], `${first}, ${second}`);
+    });
+  }
+
+  for (const name of ['plan', 'brief', 'note'] as const) {
+    it(`answers "not found" when a ${name} comes while its session is being removed`, async t => {
+      const f = await savingsFixture(t), remove = f.store.deleteSession.bind(f.store);
+      let other: Promise<unknown> | undefined;
+      t.mock.method(f.store, 'deleteSession', async (id: string) => { const wait = f.nextWait(); other = savings[name].do(f as never); await Promise.race([other, wait]); await remove(id); });
+      assert.equal((await f.controller.remove('root-1')).removed, true);
+      assert.equal((await other as { status: number }).status, 404);
+      assert.equal(await f.store.loadSession('root-1'), null);
+    });
+  }
+
+  it('removes a manager and its child at the same moment, both with a plan', { timeout: 20_000 }, async t => {
+    const f = await savingsFixture(t);
+    for (const id of ['root-1', 'child-a']) assert.equal((await f.call('POST', `/api/sessions/${id}/plan`, { title: 'Work' })).status, 200);
+    await f.coordination.plan.startForChild('root-1', (await f.coordination.plan.get('root-1'))!.items[0].id, 'child-a');
+    const done = await Promise.all([f.controller.remove('root-1'), f.controller.remove('child-a'), f.call('POST', '/api/sessions/child-a/brief/notes', { text: 'x' })]);
+    assert.deepEqual([done[0].removed, done[1].removed], [true, true]);
+  });
+
+  it('puts the plan item of a removed child back, in the queue of the manager', async t => {
+    const f = await savingsFixture(t);
+    await f.call('POST', '/api/sessions/root-1/plan', { title: 'Work' });
+    await f.coordination.plan.startForChild('root-1', (await f.coordination.plan.get('root-1'))!.items[0].id, 'child-a');
+    await f.controller.remove('child-a');
+    assert.equal((await f.coordination.plan.get('root-1'))!.items[0].state, 'todo');
   });
 
   it('serves plan routes beside brief and worktrees', async (t) => {

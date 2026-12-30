@@ -1,4 +1,4 @@
-import { sanitizeAttentionText } from './attention-events.js';
+import { couldNotStart } from './program-state.js';
 import { resolveSessionParent, type RemoteParentLookup, type SessionHierarchyWrites } from './session-parent.js';
 import { findProject, projectDirectory } from './session-project.js';
 import { assertSessionCanLaunch } from './retired-automation.js';
@@ -81,6 +81,8 @@ export interface CreateFtownSessionDeps {
   getTerminalSize?: (sessionId: string) => { cols: number; rows: number } | undefined;
   /** Shows text in the session's terminal and keeps it in its log. */
   writeTerminal?: (sessionId: string, text: string) => void;
+  /** The queue of everything that changes this session. */
+  withSession: (id: string, task: () => Promise<void>) => Promise<void>;
   worktrees?: Pick<WorktreeApi, 'create' | 'remove'>;
   /** Optional plan store (contract-c): enables `--plan-item` child creation. */
   planStore?: CreatePlanStoreDep;
@@ -475,7 +477,7 @@ export type RelaunchMode = 'retry' | 'resume';
 /** The session was stored as running already. It must not stay so without a program, or neither Rerun nor Stop would do anything. */
 async function noteFailedStart(deps: CreateFtownSessionDeps, session: Session, error: unknown): Promise<void> {
   if (deps.runner.mayHaveProgram?.(session.id)) return;
-  const words = `The program could not be started: ${sanitizeAttentionText(error instanceof Error ? error.message : String(error), 300) || 'unknown fault'}`;
+  const words = couldNotStart(error instanceof Error ? error.message : String(error));
   try {
     Object.assign(session, { status: 'error', errorReason: words, lastError: words, updatedAt: new Date().toISOString() });
     await deps.store.saveSession(session);
@@ -939,7 +941,14 @@ async function createFtownSessionImpl(
         console.warn(`[Bridge] Failed to clean up worktree at ${worktree.path}:`, cleanupErr);
       }
     }
-    if (stored && !launched && !remotePlanChild) await noteFailedStart(deps, stored, err);
+    if (stored && !launched && !remotePlanChild) {
+      const id = stored.id, note = async () => {
+        const session = await deps.store.loadSession(id);
+        if (session) await noteFailedStart(deps, session, err);
+      };
+      await deps.withSession(id, note)
+        .catch(fault => { console.error(`[Bridge] Failed to note the failed start of ${id}:`, fault instanceof Error ? fault.message : fault); });
+    }
     throw err;
   }
 }

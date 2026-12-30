@@ -7,7 +7,9 @@
  */
 import { afterEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -17,6 +19,7 @@ import {
   invalidateTmuxSessionCache,
   __setTmuxProbeForTest,
   __resetTmuxProbeForTest,
+  tmuxRefusal,
 } from './tmux.js';
 
 afterEach(() => {
@@ -93,10 +96,40 @@ exec /bin/sh -c "$command"
     Object.assign(process.env, { HOME: dir, PATH: `${dir}:${PATH}` });
     const output = join(dir, 'seen');
     await createTmuxSession({ sessionId: 'environment-test', command: `env > '${output}'`, cwd: dir, cols: 80, rows: 24,
-      env: { HOME: dir, PATH: process.env.PATH!, FROM_BRIDGE: '1' } });
+      env: { HOME: dir, PATH: process.env.PATH!, TMUX_TMPDIR: dir, FROM_BRIDGE: '1' } });
     const seen = readFileSync(output, 'utf8');
     assert.match(seen, /^FROM_SERVER=1$/m);
     assert.match(seen, /^FROM_BRIDGE=1$/m);
     assert.doesNotMatch(seen, /FTOWN_BACKGROUND_BRIDGE|FTOWN_STARTED_BY_UPDATE/);
+  });
+
+  it('a start that tmux refuses takes its files away, but not those of a newer start', { skip: process.platform === 'win32', timeout: 20_000 }, async t => {
+    const dir = mkdtempSync(join(tmpdir(), 'ftown-tmux-newer-')), id = `newer-${process.pid}`, file = join(tmpdir(), `ftown-env-${id}`), { PATH } = process.env;
+    t.after(() => { process.env.PATH = PATH; rmSync(dir, { recursive: true, force: true }); rmSync(file, { force: true }); });
+    // Stands in for tmux: a start with SLOW says that it is there, waits until it is let go and is refused. One without is taken.
+    writeFileSync(join(dir, 'tmux'), `#!/bin/sh
+case "$*" in *new-session*) ;; *) exit 1 ;; esac
+[ -n "$SLOW" ] || exit 0
+echo there > '${dir}/there'; read -r go < "${dir}/$SLOW"; echo refused >&2; exit 1
+`, { mode: 0o755 });
+    execFileSync('mkfifo', ['there', 'one', 'two'].map(name => join(dir, name)));
+    process.env.PATH = `${dir}:${PATH}`;
+    const start = (extra: Record<string, string>) => createTmuxSession({ sessionId: id, command: 'true', cwd: dir, cols: 80, rows: 24, env: { PATH: process.env.PATH!, TMUX_TMPDIR: dir, ...extra } });
+    const slow = async (name = 'one') => { const refused = assert.rejects(start({ SLOW: name }), /refused/); await readFile(join(dir, 'there')); return { refused, go: () => writeFile(join(dir, name), 'go\n') }; };
+    const alone = await slow(); assert.equal(existsSync(file), true); await alone.go(); await alone.refused;
+    assert.equal(existsSync(file), false, 'nobody else needs it');
+    const old = await slow(); await start({ NEW: '1' }); await old.go(); await old.refused;
+    assert.match(readFileSync(file, 'utf8'), /NEW/, 'the new run has not read it yet');
+    const older = await slow(), newer = await slow('two'); await older.go(); await older.refused; assert.equal(existsSync(file), true);
+    await newer.go(); await newer.refused; assert.equal(existsSync(file), false, 'the newer one still knows that it is the latest');
+  });
+
+  it('says why the files of a start cannot be written, and leaves none', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async t => {
+    const dir = mkdtempSync(join(tmpdir(), 'ftown-tmux-files-')), before = process.env.TMPDIR, id = 'files', file = join(dir, `ftown-env-${id}`);
+    t.after(() => { if (before === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = before; rmSync(dir, { recursive: true, force: true }); });
+    process.env.TMPDIR = dir; writeFileSync(file, 'half', { mode: 0o400 });
+    const error = await createTmuxSession({ sessionId: id, command: 'true', cwd: dir, cols: 80, rows: 24, env: { TMUX_TMPDIR: dir } }).then(() => undefined, (fault: unknown) => fault);
+    assert.match(tmuxRefusal(error), /^EACCES: permission denied/);
+    assert.equal(existsSync(file), false);
   });
 });

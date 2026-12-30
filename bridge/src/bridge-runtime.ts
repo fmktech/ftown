@@ -1073,6 +1073,7 @@ program
       notifyScriptPath,
       wireTerminalInput,
       writeTerminal: (sid, text) => pump.sayLast(sid, text),
+      withSession: (id, task) => pump.withSessionWrite(id, task),
       getTerminalSize: (sid) => terminalManager.getSize(sid),
       planStore: coordination.plan,
       remotePlanStore: owner => remoteChildPlanStore(peerControl, owner),
@@ -1153,6 +1154,9 @@ program
         await coordination.onSessionExit(session.id, session);
       },
     });
+
+    // An update must not say that it would end such an agent.
+    runner.on('outOfReach', sessionId => { resurrection.unreachable.add(sessionId); });
 
     // Persists Claude/Cursor/Codex-native session ids from hook events.
     const agentIdPersister = new AgentSessionIdPersister({
@@ -1314,6 +1318,7 @@ program
           loadSession: (id) => store.loadSession(id),
           saveSession: (session) => store.saveSession(session),
           publishSession: (session) => centrifugo.publishSessionUpdate(userId, session),
+          withSession: (id, task) => pump.withSessionWrite(id, task),
           createSession: (input) => createFtownSession(sessionFactoryDeps, input),
           checkAccount: (input) => checkSessionAccount(sessionFactoryDeps, input as CreateFtownSessionInput),
           checkHierarchy: async session => {

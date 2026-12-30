@@ -42,6 +42,8 @@ export interface PlanStoreDeps {
   saveSession(session: Session): Promise<void>;
   publishSession(session: Session): void | Promise<void>;
   emit(parent: Session, summary: string): Promise<void>;
+  /** The queue of everything that changes this session. */
+  withSession(id: string, task: () => Promise<void>): Promise<void>;
   now(): number;
 }
 
@@ -533,21 +535,17 @@ export class PlanStore {
    * No match, or a missing parent, is a no-op: a failed card stays `started` for the manager.
    */
   async completeForChild(parentId: string, childId: string, sessionBridgeId?: string): Promise<void> {
-    return this.write(parentId, async () => {
-      const seen = await this.deps.loadSession(parentId);
-      if (!seen) return;
-      const fresh = await this.deps.loadSession(parentId);
-      if (!fresh?.plan) return;
-      const matches = fresh.plan.items.filter((item) => item.sessionId === childId && item.sessionBridgeId === sessionBridgeId && item.state === 'started');
+    await this.alter(parentId, (plan) => {
+      const matches = plan.items.filter((item) => item.sessionId === childId && item.sessionBridgeId === sessionBridgeId && item.state === 'started');
       if (matches.length === 0) return;
       const stamp = this.stamp();
-      let next = fresh.plan;
+      let next = plan;
       for (const match of matches) {
         next = applyPatch(next, { id: match.id, state: 'done' }, stamp);
       }
       const primary = next.items.find((item) => item.id === matches[0]?.id);
       if (!primary) return;
-      await this.persist(fresh, { plan: next, summary: eventSummary(primary, fresh.plan.items, next.items), item: primary });
+      return { plan: next, summary: eventSummary(primary, plan.items, next.items), item: primary };
     });
   }
 
@@ -556,22 +554,18 @@ export class PlanStore {
    * No match, or a missing parent, is a no-op. One event: `<id> todo: <title> (session removed)`.
    */
   async releaseForChild(parentId: string, childId: string, sessionBridgeId?: string): Promise<void> {
-    return this.write(parentId, async () => {
-      const seen = await this.deps.loadSession(parentId);
-      if (!seen) return;
-      const fresh = await this.deps.loadSession(parentId);
-      if (!fresh?.plan) return;
-      const matches = fresh.plan.items.filter((item) => item.sessionId === childId && item.sessionBridgeId === sessionBridgeId && item.state === 'started');
+    await this.alter(parentId, (plan) => {
+      const matches = plan.items.filter((item) => item.sessionId === childId && item.sessionBridgeId === sessionBridgeId && item.state === 'started');
       if (matches.length === 0) return;
       const stamp = this.stamp();
-      let next = fresh.plan;
+      let next = plan;
       for (const match of matches) {
         next = applyPatch(next, { id: match.id, state: 'todo' }, stamp);
       }
       const primary = next.items.find((item) => item.id === matches[0]?.id);
       if (!primary) return;
-      const summary = withReady(`${primary.id} todo: ${primary.title} (session removed)`, fresh.plan.items, next.items);
-      await this.persist(fresh, { plan: next, summary, item: primary });
+      const summary = withReady(`${primary.id} todo: ${primary.title} (session removed)`, plan.items, next.items);
+      return { plan: next, summary, item: primary };
     });
   }
 
@@ -580,25 +574,33 @@ export class PlanStore {
   }
 
   private async change(parentId: string, mutate: (plan: SessionPlan) => Change): Promise<Change> {
-    return this.write(parentId, async () => {
-      const seen = await this.deps.loadSession(parentId);
-      if (!seen) throw new Error('Session not found');
-      const fresh = await this.deps.loadSession(parentId);
-      if (!fresh) throw new Error('Session not found');
-      const result = mutate(fresh.plan ?? emptyPlan());
-      if (result.plan !== fresh.plan) await this.persist(fresh, result);
-      return result;
-    });
+    const result = await this.alter(parentId, mutate);
+    if (!result) throw new Error('Session not found');
+    return result;
   }
 
-  private async persist(fresh: Session, result: Change): Promise<void> {
-    const saved: Session = { ...fresh, plan: result.plan };
-    await this.deps.saveSession(saved);
-    await this.deps.publishSession(saved);
-    try {
-      await this.deps.emit(saved, result.summary);
-    } catch (error) {
-      console.warn('PlanStore emit failed', error);
-    }
+  /** Reads, changes and saves alone. The event comes after it, still in the order of the plan's changes. */
+  private async alter(parentId: string, mutate: (plan: SessionPlan) => Change | undefined): Promise<Change | undefined> {
+    return this.write(parentId, async () => {
+      let result: Change | undefined, saved: Session | undefined;
+      const task = async () => {
+        const session = await this.deps.loadSession(parentId);
+        if (!session) return;
+        const plan = session.plan ?? emptyPlan();
+        result = mutate(plan);
+        if (!result || result.plan === plan) return;
+        const next: Session = { ...session, plan: result.plan };
+        await this.deps.saveSession(next);
+        await this.deps.publishSession(next);
+        saved = next;
+      };
+      await this.deps.withSession(parentId, task);
+      if (saved) try {
+        await this.deps.emit(saved, result!.summary);
+      } catch (error) {
+        console.warn('PlanStore emit failed', error);
+      }
+      return result;
+    });
   }
 }
