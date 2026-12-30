@@ -277,7 +277,7 @@ function VarNameCombobox({ value, onChange, existingKeys }: ComboboxProps) {
         type="text"
         value={search}
         placeholder="Variable name..."
-        className="w-full bg-[#0a0a0a] border border-[#2a2a2a] rounded px-3 py-2 text-sm text-[#e0e0e0] font-mono focus:outline-none focus:border-[#00ff88] placeholder:text-[#555]"
+        className="w-full bg-[var(--bg-base)] border border-[var(--border-muted)] rounded px-3 py-2 text-sm text-[var(--text-primary)] font-mono focus:outline-none focus:border-[var(--accent)] placeholder:text-[var(--text-muted)]"
         onChange={(e) => {
           const v = e.target.value.toUpperCase().replace(/[^A-Z0-9_]/g, "");
           setSearch(v);
@@ -308,10 +308,10 @@ function VarNameCombobox({ value, onChange, existingKeys }: ComboboxProps) {
         }}
       />
       {open && filtered.length > 0 && (
-        <div className="absolute z-50 left-0 right-0 top-full mt-1 max-h-64 overflow-y-auto bg-[#111111] border border-[#2a2a2a] rounded shadow-lg">
+        <div className="absolute z-50 left-0 right-0 top-full mt-1 max-h-64 overflow-y-auto bg-[var(--bg-surface)] border border-[var(--border-muted)] rounded shadow-lg">
           {filtered.map((cat) => (
             <div key={cat.label}>
-              <div className="px-3 py-1.5 text-[10px] uppercase tracking-wider text-[#00ff88] bg-[#0a0a0a] sticky top-0 font-semibold">
+              <div className="px-3 py-1.5 text-xs uppercase tracking-wider text-[var(--accent)] bg-[var(--bg-base)] sticky top-0 font-semibold">
                 {cat.label}
               </div>
               {cat.vars.map((v) => {
@@ -323,7 +323,7 @@ function VarNameCombobox({ value, onChange, existingKeys }: ComboboxProps) {
                     type="button"
                     aria-selected={active}
                     className={`w-full text-left px-3 py-1.5 cursor-pointer transition-colors ${
-                      active ? "bg-[var(--bg-hover)]" : "hover:bg-[#1a1a1a]"
+                      active ? "bg-[var(--bg-hover)]" : "hover:bg-[var(--bg-hover)]"
                     }`}
                     onMouseEnter={() => setActiveIndex(flatIdx)}
                     onMouseDown={(e) => {
@@ -331,8 +331,8 @@ function VarNameCombobox({ value, onChange, existingKeys }: ComboboxProps) {
                       handleSelect(v.name);
                     }}
                   >
-                    <span className="font-mono text-xs text-[#e0e0e0]">{v.name}</span>
-                    <span className="block text-[11px] text-[#555] truncate">{v.description}</span>
+                    <span className="font-mono text-xs text-[var(--text-primary)]">{v.name}</span>
+                    <span className="block text-xs text-[var(--text-muted)] truncate">{v.description}</span>
                   </button>
                 );
               })}
@@ -432,34 +432,34 @@ export default function EnvVarsEditor({ value: controlledValue, onChange: contro
   }, [vars]);
 
   return (
-    <div className="border border-[#2a2a2a] rounded bg-[#111111]">
+    <div className="border border-[var(--border-muted)] rounded bg-[var(--bg-surface)]">
       {/* Header */}
       <button
         type="button"
         onClick={() => setCollapsed((p) => !p)}
-        className="w-full flex items-center justify-between px-4 py-3 cursor-pointer hover:bg-[#1a1a1a] transition-colors"
+        className="w-full flex items-center justify-between px-4 py-3 cursor-pointer hover:bg-[var(--bg-hover)] transition-colors"
       >
-        <div className="flex items-center gap-2 text-sm text-[#e0e0e0]">
+        <div className="flex items-center gap-2 text-sm text-[var(--text-primary)]">
           <ChevronIcon open={!collapsed} />
           <span>Environment Variables</span>
           {count > 0 && (
-            <span className="text-xs text-[#888888] font-mono">({count})</span>
+            <span className="text-xs text-[var(--text-muted)] font-mono">({count})</span>
           )}
         </div>
       </button>
 
       {/* Body */}
       {!collapsed && (
-        <div className="border-t border-[#2a2a2a] px-4 py-3 space-y-2">
+        <div className="border-t border-[var(--border-muted)] px-4 py-3 space-y-2">
           {!isControlled && (
-            <p className="text-[11px] text-[var(--text-faint)]">
+            <p className="text-xs text-[var(--text-faint)]">
               Stored locally in this browser only — shared across sessions, never synced to your computers or the server.
             </p>
           )}
           {/* Existing vars */}
           {sortedKeys.map((key) => (
             <div key={key} className="env-row">
-              <span className="font-mono text-xs text-[#00ff88] truncate" title={key}>
+              <span className="font-mono text-xs text-[var(--accent)] truncate" title={key}>
                 {key}
               </span>
               <div className="min-w-0 flex items-center">
@@ -478,14 +478,14 @@ export default function EnvVarsEditor({ value: controlledValue, onChange: contro
           ))}
 
           {/* Add new row */}
-          <div className="env-new flex items-center gap-2 pt-2 border-t border-[#1a1a1a]">
+          <div className="env-new flex items-center gap-2 pt-2 border-t border-[var(--border-muted)]">
             <VarNameCombobox value={newName} onChange={setNewName} existingKeys={existingKeys} />
             <input
               type="text"
               value={newValue}
               onChange={(e) => setNewValue(e.target.value)}
               placeholder="Value..."
-              className="flex-1 min-w-0 bg-[#0a0a0a] border border-[#2a2a2a] rounded px-3 py-2 text-sm text-[#e0e0e0] font-mono focus:outline-none focus:border-[#00ff88] placeholder:text-[#555]"
+              className="flex-1 min-w-0 bg-[var(--bg-base)] border border-[var(--border-muted)] rounded px-3 py-2 text-sm text-[var(--text-primary)] font-mono focus:outline-none focus:border-[var(--accent)] placeholder:text-[var(--text-muted)]"
               onKeyDown={(e) => {
                 if (e.key === "Enter") handleAdd();
               }}
@@ -494,14 +494,14 @@ export default function EnvVarsEditor({ value: controlledValue, onChange: contro
               type="button"
               onClick={handleAdd}
               disabled={!newName.trim() || !newValue.trim()}
-              className="touch-size shrink-0 px-3 py-2 rounded text-sm font-bold bg-[#00ff88] text-[#0a0a0a] disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer hover:brightness-110 transition-all"
+              className="touch-size shrink-0 px-3 py-2 rounded text-sm font-bold bg-[var(--accent)] text-[var(--on-accent)] disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer hover:brightness-110 transition-all"
             >
               Add
             </button>
           </div>
 
           {count === 0 && (
-            <p className="text-xs text-[#444] pt-1">
+            <p className="text-xs text-[var(--text-muted)] pt-1">
               No environment variables configured. Select or type a variable name above to get started.
             </p>
           )}

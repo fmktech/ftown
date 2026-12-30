@@ -10,8 +10,8 @@ const dir = process.argv[2] ?? ".next";
 const LIMITS = { "/workspace/connect/page": 640, "/local/page": 580 }, MAP_LIMIT = 60;
 const pages = JSON.parse(readFileSync(join(dir, "app-build-manifest.json"), "utf8")).pages;
 const read = file => readFileSync(join(dir, file)), packed = file => gzipSync(read(file), { level: 9 }).length / 1000;
-/** Every class name of the map begins with this. */
-const ofMap = file => read(file).includes("m2-");
+/** Every class name of the map begins with "m2-". The colours "--m2-" belong to every window. */
+const ofMap = file => /(?<![\w-])m2-[a-z]/.test(read(file));
 let wrong = false;
 const say = (good, text) => { console.log(`${good ? "ok   " : "WRONG"} ${text}`); if (!good) wrong = true; };
 

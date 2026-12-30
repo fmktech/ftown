@@ -25,7 +25,7 @@ function show(first: { hidden?: boolean; phone?: boolean; inboxOpen?: boolean } 
     const demo = smallDemo(); change?.(demo);
     const input = demoInput(demo, []), inbox = { entries: input.inbox as InboxEntry[], onDismiss, onReply, onAnswer, onClose: onCloseInbox, onOpenSession: () => {} };
     return <AttentionDraftsProvider><textarea aria-label="Terminal input" />
-      <MapPage model={buildMapModel(input)} actions={actions} look="light" hidden={hidden} phone={phone} menu={menu} onAllWorkers={onAllWorkers} inboxOpen={inboxOpen} inbox={<InboxPanel {...inbox} />} onSearch={onSearch} notes={inbox} surface={surface} />
+      <MapPage model={buildMapModel(input)} actions={actions} hidden={hidden} phone={phone} menu={menu} onAllWorkers={onAllWorkers} inboxOpen={inboxOpen} inbox={<InboxPanel {...inbox} />} onSearch={onSearch} notes={inbox} surface={surface} />
     </AttentionDraftsProvider>;
   };
   const view = render(at(first));
@@ -160,7 +160,7 @@ describe("those who wait in hidden projects", () => {
   function start(phone: boolean, names: string[]) {
     const surface = createRef<SurfaceHandle>(), inbox = { entries: [], onDismiss, onReply, onAnswer, onClose: onCloseInbox, onOpenSession: () => {} };
     const at = (hidden: readonly string[], covered = false) => <AttentionDraftsProvider><textarea aria-label="Elsewhere" /><MapPage model={buildMapModel({ ...demoInput(smallDemo()), projects: every.filter(({ name }) => !hidden.includes(name)), hidden: every.filter(({ name }) => hidden.includes(name)) })}
-      actions={actions} look="light" hidden={covered} phone={phone} menu={menu} onAllWorkers={onAllWorkers} inboxOpen={false} onSearch={onSearch} notes={inbox} surface={surface} /></AttentionDraftsProvider>;
+      actions={actions} hidden={covered} phone={phone} menu={menu} onAllWorkers={onAllWorkers} inboxOpen={false} onSearch={onSearch} notes={inbox} surface={surface} /></AttentionDraftsProvider>;
     const view = render(at(names)), asked = () => vi.mocked(actions.showProjects).mock.lastCall?.[0];
     return { asked, arrive: (covered = false) => view.rerender(at(names.filter(name => !asked()?.includes(name)), covered)) };
   }

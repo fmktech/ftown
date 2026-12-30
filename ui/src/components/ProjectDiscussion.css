@@ -12,7 +12,7 @@
   height: 100%;
   min-height: 0;
   color: var(--text-primary);
-  background: var(--bg-base);
+  background: var(--bg-void);
 }
 .discussion-rail {
   min-width: 0;
@@ -31,7 +31,7 @@
   margin: 0 4px 13px;
 }
 .discussion-rail h3, .discussion-rail summary {
-  font: 600 11px/1.5 var(--font-mono);
+  font: 600 12px/1.5 var(--font-mono);
   color: var(--text-muted);
 }
 .discussion-rail h3 { text-transform: uppercase; letter-spacing: .08em; }
@@ -55,8 +55,8 @@
 .discussion-channel span:first-child { font: 15px/1 var(--font-mono); color: var(--text-muted); }
 .discussion-channel span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .discussion-channel:hover { background: var(--bg-hover); color: var(--text-primary); }
-.discussion-channel[aria-pressed="true"] { background: #1a3027; border-color: #335245; color: #b5f1d4; }
-.discussion-channel[aria-pressed="true"] span:first-child { color: #81d7a9; }
+.discussion-channel[aria-pressed="true"] { background: var(--accent-dim); border-color: var(--accent); color: var(--text-primary); }
+.discussion-channel[aria-pressed="true"] span:first-child { color: var(--accent); }
 .discussion-pane {
   overflow: auto;
   min-width: 0;
@@ -101,8 +101,8 @@
   color: var(--text-secondary);
 }
 :is(.project-discussion, .discussion-dialog) .btn-ghost:hover:enabled { border-color: var(--text-muted); background: var(--bg-hover); color: var(--text-primary); }
-:is(.project-discussion, .discussion-dialog) .btn-accent { background: #91e9bd; color: #09251b; }
-:is(.project-discussion, .discussion-dialog) .btn-accent:hover:enabled { background: #b2f3d2; box-shadow: none; }
+:is(.project-discussion, .discussion-dialog) .btn-accent { background: var(--accent); color: var(--on-accent); }
+:is(.project-discussion, .discussion-dialog) .btn-accent:hover:enabled { background: color-mix(in srgb, var(--accent) 88%, var(--text-primary)); box-shadow: none; }
 :is(.project-discussion, .discussion-dialog) button:disabled { cursor: not-allowed; opacity: .5; }
 .project-discussion .discussion-icon-button { width: 32px; padding: 0; }
 .discussion-notice { width: fit-content; margin-block: 8px 12px; font: 12px/1.5 var(--font-mono); color: var(--text-secondary); }
@@ -147,7 +147,7 @@
   align-items: baseline;
   gap: 2px 8px;
   color: var(--text-muted);
-  font: 11px/1.55 var(--font-mono);
+  font: 12px/1.55 var(--font-mono);
   overflow-wrap: anywhere;
 }
 .discussion-byline > :not(:first-child)::before { content: "·"; margin-right: 8px; color: var(--text-muted); }

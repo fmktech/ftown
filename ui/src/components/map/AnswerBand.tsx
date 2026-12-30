@@ -13,7 +13,6 @@ export interface AnswerBandProps {
   sessionId: string;
   /** What is open of this agent, most urgent first; also what is first with its manager. */
   entries: readonly InboxEntry[];
-  look: "light" | "dark";
   describeClosed?: DescribeClosed;
   onDismiss: (entry: InboxEntry) => Promise<void>;
   onReply: (entry: InboxEntry, message: string) => Promise<void>;
@@ -32,7 +31,7 @@ export interface AnswerBandProps {
  * The open question of the agent in the terminal: one line below it. It opens only when asked, and then lies over the terminal,
  * so that neither what is typed nor the size of the terminal changes. Shown again for another agent it is one line.
  */
-export function AnswerBand({ sessionId, entries, look, describeClosed, onDismiss, onReply, onAnswer, waits, hold, asked = 0, onTerminal }: AnswerBandProps) {
+export function AnswerBand({ sessionId, entries, describeClosed, onDismiss, onReply, onAnswer, waits, hold, asked = 0, onTerminal }: AnswerBandProps) {
   const { kept, onDraft } = useKeptDrafts(entries, describeClosed);
   const all = [...entries, ...kept.filter(entry => entry.session.id === sessionId)];
   // By the item and not by the agent: when it is gone the line is folded, and the next question does not open by itself.
@@ -66,15 +65,15 @@ export function AnswerBand({ sessionId, entries, look, describeClosed, onDismiss
   const now = result?.sessionId === sessionId ? result.message : null, before = useRef(now);
   if (!hold) before.current = now;
   const said = hold ? before.current : now;
-  const only = said ? <div className="m2 m2-band-host" data-look={look}><p className="m2-band-result" role="status">{said}</p></div> : null;
+  const only = said ? <div className="m2 m2-band-host"><p className="m2-band-result" role="status">{said}</p></div> : null;
   // Text somebody began is kept here, though its question is closed: then the line stands already, and goes only when they are done with it.
   if (hold === "none" && all.length === entries.length) return only;
   // It was answered elsewhere while somebody types here.
-  if (hold && !entry && !waits) return <section className="m2 m2-band-host" data-look={look} aria-label="Closed">
+  if (hold && !entry && !waits) return <section className="m2 m2-band-host" aria-label="Closed">
     {said && <p className="m2-band-result" role="status">{said}</p>}
     <div className="m2-band" data-kind="parent"><p className="m2-band-text">This is closed.</p></div>
   </section>;
-  if (!entry && waits) return <section className="m2 m2-band-host" data-look={look} aria-label={`Open ${waits.kind}`}>
+  if (!entry && waits) return <section className="m2 m2-band-host" aria-label={`Open ${waits.kind}`}>
     {said && <p className="m2-band-result" role="status">{said}</p>}
     <div className="m2-band" data-kind={waits.kind}><Mark state={waits.kind === "review" ? "review" : "asks"} /><p className="m2-band-text" title={waits.text}>{waits.text}</p>
       <button type="button" className="m2-button m2-band-open" aria-label={`Dismiss the ${waits.kind}`} onClick={() => { waits.onDismiss(); onTerminal(); }}>Dismiss</button></div>
@@ -87,7 +86,7 @@ export function AnswerBand({ sessionId, entries, look, describeClosed, onDismiss
   /** The item can be gone before the answer to the sending arrives, or a moment after it. If it stays, what happens to it later is not the person's doing. */
   const own = async <T,>(doing: Promise<T>) => { ownUntil.current = Infinity; try { const done = await doing; if (ownUntil.current) ownUntil.current = Date.now() + OWN_MS; return done; } catch (failure) { ownUntil.current = 0; throw failure; } };
   return (
-    <section ref={band} tabIndex={-1} className="m2 m2-band-host" data-look={look} data-writing={(open && writing === itemKey) || undefined} aria-label={question ? "Open question" : "Open message"}
+    <section ref={band} tabIndex={-1} className="m2 m2-band-host" data-writing={(open && writing === itemKey) || undefined} aria-label={question ? "Open question" : "Open message"}
       onBlur={event => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) hadFocus.current = false; }}
       onKeyDown={event => { if (open && event.key === "Escape" && !event.nativeEvent.isComposing) { event.stopPropagation(); fold(); } }}>
       {said && <p className="m2-band-result" role="status">{said}</p>}

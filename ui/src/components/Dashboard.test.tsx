@@ -2883,6 +2883,15 @@ describe("the map as the page", () => {
     await screen.findByRole("button", { name: /^One, / }, { timeout: 10_000 });
     expect(screen.queryByText("Loading the map…")).toBeNull();
   });
+  it("follows the device from the first moment, also while the map's code is on its way, and is dark with today's page", async () => {
+    const look = () => document.documentElement.dataset.look; onTestFinished(() => { delete document.documentElement.dataset.look; });
+    useLayout("wide"); localStorage.setItem("ftown:map2:user", "true"); state.sessions = [session("one", "One")];
+    dashboard();
+    expect(screen.getByText("Loading the map…")).toBeTruthy(); expect(look()).toBeUndefined();
+    await screen.findByRole("button", { name: /^One, / }, { timeout: 10_000 }); expect(look()).toBeUndefined();
+    fireEvent.click(screen.getByRole("button", { name: "Menu" })); fireEvent.click(await screen.findByRole("button", { name: "Classic view" }));
+    expect(screen.getByRole("button", { name: "Create a new session" })).toBeTruthy(); expect(look()).toBe("dark");
+  });
   it("says nothing of the map on today's page", () => { dashboard(); expect(screen.queryByText("Loading the map…")).toBeNull(); });
   it("shows the map's own number in the title, and today's again after switching it off", async () => {
     useLayout("wide");

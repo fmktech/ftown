@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "@/app/globals.css";
 import { AttentionDraftsProvider } from "../../AttentionDrafts";
@@ -21,6 +21,7 @@ function troubled(entry: InboxEntry): InboxEntry {
 
 function Preview() {
   const [look, setLook] = useState<"light" | "dark">(wanted.get("look") === "dark" ? "dark" : "light"), [many, setMany] = useState(wanted.has("many")), [unfolded, setUnfolded] = useState<Set<string>>(() => new Set(wanted.get("open")?.split(",") ?? [])), [said, setSaid] = useState(""), [boards, setBoards] = useState(!wanted.has("quiet")), [talks, setTalks] = useState(!wanted.has("quiet"));
+  useEffect(() => { document.documentElement.dataset.look = look; }, [look]);
   const [back, setBack] = useState(false), surface = useRef<SurfaceHandle>(null), demo = useMemo(() => many ? largeDemo() : smallDemo(), [many]);
   const [closed, setClosed] = useState<string[]>([]), input = useMemo(() => { const all = demoInput(demo, [...unfolded]); const inbox = all.inbox.filter(entry => !closed.includes(entry.session.id)); return { ...all, glance: demoGlance({ boards, talks }), inbox: wanted.has("trouble") ? inbox.map(troubled) : inbox }; }, [demo, unfolded, closed, boards, talks]);
   const model = useMemo(() => {
@@ -39,7 +40,7 @@ function Preview() {
   }), []);
   const other = (name: string) => () => say(name);
   return <div className="flex" style={{ position: "fixed", inset: 0 }}>
-    <MapPage key={String(many)} model={model} actions={actions} look={look} phone={innerWidth < 768} surface={surface} inboxOpen={false} inbox={null} onSearch={() => say("Search")} notes={{ entries: input.inbox, onReply: async () => {},
+    <MapPage key={String(many)} model={model} actions={actions} phone={innerWidth < 768} surface={surface} inboxOpen={false} inbox={null} onSearch={() => say("Search")} notes={{ entries: input.inbox, onReply: async () => {},
         onDismiss: async entry => { if (wanted.has("trouble")) throw new Error("Not connected to the computer. Try again."); setClosed(now => [...now, entry.session.id]); }, onAnswer: async entry => { if (wanted.has("trouble")) return { ok: false, message: "The computer that runs this session is not ready to answer. Try again in a moment." }; setClosed(now => [...now, entry.session.id]); return { ok: true, message: `Answer delivered to ${entry.session.name}.` }; } }}
       onAllWorkers={shown => setUnfolded(new Set(shown ? demo.sessions.flatMap(session => session.parentSessionId ?? []) : []))}
       menu={{ boards, talks, computers: 4, offline: 1, updates: 1, hiddenProjects: ["Orchard"], leaveLabel: "Return to computers", settings: null, actions: { openComputers: other("Computers"), openSkills: other("Skills"), openSecurity: other("Security"), newProject: other("New project"), connectComputer: other("Connect a computer"), showProject: other("Shows the project"), toggleBoards: () => setBoards(now => !now), toggleTalks: () => setTalks(now => !now), openList: other("Classic view"), leave: other("Return to computers") } }} />

@@ -27,7 +27,7 @@ export function TodayHeader({ c, onMap }: { c: DashboardController; onMap: () =>
   } = c;
   return (
     <header
-      className="page-header shrink-0 flex items-center justify-between"
+      className="page-header classic-type shrink-0 flex items-center justify-between"
       style={{
         position: "relative", zIndex: 40,
         height: "calc(44px + var(--safe-top))",
@@ -185,9 +185,9 @@ export function TodayHeader({ c, onMap }: { c: DashboardController; onMap: () =>
               width: 24,
               height: 24,
               borderRadius: "50%",
-              background: "#444",
+              background: "var(--bg-hover)",
               border: "1px solid var(--border-muted)",
-              color: "#fff",
+              color: "var(--text-primary)",
               fontSize: 10,
               fontFamily: "var(--font-mono)",
               fontWeight: 700,
@@ -221,7 +221,7 @@ export function TodayHeader({ c, onMap }: { c: DashboardController; onMap: () =>
                 background: "var(--bg-elevated)",
                 border: "1px solid var(--border-muted)",
                 borderRadius: 6,
-                boxShadow: "0 4px 12px rgba(0,0,0,0.4)",
+                boxShadow: "var(--shadow-md)",
                 padding: "4px 0",
                 minWidth: 160,
                 zIndex: 100,
@@ -264,7 +264,7 @@ export function TodayHeader({ c, onMap }: { c: DashboardController; onMap: () =>
                 }}
                 onMouseEnter={(e) => {
                   e.currentTarget.style.color = "var(--status-error)";
-                  e.currentTarget.style.background = "rgba(255,255,255,0.03)";
+                  e.currentTarget.style.background = "var(--bg-hover)";
                 }}
                 onMouseLeave={(e) => {
                   e.currentTarget.style.color = "var(--text-faint)";

@@ -236,7 +236,7 @@ export const MobileControlBar = forwardRef<MobileControlBarHandle, MobileControl
               </button>
               <button
                 className="mobile-ctrl-btn"
-                style={{ ...keyButtonStyle, background: "var(--accent)", border: "1px solid var(--accent)", color: "var(--bg-void)" }}
+                style={{ ...keyButtonStyle, background: "var(--accent)", border: "1px solid var(--accent)", color: "var(--on-accent)" }}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={(e) => { e.preventDefault(); sendFallback(); }}
               >
@@ -269,7 +269,7 @@ export const MobileControlBar = forwardRef<MobileControlBarHandle, MobileControl
               <button
                 className="mobile-ctrl-btn"
                 aria-label="Show keyboard"
-                style={{ ...keyButtonStyle, background: "var(--accent)", border: "1px solid var(--accent)", color: "var(--bg-void)", fontSize: 16, fontWeight: 700 }}
+                style={{ ...keyButtonStyle, background: "var(--accent)", border: "1px solid var(--accent)", color: "var(--on-accent)", fontSize: 16, fontWeight: 700 }}
                 onTouchEnd={(e) => { e.preventDefault(); focusInput(); }}
                 onClick={(e) => { e.preventDefault(); focusInput(); }}
               >

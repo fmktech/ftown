@@ -135,7 +135,7 @@ export function CloudConnectionNotice(props: Props) {
           <button className="btn-ghost" onClick={() => { setPinned(false); setHover(false); }}>Close</button>
         </div>
         <p>Times below are UTC. WebSocket failure alone cannot identify an ISP problem.</p>
-        <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", fontSize: 11 }}>{getConnectionHistory().slice(-20).map((entry) => `${entry.at} ${entry.event} ${JSON.stringify(entry.details)}`).join("\n")}</pre>
+        <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", fontSize: 12 }}>{getConnectionHistory().slice(-20).map((entry) => `${entry.at} ${entry.event} ${JSON.stringify(entry.details)}`).join("\n")}</pre>
       </div>}
       {details && <ConnectionDiagnostics {...props} onDismiss={() => setDetails(false)} />}
     </div>

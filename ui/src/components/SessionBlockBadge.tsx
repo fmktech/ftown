@@ -42,7 +42,7 @@ export function SessionBlockBadge({ block }: { block: SessionBlock }) {
       title={block.resetAt ? `${text} (${block.resetAt})` : text}
       style={{
         flexShrink: 0,
-        fontSize: 10,
+        fontSize: 12,
         lineHeight: 1.3,
         fontWeight: 600,
         letterSpacing: 0.2,
@@ -104,11 +104,12 @@ export function HandoffDialog({
     >
       <form
         role="dialog"
+        className="window"
         aria-modal="true"
         aria-label="Hand off session"
         onMouseDown={(event) => event.stopPropagation()}
         onSubmit={(event) => { void submit(event); }}
-        style={{ width: "min(28rem, calc(100vw - 24px))", maxHeight: "min(100vh - 24px, var(--free-height))", overflow: "auto", background: "var(--bg-elevated, var(--bg-base))", color: "var(--text-primary)", border: "1px solid var(--border-subtle)", borderRadius: 10, padding: 16, display: "flex", flexDirection: "column", gap: 12 }}
+        style={{ width: "min(28rem, calc(100vw - 24px))", maxHeight: "min(100vh - 24px, var(--free-height))", overflow: "auto", background: "var(--bg-base)", color: "var(--text-primary)", padding: 16, display: "flex", flexDirection: "column", gap: 12 }}
       >
         <div style={{ fontSize: 14, fontWeight: 600 }}>Hand off {sessionName}</div>
         <p style={{ margin: 0, fontSize: 12, color: "var(--text-muted)" }}>

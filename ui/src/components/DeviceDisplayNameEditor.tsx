@@ -25,7 +25,7 @@ export function DeviceDisplayNameEditor({ target, label, customName, disabledRea
   }
   if (variant === "inline") return <div className="min-w-0" {...(editing ? { "data-browser-name-editing": "" } : {})}>
     {!editing ? <div className="flex min-w-0 items-center gap-1">
-      <span className="min-w-0 break-words text-[10px] font-semibold sm:text-xs [overflow-wrap:anywhere]">{label}</span>
+      <span className="min-w-0 break-words text-xs font-semibold sm:text-xs [overflow-wrap:anywhere]">{label}</span>
       <button ref={pencilRef} type="button" className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] sm:min-h-8 sm:min-w-8" aria-label={`Rename ${label}`} aria-describedby={disabledReason ? reasonId : undefined} title={disabledReason ?? `Rename ${label}`} disabled={!!disabledReason || saving} onClick={() => { setValue(customName ?? label); setStatus(""); setEditing(true); }}>
         <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="m4 20 4-.8L19 8.2a2.3 2.3 0 0 0-3.2-3.2L4.8 16zM14.5 6.3l3.2 3.2"/></svg>
       </button>

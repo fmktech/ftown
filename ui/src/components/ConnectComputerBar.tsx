@@ -44,11 +44,11 @@ export function ConnectComputerBar({ c, onClose }: { c: DashboardController; /**
           background: "var(--bg-surface)",
         }}
       >
-        <div className="mb-2" style={{ fontSize: 11, color: "var(--text-muted)" }}>
+        <div className="mb-2" style={{ fontSize: 12, color: "var(--text-muted)" }}>
           Connect a computer:{onClose && <button type="button" className="btn-ghost float-right min-h-11" onClick={onClose}>Close</button>}
         </div>
         <div className="flex items-center justify-between mb-2">
-          <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
+          <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
             1. First time on this computer — install and start
           </span>
           <button
@@ -63,7 +63,7 @@ export function ConnectComputerBar({ c, onClose }: { c: DashboardController; /**
         <code
           style={{
             display: "block",
-            fontSize: 11,
+            fontSize: 12,
             color: "var(--text-muted)",
             background: "var(--bg-void)",
             border: "1px solid var(--border-subtle)",
@@ -75,11 +75,11 @@ export function ConnectComputerBar({ c, onClose }: { c: DashboardController; /**
         >
           {connectCommand}
         </code>
-        <div style={{ fontSize: 10, color: "var(--text-muted)", marginTop: 6 }}>
+        <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 6 }}>
           Setup copies ftown into ~/.ftown and adds the ftown command to your PATH.
         </div>
         <div className="flex items-center justify-between mb-2" style={{ marginTop: 12 }}>
-          <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
+          <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
             2. Every start after that
           </span>
           <button
@@ -94,7 +94,7 @@ export function ConnectComputerBar({ c, onClose }: { c: DashboardController; /**
         <code
           style={{
             display: "block",
-            fontSize: 11,
+            fontSize: 12,
             color: "var(--text-muted)",
             background: "var(--bg-void)",
             border: "1px solid var(--border-subtle)",
@@ -106,10 +106,10 @@ export function ConnectComputerBar({ c, onClose }: { c: DashboardController; /**
         >
           {startCommand}
         </code>
-        <div style={{ fontSize: 10, color: "var(--text-muted)", marginTop: 6 }}>
+        <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 6 }}>
           Use this instead of npx — the installed copy is what lets ftown install updates from this dashboard. Open a new terminal if ftown isn't found.
         </div>
-        <div style={{ fontSize: 10, color: "var(--text-muted)", marginTop: 6 }}>
+        <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 6 }}>
           After the first start, approve the computer here:{" "}
           <a href="/pair" style={{ color: "var(--accent)" }}>
             Approve a device

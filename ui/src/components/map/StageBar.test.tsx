@@ -11,7 +11,7 @@ const session = { id: "s1", bridgeId: "b1", pullRequestUrl: "https://github.com/
 const tile: MapTile = { session, project: "Lantern", name: "Search page", state: "working", stateText: "working, 3 of 4", sentence: "Writing the tests", progress: { done: 3, total: 4 }, computer: { id: "b1", name: "Heron", path: "relay" }, children: [], below: [], unfolded: false, notes: [] };
 function show(change: Partial<MapTile> = {}, props: Partial<StageBarProps> = {}) {
   const actions = { openAgentMenu: vi.fn(), openComputers: vi.fn(), openPreview: vi.fn(), openReview: vi.fn() }, onBack = vi.fn(), onSplit = vi.fn();
-  const { container } = render(<StageBar tile={{ ...tile, ...change }} color={2} look="light" now={{ connection: "Encrypted relay", problem: null, tokens: "184.0K in · 21.4K out" }} actions={actions} onBack={onBack} onSplit={onSplit} {...props} />);
+  const { container } = render(<StageBar tile={{ ...tile, ...change }} color={2} now={{ connection: "Encrypted relay", problem: null, tokens: "184.0K in · 21.4K out" }} actions={actions} onBack={onBack} onSplit={onSplit} {...props} />);
   return { actions, onBack, onSplit, container, press: (name: string) => fireEvent.click(screen.getByRole("button", { name })) };
 }
 const names = () => screen.getAllByRole("button").map(button => button.getAttribute("aria-label"));
@@ -91,7 +91,7 @@ it.each([["checking", "Checking connection"], ["reconnecting", "Reconnecting"]] 
 });
 
 it("lets the inbox come and go left of the computer, and the keyboard stays where it is", () => {
-  const bar = (count: number) => <StageBar tile={tile} color={2} look="light" now={{ connection: null, problem: null, tokens: null }} onBack={() => {}} others={{ count, onOpen: () => {} }}
+  const bar = (count: number) => <StageBar tile={tile} color={2} now={{ connection: null, problem: null, tokens: null }} onBack={() => {}} others={{ count, onOpen: () => {} }}
     elsewhere={{ text: "Moss is offline", detail: "Moss is offline." }} actions={{ openAgentMenu: vi.fn(), openComputers: vi.fn(), openPreview: vi.fn(), openReview: vi.fn() }} />;
   const { rerender } = render(bar(0)), computer = screen.getByRole("button", { name: "Heron, Encrypted relay" }); computer.focus();
   const right = ["Heron, Encrypted relay", "Preview", "Pull request", "More about Search page"];

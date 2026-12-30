@@ -219,7 +219,7 @@ function WholeMap({ c, view, hidden, inbox }: MapFaceProps) {
   }), []);
   const allWorkers = useCallback((shown: boolean) => setUnfolded(shown ? new Set(now.current.c.sessions.flatMap(session => session.parentSessionId ?? [])) : new Set()), [setUnfolded]);
 
-  const look = useDark() ? "dark" : "light", bars = useState(() => [createLive<BarProps>(), createLive<BarProps>()])[0], bands = useState(() => [createLive<AnswerBandProps>(), createLive<AnswerBandProps>()])[0], { setFrame } = view;
+  const bars = useState(() => [createLive<BarProps>(), createLive<BarProps>()])[0], bands = useState(() => [createLive<AnswerBandProps>(), createLive<AnswerBandProps>()])[0], { setFrame } = view;
   const { turnOff } = view;
   useLayoutEffect(() => {
     const net = (part: ReactNode) => <Net onError={() => turnOff("stopped")}>{part}</Net>;
@@ -239,10 +239,10 @@ function WholeMap({ c, view, hidden, inbox }: MapFaceProps) {
       if (!side.typing || kept.id !== id) lines.current[place] = { id, line };
       const hold = side.typing ? lines.current[place].line ? "line" as const : "none" as const : undefined, count = asked.filter(entry => !isWithParent(entry.notice)).length || (waits ? 1 : 0);
       // The map behind a terminal is drawn anew only now and then: what the agent has comes from the page.
-      bars[place].set(tile && { tile: side.selectedSession ? { ...tile, session: side.selectedSession } : tile, look, actions, color: colors.get(tile.project) ?? 0, ...(first && { onBack: toMap, others: { count: others, onOpen: actions.openInbox }, elsewhere: elsewhere(c, tile.session.bridgeId) }),
+      bars[place].set(tile && { tile: side.selectedSession ? { ...tile, session: side.selectedSession } : tile, actions, color: colors.get(tile.project) ?? 0, ...(first && { onBack: toMap, others: { count: others, onOpen: actions.openInbox }, elsewhere: elsewhere(c, tile.session.bridgeId) }),
         previewNew: side.previewNew, overview: side.overviewOffer, ...(hold === "none" && count > 0 && { own: { count, onOpen: () => { side.releaseTyping(); setAskedLine(before => before.map((count, at) => at === place ? count + 1 : count)); } } }),
         relaunch: own?.relaunchLabel ? { label: own.relaunchWaits ? `${own.relaunchLabel}. ${WAITS_FOR_STOP}` : own.relaunchLabel, run: own.onRelaunch, disabled: own.offline } : undefined, ...(c.pair && { keys: place === active, onClose: () => c.closeSide(place) }), ...(c.canBeside && { onSplit: () => openSessionJump(true) }) });
-      bands[place].set(id ? { sessionId: id, entries: asked, look, hold, asked: askedLine[place], ...(waits && { waits: { kind: waits.kind as "review" | "question", text: waits.text, onDismiss: () => actions.dismissNotes([waits]) } }), describeClosed: c.describeClosed, onDismiss: inbox.onDismiss, onReply: inbox.onReply, onAnswer: inbox.onAnswer,
+      bands[place].set(id ? { sessionId: id, entries: asked, hold, asked: askedLine[place], ...(waits && { waits: { kind: waits.kind as "review" | "question", text: waits.text, onDismiss: () => actions.dismissNotes([waits]) } }), describeClosed: c.describeClosed, onDismiss: inbox.onDismiss, onReply: inbox.onReply, onAnswer: inbox.onAnswer,
         onTerminal: () => { if (isDesktop) side.terminalRef.current?.focus(); /* On a phone that would raise the keyboard. */ } } : undefined);
     }
   });
@@ -263,16 +263,16 @@ function WholeMap({ c, view, hidden, inbox }: MapFaceProps) {
 
   return <>
     <NoStart.Provider value={c.hasBridges ? null : c.connecting ? "Still connecting to your computers." : "No computer is connected. Start ftown on one first."}>
-    <MapPage model={model} actions={actions} look={look} hidden={hidden} phone={!isDesktop} page={page} surface={surface} camera={camera} onCamera={keepCamera} last={selectedSessionId ?? undefined} about={<>{!c.workspaceComputers && <Line c={c} />}{newsLine}{wanted && <p role="status" className="m2-nothing">Opening the agent that was open…</p>}<ListsNotThere c={c} />{!hidden && offerLine}{!hidden && goneLine}{!hidden && reviews.line}{!hidden && justHidden !== null && <HiddenNow name={justHidden} onUndo={() => projectGroups.setProjectsHidden([justHidden], false)} onClose={() => setJustHidden(null)} />}</>} empty={empty}
+    <MapPage model={model} actions={actions} hidden={hidden} phone={!isDesktop} page={page} surface={surface} camera={camera} onCamera={keepCamera} last={selectedSessionId ?? undefined} about={<>{!c.workspaceComputers && <Line c={c} />}{newsLine}{wanted && <p role="status" className="m2-nothing">Opening the agent that was open…</p>}<ListsNotThere c={c} />{!hidden && offerLine}{!hidden && goneLine}{!hidden && reviews.line}{!hidden && justHidden !== null && <HiddenNow name={justHidden} onUndo={() => projectGroups.setProjectsHidden([justHidden], false)} onClose={() => setJustHidden(null)} />}</>} empty={empty}
       notes={inbox} onSearch={openSessionJump} onAllWorkers={allWorkers} inboxOpen={c.inboxOpen}
       menu={{ ...glances, computers: c.computerCount, offline: Math.max(0, c.computerCount - (c.workspaceComputers || c.connectionStatus === "connected" ? c.onlineComputers : c.directlyReachableBridgeIds.size)), updates: c.updateIds.filter(id => c.updates.get(id).status?.availability === "available").length,
         hiddenProjects, leaveLabel: c.leaveLabel,
         settings: <><CopyModeSetting clipboard={c.sessionClipboard} className="min-h-11" /><CopyStartDetails /></>, actions: c.localMode ? { ...menuActions, connectComputer: undefined } : menuActions }} />
     </NoStart.Provider>
     {/* In one place over map and terminal: when the open agent goes, the map comes, and a field in the inbox stays the same field. */}
-    {c.inboxOpen && <div className="m2 m2-over-terminal" data-look={look}><InboxPanel {...inbox} onClose={hidden ? closeInbox : inbox.onClose} /></div>}
-    {hidden && (offerLine || goneLine || reviews.line) && <div className="m2 m2-over-terminal" data-look={look}><div className="m2-about m2-today">{offerLine}{goneLine}{reviews.line}</div></div>}
-    {c.replacing && <AskFirst key={c.replacing.standing} c={c} asked={c.replacing} look={look} onKeep={() => { c.setReplacing(null); requestAnimationFrame(() => keyboardTo(active)); }} />}
+    {c.inboxOpen && <div className="m2 m2-over-terminal"><InboxPanel {...inbox} onClose={hidden ? closeInbox : inbox.onClose} /></div>}
+    {hidden && (offerLine || goneLine || reviews.line) && <div className="m2 m2-over-terminal"><div className="m2-about m2-today">{offerLine}{goneLine}{reviews.line}</div></div>}
+    {c.replacing && <AskFirst key={c.replacing.standing} c={c} asked={c.replacing} onKeep={() => { c.setReplacing(null); requestAnimationFrame(() => keyboardTo(active)); }} />}
     {projectMenu && (() => {
       const { project, anchor } = projectMenu, { visibleProjects, reorderProject, setProjectsHidden } = projectGroups, at = visibleProjects.indexOf(project), before = visibleProjects[at - 1], after = visibleProjects[at + 1];
       return <ProjectMenu anchor={anchor} onClose={closeProjectMenu} onSettings={project ? () => dialogs.toggleSettings(project) : undefined}
@@ -331,14 +331,4 @@ function readCamera(key: string): Camera | undefined {
     const { x, y, zoom } = JSON.parse(localStorage.getItem(key) ?? "null") as Camera;
     return [x, y, zoom].every(Number.isFinite) && zoom >= 0.1 && zoom <= 1.5 && Math.max(Math.abs(x), Math.abs(y)) < 50_000 ? { x, y, zoom } : undefined;
   } catch { return undefined; }
-}
-
-function useDark(): boolean {
-  const [dark, setDark] = useState(() => window.matchMedia("(prefers-color-scheme: dark)").matches);
-  useEffect(() => {
-    const query = window.matchMedia("(prefers-color-scheme: dark)"), change = () => setDark(query.matches);
-    query.addEventListener("change", change);
-    return () => query.removeEventListener("change", change);
-  }, []);
-  return dark;
 }

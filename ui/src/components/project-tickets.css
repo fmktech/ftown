@@ -53,16 +53,16 @@
   flex: none;
   min-height: 32px;
   padding: 4px 12px;
-  border: 1px solid #76e5b2;
+  border: 2px solid var(--accent);
   border-radius: 6px;
-  background: #91e9bd;
-  color: #09251b;
+  background: var(--accent);
+  color: var(--on-accent);
   font: 650 13px var(--font-sans);
   cursor: pointer;
 }
 
-.ticket-primary:hover:enabled { background: #b2f3d2; }
-.ticket-primary:disabled { background: #23382e; color: #9db9aa; border-color: #365043; cursor: default; }
+.ticket-primary:hover:enabled { background: color-mix(in srgb, var(--accent) 88%, var(--text-primary)); }
+.ticket-primary:disabled { opacity: .45; cursor: default; }
 
 .ticket-board-scroll { position: relative; flex: 1; min-height: 6rem; overflow: auto; }
 
@@ -96,14 +96,14 @@
   flex: none;
   width: 9px;
   height: 9px;
-  border: 2px solid var(--stage-color, #a1acbc);
+  border: 2px solid var(--stage-color, var(--text-muted));
   border-radius: 50%;
 }
 
-:is(.ticket-lane, .ticket-stage-tag)[data-stage="In progress"] { --stage-color: #86b1fc; }
-:is(.ticket-lane, .ticket-stage-tag)[data-stage="Blocked"] { --stage-color: #f2a680; }
-:is(.ticket-lane, .ticket-stage-tag)[data-stage="Review"] { --stage-color: #bd9df6; }
-:is(.ticket-lane, .ticket-stage-tag)[data-stage="Done"] { --stage-color: #7bd8a6; }
+:is(.ticket-lane, .ticket-stage-tag)[data-stage="In progress"] { --stage-color: var(--m2-blue); }
+:is(.ticket-lane, .ticket-stage-tag)[data-stage="Blocked"] { --stage-color: var(--look-amber); }
+:is(.ticket-lane, .ticket-stage-tag)[data-stage="Review"] { --stage-color: var(--pr-merged); }
+:is(.ticket-lane, .ticket-stage-tag)[data-stage="Done"] { --stage-color: var(--m2-green); }
 :is(.ticket-lane, .ticket-stage-tag)[data-stage="Done"] .ticket-stage-mark { background: var(--stage-color); }
 :is(.ticket-lane, .ticket-stage-tag)[data-stage="In progress"] .ticket-stage-mark { background: linear-gradient(to right, var(--stage-color) 50%, transparent 50%); }
 
@@ -114,7 +114,7 @@
   background: var(--bg-overlay);
   color: var(--text-secondary);
   padding-inline: 5px;
-  font: 11px/17px var(--font-mono);
+  font: 12px/17px var(--font-mono);
   font-variant-numeric: tabular-nums;
 }
 
@@ -158,7 +158,7 @@
   margin-bottom: 6px;
   gap: 4px;
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: 12px;
   cursor: pointer;
 }
 .ticket-parent svg, .ticket-assignee svg { flex: none; }
@@ -180,7 +180,7 @@
   justify-content: space-between;
   margin-top: 13px;
   color: var(--text-secondary);
-  font: 11px/1.4 var(--font-mono);
+  font: 12px/1.4 var(--font-mono);
 }
 .ticket-assignee { min-width: 0; gap: 5px; }
 .ticket-comment-count { gap: 4px; }
@@ -243,7 +243,7 @@
   background: var(--bg-elevated);
   border-bottom: 1px solid var(--border-default);
 }
-.ticket-detail-context { max-width: 100%; color: var(--text-secondary); font: 11px var(--font-mono); }
+.ticket-detail-context { max-width: 100%; color: var(--text-secondary); font: 12px var(--font-mono); }
 .ticket-detail-context svg { flex: none; }
 .ticket-stage-tag { gap: 5px; overflow-wrap: anywhere; }
 .ticket-detail-header h2 { margin-top: 7px; font-size: 22px; font-weight: 650; line-height: 1.25; overflow-wrap: anywhere; }
@@ -269,7 +269,7 @@
 }
 textarea.ticket-input { resize: vertical; }
 .ticket-comment { margin-bottom: 6px; padding: 10px 12px; border-radius: 7px; background: var(--bg-elevated); font-size: 14px; }
-.ticket-comment-meta { flex-wrap: wrap; gap: 6px; margin-bottom: 4px; color: var(--text-secondary); font: 11px var(--font-mono); }
+.ticket-comment-meta { flex-wrap: wrap; gap: 6px; margin-bottom: 4px; color: var(--text-secondary); font: 12px var(--font-mono); }
 
 @container project-workspace (max-width: 39rem) {
   .ticket-board-compose { width: 100%; }
@@ -284,7 +284,7 @@ textarea.ticket-input { resize: vertical; }
 }
 
 @media (max-width: 767px), (pointer: coarse) {
-  .ticket-select, .ticket-start, .ticket-parent, .ticket-detail .btn-ghost, .ticket-sessions .btn-ghost { min-height: 44px; }
+  .ticket-primary, .ticket-select, .ticket-start, .ticket-parent, .ticket-detail .btn-ghost, .ticket-sessions .btn-ghost { min-height: 44px; }
   .ticket-start { width: 44px; }
   .ticket-detail :is(.ticket-close, .ticket-primary, .btn-danger, select, input:not([type="checkbox"], [type="radio"])) { min-height: 44px; }
   .ticket-detail .ticket-close { width: 44px; }

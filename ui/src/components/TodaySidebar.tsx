@@ -107,7 +107,7 @@ export function TodaySidebar({ c }: { c: DashboardController }) {
     <aside
       id="dashboard-sidebar"
       aria-hidden={!isDesktop && (inboxOpen || !!openBoard)}
-      className={`dashboard-sidebar shrink-0 flex-col ${mobileTab === "sessions" && !inboxOpen && !openBoard ? "flex" : "hidden"} md:flex`}
+      className={`dashboard-sidebar classic-type shrink-0 flex-col ${mobileTab === "sessions" && !inboxOpen && !openBoard ? "flex" : "hidden"} md:flex`}
       style={{
         "--dashboard-sidebar-width": `${sidebarCollapsed ? 60 : sidebarWidth}px`,
         borderRight: "1px solid var(--border-subtle)",

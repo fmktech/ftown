@@ -22,21 +22,19 @@ const menuButtonStyle = {
   background: "transparent",
   border: "none",
   cursor: "pointer",
-  fontFamily: "var(--font-mono)",
-  fontSize: 11,
+  fontSize: 14,
 };
 
 const contextMenuPanelStyle = {
   position: "fixed" as const,
   zIndex: 9999,
-  background: "var(--bg-elevated)",
-  border: "1px solid var(--border-muted)",
-  borderRadius: 6,
+  background: "var(--bg-surface)",
+  border: "3px solid var(--m2-border)",
+  borderRadius: "var(--radius-md)",
   padding: "4px 0",
   minWidth: 120,
-  boxShadow: "0 4px 12px rgba(0, 0, 0, 0.4)",
-  fontFamily: "var(--font-mono)",
-  fontSize: 11,
+  boxShadow: "0 5px 0 var(--m2-shadow)",
+  fontSize: 14,
 };
 
 function useDismissContextMenu(onClose: () => void, menuRef: React.RefObject<HTMLDivElement | null>): void {
@@ -113,7 +111,7 @@ function ContextMenuButton({
       role="menuitem"
       onClick={onClick}
       disabled={disabled}
-      className={`${largeOnMobile ? "min-h-11 text-sm md:min-h-0 md:text-[11px]" : ""} session-context-menu-item`}
+      className={`${largeOnMobile ? "min-h-11 text-sm md:min-h-0 md:text-xs" : ""} session-context-menu-item`}
       style={{
         ...menuButtonStyle,
         fontSize: largeOnMobile ? undefined : menuButtonStyle.fontSize,
@@ -223,7 +221,7 @@ function SessionContextMenu({
           rel="noopener noreferrer"
           aria-label={`Open pull request: PR #${pullRequest.number} in ${pullRequest.repository}: ${pullRequest.url}`}
           title={pullRequest.url}
-          className="min-h-11 text-sm md:min-h-0 md:text-[11px] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--accent)]"
+          className="min-h-11 text-sm md:min-h-0 md:text-xs focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--accent)]"
           style={{ ...menuButtonStyle, fontSize: undefined, color: "var(--accent)" }}
           onClick={(event) => { event.stopPropagation(); onClose(); }}
           onMouseEnter={(event) => { event.currentTarget.style.background = "var(--bg-hover)"; }}

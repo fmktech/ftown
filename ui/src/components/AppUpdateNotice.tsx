@@ -93,8 +93,8 @@ export function AppUpdateNotice({ reload = () => window.location.reload(), build
     <h2 id={titleId} className="text-base font-semibold">App update available</h2>
     <p id={descriptionId} className="mt-3 text-sm">A new version is ready. Reloading reconnects the terminal; unsent dialog input may be lost.</p>
     <div className="mt-4 flex flex-wrap justify-end gap-2">
-      <button ref={laterRef} type="button" className="min-h-11 rounded border border-[var(--border-muted)] px-3" onClick={later}>Later</button>
-      <button type="button" className="min-h-11 rounded bg-[var(--accent)] px-3 text-black" onClick={reload}>Reload</button>
+      <button ref={laterRef} type="button" className="btn-ghost min-h-11" onClick={later}>Later</button>
+      <button type="button" className="btn-accent min-h-11" onClick={reload}>Reload</button>
     </div>
   </dialog>;
 }

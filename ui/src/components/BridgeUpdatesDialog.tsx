@@ -123,12 +123,12 @@ export function BridgeUpdatesDialog({ open, name, view, onClose, onCheck, onUpda
       </details>
       {confirming && <div className="mt-4 rounded-lg border border-[var(--border-muted)] bg-[var(--bg-elevated)] p-3" role="group" aria-label="Confirm ftown update">
         <p>Running tmux sessions stay active while the computer briefly disconnects.</p>
-        <div className="mt-3 flex flex-wrap gap-2"><button type="button" className={`${button} bg-[var(--accent)] text-[var(--bg-void)] hover:bg-[var(--accent-bright)]`} disabled={!eligible} onClick={() => { if (!eligible) return; setConfirming(false); onUpdate(); }}>Confirm update and restart</button><button type="button" className={`${button} border border-[var(--border-muted)] hover:bg-[var(--bg-hover)]`} onClick={() => setConfirming(false)}>Cancel</button></div>
+        <div className="mt-3 flex flex-wrap gap-2"><button type="button" className={`${button} bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-bright)]`} disabled={!eligible} onClick={() => { if (!eligible) return; setConfirming(false); onUpdate(); }}>Confirm update and restart</button><button type="button" className={`${button} border border-[var(--border-muted)] hover:bg-[var(--bg-hover)]`} onClick={() => setConfirming(false)}>Cancel</button></div>
       </div>}
       <footer className="mt-4 flex flex-wrap items-center gap-2 border-t border-[var(--border-muted)] pt-4">
         <button type="button" className={`${button} border border-[var(--border-muted)] hover:bg-[var(--bg-elevated)]`} disabled={view.loading} onClick={onCheck}>Check again</button>
         <button type="button" className={`${button} text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]`} onClick={onClose}>Close</button>
-        {eligible && <button type="button" className={`${button} ml-auto ${again ? "border border-[var(--border-muted)] hover:bg-[var(--bg-elevated)]" : "bg-[var(--accent)] text-[var(--bg-void)] hover:bg-[var(--accent-bright)]"}`} onClick={() => setConfirming(true)}>{again ? "Try again" : "Update and restart"}</button>}
+        {eligible && <button type="button" className={`${button} ml-auto ${again ? "border border-[var(--border-muted)] hover:bg-[var(--bg-elevated)]" : "bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-bright)]"}`} onClick={() => setConfirming(true)}>{again ? "Try again" : "Update and restart"}</button>}
       </footer>
     </div>
   </dialog>;

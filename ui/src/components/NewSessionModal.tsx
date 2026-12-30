@@ -351,7 +351,7 @@ function ProviderTokenHint({ provider, envVar, flavor, computer }: { provider: s
           {copied ? "✓" : "⧉"}
         </button>
       </div>
-      <div className="text-[11px] text-[var(--text-faint)] mt-1.5">
+      <div className="text-xs text-[var(--text-faint)] mt-1.5">
         Or export <span className="font-mono">{envVar}</span> where ftown starts (e.g. <span className="font-mono">~/.zshrc</span>). Tokens never pass through the UI.
       </div>
     </div>
@@ -868,12 +868,12 @@ export function NewSessionModal({ isOpen, onClose, onSubmit, bridges, upgradedBr
         role="dialog"
         aria-modal="true"
         aria-labelledby="new-session-title"
-        className="w-full max-w-lg lg:max-w-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] rounded-[var(--radius-md)] shadow-[var(--shadow-md)] max-h-[min(90dvh,var(--free-height))] overflow-y-auto new-session-dialog"
+        className="window w-full max-w-lg lg:max-w-2xl bg-[var(--bg-surface)] max-h-[min(90dvh,var(--free-height))] overflow-y-auto new-session-dialog"
         onClick={(e) => e.stopPropagation()}
       >
         <h2
           id="new-session-title"
-          className="sticky top-0 z-10 bg-[var(--bg-surface)] px-5 py-4 border-b border-[var(--border-muted)] text-lg font-bold text-[var(--accent)]"
+          className="sticky top-0 z-10 bg-[var(--bg-surface)] px-5 py-4 border-b border-[var(--border-muted)] text-xl font-bold"
         >
           New Session
         </h2>
@@ -945,7 +945,7 @@ export function NewSessionModal({ isOpen, onClose, onSubmit, bridges, upgradedBr
             {eligible.length === 0 ? (
               <div
                 role="alert"
-                className="px-3 py-2 rounded-[var(--radius-sm)] border border-[var(--status-pending)] bg-[rgba(255,170,0,0.08)] text-xs text-[var(--status-pending)] flex items-start gap-2"
+                className="px-3 py-2 rounded-[var(--radius-sm)] border border-[var(--status-pending)] bg-[var(--pending-tint)] text-xs text-[var(--status-pending)] flex items-start gap-2"
               >
                 <span aria-hidden>⚠</span>
                 <span>{allowed ? "No allowed computers are connected for this project." : "No computers connected. Run ftown start on one first."}</span>
@@ -1363,7 +1363,7 @@ export function NewSessionModal({ isOpen, onClose, onSubmit, bridges, upgradedBr
             <div
               role="alert"
               aria-live="assertive"
-              className="fade-in px-3 py-2.5 border-l-2 border border-[var(--status-pending)] rounded-[var(--radius-sm)] bg-[rgba(255,170,0,0.1)] text-xs text-[var(--status-pending)] space-y-2"
+              className="fade-in px-3 py-2.5 border-l-2 border border-[var(--status-pending)] rounded-[var(--radius-sm)] bg-[var(--pending-tint)] text-xs text-[var(--status-pending)] space-y-2"
             >
               <div className="flex items-start gap-2">
                 <span aria-hidden>⚠</span>
@@ -1393,7 +1393,7 @@ export function NewSessionModal({ isOpen, onClose, onSubmit, bridges, upgradedBr
             <div
               role="alert"
               aria-live="assertive"
-              className="fade-in flex items-start gap-2 px-3 py-2.5 border-l-2 border border-[var(--status-error)] rounded-[var(--radius-sm)] bg-[rgba(255,68,102,0.08)] text-xs text-[var(--status-error)] break-words"
+              className="fade-in flex items-start gap-2 px-3 py-2.5 border-l-2 border border-[var(--status-error)] rounded-[var(--radius-sm)] bg-[var(--error-tint)] text-xs text-[var(--status-error)] break-words"
             >
               <span aria-hidden>⚠</span>
               <span>{submitError}</span>

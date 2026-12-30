@@ -11,7 +11,7 @@ const entry = (attentionId: string, question: string): InboxEntry => ({ session:
   notice: { type: "ask_user", title: "Question", message: question, attentionId, receivedAt: 1, prompt: { channel: "mail" as const, questions: [{ question, options: [{ label: "A" }], multiSelect: false, allowText: true }] } } });
 const first = entry("a1", "Which paper width?"), second = entry("a2", "Delete the disk?");
 const fns = { onDismiss: async () => {}, onReply: async () => {}, onAnswer: async () => ({ ok: true, message: "" }), onTerminal: vi.fn() };
-const at = (entries: InboxEntry[]) => <AttentionDraftsProvider><AnswerBand sessionId="s1" entries={entries} look="light" {...fns} /></AttentionDraftsProvider>;
+const at = (entries: InboxEntry[]) => <AttentionDraftsProvider><AnswerBand sessionId="s1" entries={entries} {...fns} /></AttentionDraftsProvider>;
 const wait = () => act(async () => { await new Promise(done => setTimeout(done, 20)); });
 const start = (entries: InboxEntry[]) => { const view = render(at(entries)); fireEvent.click(screen.getByRole("button", { name: "Answer" })); fireEvent.click(screen.getByRole("button", { name: /^Other/ })); const field = screen.getByRole("textbox"); act(() => field.focus()); fireEvent.change(field, { target: { value: "76 m" } }); return { ...view, field }; };
 const check = (field: HTMLElement) => { expect.soft(field.isConnected, "the field is still there").toBe(true); expect.soft(document.activeElement?.tagName + ":" + document.activeElement?.textContent).toBe("TEXTAREA:76 m"); expect.soft(screen.queryByDisplayValue("76 m")).toBeTruthy(); };

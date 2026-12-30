@@ -20,20 +20,20 @@ const HARNESS_LABELS = {
 
 const HARNESS_COLORS = {
   claude: "var(--harness-claude)",
-  cursor: "var(--harness-cursor)",
-  codex: "var(--harness-codex)",
+  cursor: "var(--text-primary)",
+  codex: "var(--text-primary)",
   shell: "var(--harness-shell)",
-  zai: "var(--harness-zai)",
-  kimi: "var(--harness-kimi)",
-  opencode: "var(--harness-opencode)",
+  zai: "var(--text-primary)",
+  kimi: "var(--text-primary)",
+  opencode: "var(--text-primary)",
   deepseek: "var(--harness-deepseek)",
   fireworks: "var(--harness-fireworks)",
-  grok: "var(--harness-grok)",
-  pi: "var(--harness-pi)",
-  omp: "var(--harness-omp)",
-  "kimi-code": "var(--harness-kimi-code)",
-  muse: "var(--harness-muse)",
-  antigravity: "var(--harness-antigravity)",
+  grok: "var(--text-primary)",
+  pi: "var(--text-primary)",
+  omp: "var(--text-primary)",
+  "kimi-code": "var(--text-primary)",
+  muse: "var(--text-primary)",
+  antigravity: "var(--text-primary)",
 } satisfies Record<ShellType, string>;
 
 export function harnessLabel(harness?: ShellType): string {

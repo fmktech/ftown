@@ -39,7 +39,7 @@ function windowLeft(row: ProviderQuota, kind: QuotaWindowKind): string {
 
 function AvailabilityBadge({ availability, title }: { availability: QuotaAvailability; title?: string }) {
   const color = availabilityColor[availability] ?? availabilityColor.unknown;
-  return <span title={title} className="inline-flex shrink-0 items-center rounded border px-1.5 py-px text-[10px] font-medium leading-4" style={{ color, borderColor: color }}>{availability}</span>;
+  return <span title={title} className="inline-flex shrink-0 items-center rounded border px-1.5 py-px text-xs font-medium leading-4" style={{ color, borderColor: color }}>{availability}</span>;
 }
 
 export function Subscriptions({ report, name }: { report: QuotaReport; name: string }) {
@@ -111,7 +111,7 @@ export function PickRow({ report, tierIndex, pick, index, count, disabled, origi
         {pick.effort !== null && !efforts.includes(pick.effort) && <option value={pick.effort}>{pick.effort} (not supported)</option>}
         {efforts.map(effort => <option key={effort} value={effort}>{effort}</option>)}
       </select>}
-      <span className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
+      <span className="flex items-center gap-1.5 text-xs text-[var(--text-secondary)]">
         <AvailabilityBadge availability={pickStatus.availability} title={pickStatus.reason} />
         {pickStatus.leftPercent != null && <span>{Math.round(pickStatus.leftPercent)}% left</span>}
       </span>
@@ -121,8 +121,8 @@ export function PickRow({ report, tierIndex, pick, index, count, disabled, origi
         <button type="button" className={iconButton} aria-label={`Remove ${label} (${pickLabel(pick)})`} disabled={disabled} onClick={onRemove}>✕</button>
       </span>
     </div>
-    {problem && <p className="mt-1 pl-7 text-[11px] text-[var(--status-pending)]">{problem}</p>}
-    {notChecked && <p id={noteId} className="mt-1 pl-7 text-[11px] text-[var(--text-muted)]">Not checked: this CLI&rsquo;s model list couldn&rsquo;t be read.</p>}
+    {problem && <p className="mt-1 pl-7 text-xs text-[var(--status-pending)]">{problem}</p>}
+    {notChecked && <p id={noteId} className="mt-1 pl-7 text-xs text-[var(--text-muted)]">Not checked: this CLI&rsquo;s model list couldn&rsquo;t be read.</p>}
   </li>;
 }
 
@@ -282,35 +282,35 @@ export function ModelRoutingDialog({ open, bridgeId, name, send, onClose }: { op
                 <div className="mt-2 flex flex-wrap items-center gap-2">
                   <button type="button" className={`${button} border border-[var(--border-muted)] text-xs hover:bg-[var(--bg-hover)]`} disabled={locked || !newPick || atPickLimit}
                     onClick={() => { if (newPick) edit({ type: "add_pick", tier: tierIndex, pick: newPick }); }}>Add pick</button>
-                  {!newPick && <span className="text-[11px] text-[var(--text-muted)]">No CLI on {name} reports models right now.</span>}
-                  {newPick && atPickLimit && <span className="text-[11px] text-[var(--text-muted)]">At most {MODEL_ROUTING_LIMITS.maxPicksPerTier} picks per tier.</span>}
+                  {!newPick && <span className="text-xs text-[var(--text-muted)]">No CLI on {name} reports models right now.</span>}
+                  {newPick && atPickLimit && <span className="text-xs text-[var(--text-muted)]">At most {MODEL_ROUTING_LIMITS.maxPicksPerTier} picks per tier.</span>}
                 </div>
                 <div className="mt-3">
                   <div className="mb-1 flex items-baseline justify-between gap-2">
-                    <label htmlFor={guidanceId} className="text-[11px] font-medium text-[var(--text-secondary)]">Guidance for the router</label>
-                    <span className="text-[11px] text-[var(--text-muted)]" aria-live="polite">{tier.guidance.length}/{MODEL_ROUTING_LIMITS.maxTierGuidanceLength}</span>
+                    <label htmlFor={guidanceId} className="text-xs font-medium text-[var(--text-secondary)]">Guidance for the router</label>
+                    <span className="text-xs text-[var(--text-muted)]" aria-live="polite">{tier.guidance.length}/{MODEL_ROUTING_LIMITS.maxTierGuidanceLength}</span>
                   </div>
                   <textarea id={guidanceId} rows={2} className={`${field} block w-full resize-y py-1.5`} value={tier.guidance} maxLength={MODEL_ROUTING_LIMITS.maxTierGuidanceLength} disabled={locked}
                     placeholder="e.g. otherwise any free opencode model" aria-describedby={`${guidanceId}-hint`}
                     onChange={event => edit({ type: "set_tier_guidance", index: tierIndex, value: event.target.value })} />
-                  <p id={`${guidanceId}-hint`} className="mt-1 text-[11px] text-[var(--text-muted)]">Free text the router agent reads for this tier, passed on as written.</p>
+                  <p id={`${guidanceId}-hint`} className="mt-1 text-xs text-[var(--text-muted)]">Free text the router agent reads for this tier, passed on as written.</p>
                 </div>
               </section>;
             })}
             <div className="flex flex-wrap items-center gap-2">
               <button type="button" className={`${button} border border-[var(--border-muted)] hover:bg-[var(--bg-elevated)]`} disabled={locked || config.tiers.length >= MODEL_ROUTING_LIMITS.maxTiers} onClick={() => edit({ type: "add_tier" })}>Add tier</button>
-              {config.tiers.length >= MODEL_ROUTING_LIMITS.maxTiers && <span className="text-[11px] text-[var(--text-muted)]">At most {MODEL_ROUTING_LIMITS.maxTiers} tiers.</span>}
+              {config.tiers.length >= MODEL_ROUTING_LIMITS.maxTiers && <span className="text-xs text-[var(--text-muted)]">At most {MODEL_ROUTING_LIMITS.maxTiers} tiers.</span>}
             </div>
           </section>
 
           <section>
             <div className="mb-1 flex items-baseline justify-between gap-2">
               <label htmlFor={steeringId} className="text-xs font-semibold uppercase tracking-wide text-[var(--text-muted)]">Steering</label>
-              <span className="text-[11px] text-[var(--text-muted)]" aria-live="polite">{config.steering.length}/{MODEL_ROUTING_LIMITS.maxSteeringLength}</span>
+              <span className="text-xs text-[var(--text-muted)]" aria-live="polite">{config.steering.length}/{MODEL_ROUTING_LIMITS.maxSteeringLength}</span>
             </div>
             <textarea id={steeringId} rows={3} className={`${field} block w-full resize-y py-1.5`} value={config.steering} maxLength={MODEL_ROUTING_LIMITS.maxSteeringLength} disabled={locked} aria-describedby={`${steeringId}-hint`}
               onChange={event => edit({ type: "set_steering", value: event.target.value })} />
-            <p id={`${steeringId}-hint`} className="mt-1 text-[11px] text-[var(--text-muted)]">Free-text guidance the router agent reads, e.g. &ldquo;don&rsquo;t fully exhaust Claude&rdquo;.</p>
+            <p id={`${steeringId}-hint`} className="mt-1 text-xs text-[var(--text-muted)]">Free-text guidance the router agent reads, e.g. &ldquo;don&rsquo;t fully exhaust Claude&rdquo;.</p>
           </section>
         </>}
       </div>
@@ -326,7 +326,7 @@ export function ModelRoutingDialog({ open, bridgeId, name, send, onClose }: { op
         </div> : <div className="flex flex-wrap items-center gap-2">
           {state.dirty && <span className="mr-auto text-xs text-[var(--text-muted)]">Unsaved changes</span>}
           <button type="button" className={`${button} ${state.dirty ? "" : "ml-auto "}text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]`} disabled={locked} onClick={requestClose}>Close</button>
-          <button type="button" className={`${button} bg-[var(--accent)] text-[var(--bg-void)] hover:bg-[var(--accent-bright)]`} disabled={saveDisabled} onClick={() => void save()}>{view.saving ? "Saving…" : "Save"}</button>
+          <button type="button" className={`${button} bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-bright)]`} disabled={saveDisabled} onClick={() => void save()}>{view.saving ? "Saving…" : "Save"}</button>
         </div>}
       </footer>
     </div>

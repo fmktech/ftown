@@ -156,21 +156,21 @@ function ToolUseBlock({ block }: { block: MergedBlock }) {
   const input = block.raw?.content_block?.input;
 
   return (
-    <div className="px-3 py-1.5 rounded-[var(--radius-sm)] bg-[rgba(0,187,255,0.06)] border-l-2 border-[#00bbff]">
+    <div className="px-3 py-1.5 rounded-[var(--radius-sm)] bg-[color-mix(in_srgb,var(--shell-generic)_9%,transparent)] border-l-2 border-[var(--shell-generic)]">
       <button
         onClick={() => setExpanded(!expanded)}
         aria-expanded={expanded}
         className="flex items-center gap-2 w-full text-left"
       >
-        <span className="text-xs text-[#00bbff] opacity-60">{expanded ? "▼" : "▶"}</span>
-        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-sm)] text-[10px] font-semibold bg-[rgba(0,187,255,0.12)] text-[#00bbff]">
+        <span className="text-xs text-[var(--shell-generic)] opacity-60">{expanded ? "▼" : "▶"}</span>
+        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-sm)] text-xs font-semibold bg-[color-mix(in_srgb,var(--shell-generic)_9%,transparent)] text-[var(--shell-generic)]">
           <span aria-hidden>⚙</span> TOOL
         </span>
-        <span className="text-xs text-[#66ccff]">{block.toolName ?? block.content}</span>
+        <span className="text-xs text-[var(--shell-generic)]">{block.toolName ?? block.content}</span>
         <span className="text-xs text-[var(--text-faint)] ml-auto tabular-nums">{new Date(block.timestamp).toLocaleTimeString()}</span>
       </button>
       {expanded && block.raw && (
-        <pre className="text-xs whitespace-pre-wrap break-words text-[#7fb8d6] leading-relaxed mt-2 max-h-60 overflow-y-auto bg-[var(--bg-base)] rounded-[var(--radius-sm)] p-2">
+        <pre className="text-xs whitespace-pre-wrap break-words text-[var(--text-secondary)] leading-relaxed mt-2 max-h-60 overflow-y-auto bg-[var(--bg-base)] rounded-[var(--radius-sm)] p-2">
           {input ? JSON.stringify(input, null, 2) : JSON.stringify(block.raw, null, 2)}
         </pre>
       )}
@@ -192,14 +192,14 @@ function ToolResultBlock({ block }: { block: MergedBlock }) {
         className="flex items-center gap-2 w-full text-left"
       >
         <span className="text-xs text-[var(--text-faint)] opacity-60">{expanded ? "▼" : "▶"}</span>
-        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-sm)] text-[10px] font-semibold bg-[var(--bg-overlay)] text-[var(--text-muted)]">
+        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-sm)] text-xs font-semibold bg-[var(--bg-overlay)] text-[var(--text-muted)]">
           <span aria-hidden>←</span> RESULT
         </span>
         {!expanded && (
           <span className="text-xs text-[var(--text-muted)] truncate">{preview}</span>
         )}
         {!expanded && truncated && (
-          <span className="text-[10px] text-[var(--text-faint)] shrink-0 ml-auto tabular-nums">+{hiddenChars} chars</span>
+          <span className="text-xs text-[var(--text-faint)] shrink-0 ml-auto tabular-nums">+{hiddenChars} chars</span>
         )}
       </button>
       {expanded && (
@@ -234,9 +234,9 @@ function ResultBlock({ block }: { block: MergedBlock }) {
 
   if (isError) {
     return (
-      <div className="px-3 py-2 rounded-[var(--radius-sm)] bg-[rgba(255,68,102,0.08)] border-l-2 border-[var(--status-error)]">
+      <div className="px-3 py-2 rounded-[var(--radius-sm)] bg-[var(--error-tint)] border-l-2 border-[var(--status-error)]">
         <div className="flex items-center gap-2">
-          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-sm)] text-[10px] font-semibold bg-[rgba(255,68,102,0.12)] text-[var(--status-error)]">
+          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-sm)] text-xs font-semibold bg-[var(--error-tint)] text-[var(--status-error)]">
             <span aria-hidden>✗</span> FAILED
           </span>
           {meta.length > 0 && (
@@ -253,7 +253,7 @@ function ResultBlock({ block }: { block: MergedBlock }) {
   return (
     <div className="px-3 py-2 rounded-[var(--radius-sm)] bg-[var(--accent-dim)] border-l-2 border-[var(--accent)]">
       <div className="flex items-center gap-2">
-        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-sm)] text-[10px] font-semibold bg-[var(--accent-dim)] text-[var(--accent)]">
+        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-sm)] text-xs font-semibold bg-[var(--accent-dim)] text-[var(--accent)]">
           <span aria-hidden>✓</span> DONE
         </span>
         {meta.length > 0 && (

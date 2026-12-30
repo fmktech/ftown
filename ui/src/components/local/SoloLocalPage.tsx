@@ -166,7 +166,7 @@ export default function SoloLocalPage() {
   }
 
   return (
-    <main className="min-h-dvh flex items-center justify-center bg-[var(--bg-base)] px-4 py-8">
+    <main className="min-h-dvh flex items-center justify-center px-4 py-8">
       {phase === "connecting" && (
         <Opening>Connecting to ftown Solo…</Opening>
       )}

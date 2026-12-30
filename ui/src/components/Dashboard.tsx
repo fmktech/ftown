@@ -16,6 +16,7 @@ import { TodaySidebar } from "./TodaySidebar";
 import { WorkspaceNotifications } from "./WorkspaceNotifications";
 import { type DashboardProps, useDashboardController } from "@/hooks/dashboard/useDashboardController";
 import { useMapView } from "@/hooks/dashboard/useMapView";
+import { useLook } from "@/lib/look";
 import { MapNotice } from "./MapNotice";
 
 export { deriveCurrentComputerIds } from "@/hooks/dashboard/useComputers";
@@ -34,6 +35,7 @@ export function Dashboard(props: DashboardProps) {
   } = c;
   /** The map is the page. Header, tabs and list are left out at their place, so that the terminal keeps its own. */
   const map = view.Face !== null || view.waiting;
+  useLook(!map);
   const covered = map && view.atMap && !openBoard;
   const inboxPage = { entries: inbox, describeClosed, onReply: replyToInbox, onAnswer: answerInbox,
     notificationSettings: workspaceComputers && <WorkspaceNotifications key={userId} workspaceId={userId}
@@ -50,6 +52,7 @@ export function Dashboard(props: DashboardProps) {
       data-map={map || undefined}
       style={{ background: "var(--bg-void)" }}
     >
+      {map && <div aria-hidden="true" className="clock-strip" />}
       {[{ words: actionError, close: clearActionError }, { words: boardLinkError, close: () => setBoardLinkError("") }].map(({ words, close }, place) => words &&
         <div key={place} role="alert" className="flex justify-between p-2 text-sm" style={map ? undefined : { paddingTop: "max(8px, var(--safe-top))" }}>{words}
           <button className="btn-ghost" onClick={close}>Dismiss</button></div>)}

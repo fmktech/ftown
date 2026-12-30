@@ -111,7 +111,7 @@ export function KeyEntry({ onSubmit, submitting, error }: KeyEntryProps) {
             id="solo-key-error"
             role="alert"
             aria-live="assertive"
-            className="fade-in flex items-start gap-2 px-3 py-2 rounded-[var(--radius-sm)] bg-[rgba(255,68,102,0.08)] border border-[var(--status-error)] text-[var(--status-error)] text-sm"
+            className="fade-in flex items-start gap-2 px-3 py-2 rounded-[var(--radius-sm)] bg-[var(--error-tint)] border border-[var(--status-error)] text-[var(--status-error)] text-sm"
           >
             <span aria-hidden="true">⚠</span>
             <span>{displayError}</span>

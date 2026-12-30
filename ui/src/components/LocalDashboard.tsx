@@ -22,7 +22,7 @@ function workspaceDashboardUrl(): string {
 }
 /** An account bridge refuses invitations (account_managed): its browsers come only from the passkey ledger, via the dashboard. */
 function AccountManagedComputer({ onBack }: { onBack: () => void }) {
-  return <main className="flex min-h-dvh items-center justify-center bg-[var(--bg-base)] p-4"><section className="w-full max-w-md space-y-5 rounded-xl border border-[var(--border-muted)] bg-[var(--bg-surface)] p-6">
+  return <main className="flex min-h-dvh items-center justify-center p-4"><section className="w-full max-w-md space-y-5 rounded-xl border border-[var(--border-muted)] bg-[var(--bg-surface)] p-6">
     <h1 className="text-xl font-semibold">This computer uses an older account setup</h1>
     <p className="text-sm text-[var(--text-muted)]">Upgrade ftown on this computer and enroll it in your workspace. On the workspace writer, use <code>ftown invite --role browser</code> to pair this browser.</p>
     <a href={workspaceDashboardUrl()} className="btn-accent inline-flex min-h-11 w-full items-center justify-center">Open workspaces</a>
@@ -122,7 +122,7 @@ export function LocalDashboard({ workspacePeer, onWorkspaceDisconnect }: { works
     {asking && <ClearSavedDialog title="Disconnect and clear saved data?" onConfirm={clearAndLeave} onClose={() => setAsking(false)}
       text="Boards, project lists and sessions that this browser saved for all computers opened on this page. The computer still knows this browser." />}
   </>;
-  if (workspacePeer) return <main className="flex min-h-dvh items-center justify-center bg-[var(--bg-base)] p-4">
+  if (workspacePeer) return <main className="flex min-h-dvh items-center justify-center p-4">
     <section className="w-full max-w-md space-y-4 rounded-xl border border-[var(--border-muted)] bg-[var(--bg-surface)] p-6">
       <h1 className="text-xl font-semibold">Workspace gateway</h1>
       {error ? <p role="alert" className="text-sm text-[var(--status-error)]">{error}</p>
@@ -130,7 +130,7 @@ export function LocalDashboard({ workspacePeer, onWorkspaceDisconnect }: { works
       <button className="btn-ghost min-h-11" onClick={onWorkspaceDisconnect ?? disconnect}>Return to workspace unlock</button>
     </section>
   </main>;
-  return <main className="flex min-h-dvh items-center justify-center bg-[var(--bg-base)] p-4"><section className="w-full max-w-md space-y-5 rounded-xl border border-[var(--border-muted)] bg-[var(--bg-surface)] p-6">
+  return <main className="flex min-h-dvh items-center justify-center p-4"><section className="w-full max-w-md space-y-5 rounded-xl border border-[var(--border-muted)] bg-[var(--bg-surface)] p-6">
     <h1 className="text-xl font-semibold">This computer</h1>
     <p className="text-sm text-[var(--text-muted)]">Connect directly with this browser's approved encryption identity. For first approval, run <code>ftown security invite</code> on the computer and open its private invitation.</p>
     <form onSubmit={event => void submit(event)} className="space-y-4">

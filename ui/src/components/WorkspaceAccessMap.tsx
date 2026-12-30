@@ -87,7 +87,7 @@ export function WorkspaceAccessMap({ roster, computers, currentEndpointId, devic
   const details = member && <div className="space-y-2 text-xs"><dl aria-label="Selected member details" className="space-y-1 text-xs text-[var(--text-muted)]">
     <div><dt className="inline font-semibold">Role: </dt><dd className="inline">{member.role === "bridge" ? "Computer" : clientKind(member)}{member.id === roster.writerId ? " · current roster writer" : ""}</dd></div>
     {member.approvedAt && <div><dt className="inline font-semibold">Approved: </dt><dd className="inline">{new Date(member.approvedAt).toLocaleString()}</dd></div>}
-    <div><dt className="inline font-semibold">Fingerprint: </dt><dd className="inline break-all font-mono text-[11px] text-[var(--text-faint)]">{member.endpoint.id}</dd></div>
+    <div><dt className="inline font-semibold">Fingerprint: </dt><dd className="inline break-all font-mono text-xs text-[var(--text-faint)]">{member.endpoint.id}</dd></div>
   </dl>
     <DisplayNameForm key={displayNameKey(roster.workspaceId, member.endpoint.id)}
       label={labelFor(member.endpoint.id, member.label)} onSave={name => {

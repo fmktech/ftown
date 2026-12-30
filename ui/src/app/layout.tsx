@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { AppStarted } from "@/components/StartGuard";
+import { lookScript } from "@/lib/look-script";
 import { startGuardScript } from "@/lib/start-guard";
 import { ServiceWorkerRegister } from "./sw-register";
 import "./globals.css";
@@ -33,8 +34,9 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en" className="dark">
+    <html lang="en" suppressHydrationWarning>
       <head>
+        <script dangerouslySetInnerHTML={{ __html: lookScript(process.env.FTOWN_UI_BUILD_ID ?? "") }} />
         <script dangerouslySetInnerHTML={{ __html: startGuardScript(process.env.FTOWN_UI_BUILD_ID ?? "") }} />
       </head>
       <body className="antialiased min-h-screen">

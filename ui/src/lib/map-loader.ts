@@ -58,11 +58,15 @@ export function mapNews(account: string): "first" | "left" | null {
 }
 /** It was on the screen. */
 export function newsSeen(): void { try { localStorage.setItem(TOLD, "1"); } catch { /* As above. */ } }
-/** Beside the connection and not after it, and before the account is known. Not in a browser in which every known account starts with today's page. */
-export function preloadMap(): void {
+/** Every known account of this browser starts with today's page. lib/look.ts says the same in the head of the page. */
+export function onlyClassic(): boolean {
   try {
     const known = new Set(Object.keys(localStorage).filter(key => key.startsWith(PREFIX)).map(key => key.slice(PREFIX.length).replace(/:[a-z-]+$/, "")));
-    if (known.size && ![...known].some(account => mapStart(account) === "map")) return;
-  } catch { /* It cannot be known: the map is the first page. */ }
+    return known.size > 0 && ![...known].some(account => mapStart(account) === "map");
+  } catch { return false; } // It cannot be known: the map is the first page.
+}
+/** Beside the connection and not after it, and before the account is known. Not in a browser in which every known account starts with today's page. */
+export function preloadMap(): void {
+  if (onlyClassic()) return;
   loadMap().catch(() => {}); // The page asks again.
 }
