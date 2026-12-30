@@ -38,7 +38,12 @@ it("keeps a text for a day, and removes what is older at every start, for all ac
   vi.resetModules(); await import("./begun-replies"); expect(Object.keys(localStorage)).toEqual(["ftown:projects:owner"]);
 });
 
-it("takes a time in the future as old", () => {
+it("keeps a text when the clock of the device is set back a little", () => {
+  page().write(birch, reply("half")); vi.setSystemTime(new Date("2026-12-30T09:59:59.920Z")); sweepBegun(); expect(page().read(birch)).toEqual(reply("half"));
+  vi.setSystemTime(new Date("2026-12-30T09:55:00Z")); expect(page().read(birch)).toEqual(reply("half")); vi.setSystemTime(new Date("2026-12-30T09:54:59Z")); expect(page().read(birch)).toBeNull();
+});
+
+it("takes a time far in the future as old", () => {
   page().write(birch, reply("half")); vi.setSystemTime(new Date("2026-12-30T09:00:00Z")); expect(page().read(birch)).toBeNull();
 });
 

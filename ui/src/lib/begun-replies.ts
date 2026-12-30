@@ -16,7 +16,9 @@ export interface Begun { reply: string; answer: { question: string; entries: rea
 interface Stored extends Begun { at: number }
 
 export const digestOf = (text: string): string => uuidv5(text, uuidv5.URL);
-const fresh = (at: unknown): boolean => typeof at === "number" && at <= Date.now() && Date.now() - at < BEGUN_KEPT_MS;
+/** A device corrects its clock now and then: what was written just before then seems to come from the future. */
+const CLOCK_BACK_MS = 5 * 60_000;
+const fresh = (at: unknown): boolean => typeof at === "number" && at - Date.now() <= CLOCK_BACK_MS && Date.now() - at < BEGUN_KEPT_MS;
 const each = (prefix: string): string[] => { try { return Object.keys(localStorage).filter(key => key.startsWith(prefix)); } catch { return []; } };
 const remove = (key: string): void => { try { localStorage.removeItem(key); } catch { /* It goes by its age. */ } };
 
@@ -34,7 +36,7 @@ function parse(raw: string | null): Stored | null {
   } catch { return null; }
 }
 
-/** At every start of the page, for all accounts: what is too old goes, also what nobody opens any more. A time in the future counts as old. */
+/** At every start of the page, for all accounts: what is too old goes, also what nobody opens any more. A time far in the future counts as old. */
 export function sweepBegun(): void {
   for (const key of each(PREFIX)) if (!parse(localStorage.getItem(key))) remove(key);
   for (const key of each(INTENTS)) if (!fresh(Number(localStorage.getItem(key)?.split("|")[1] ?? NaN))) remove(key);
