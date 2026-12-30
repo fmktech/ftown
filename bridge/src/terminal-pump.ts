@@ -138,6 +138,7 @@ export class TerminalPump {
     runner.on('starting', (sessionId) => { this.starts.set(sessionId, (this.starts.get(sessionId) ?? 0) + 1); });
     runner.on('complete', (sessionId) => this.handleComplete(sessionId));
     runner.on('error', (sessionId, error) => this.handleError(sessionId, error));
+    runner.on('outOfReach', (sessionId, words) => this.sayLast(sessionId, `\r\n${words}\r\n`));
   }
 
   handleData(sessionId: string, data: string): void {

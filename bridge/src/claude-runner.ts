@@ -29,6 +29,8 @@ import { directShellCommand } from './direct-shell.js';
 import type { SessionRuntime } from './types.js';
 
 export interface ProcessRunnerEvents {
+  /** A start was refused, and nobody can say whether its program runs. It has not ended: the session stays as it is. */
+  outOfReach: [sessionId: string, words: string];
   ready: [sessionId: string];
   /** A program is about to be started, also when that fails later. */
   starting: [sessionId: string];
@@ -473,7 +475,8 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
       this.lastSizes.delete(sessionId);
       console.error(`[ProcessRunner] Failed to create tmux session: ${said}`);
       if (!wasStopping) {
-        this.emit('error', sessionId, new StartFailed(gone ? couldNotStart(said) : mayHaveStarted(said)));
+        if (gone) this.emit('error', sessionId, new StartFailed(couldNotStart(said)));
+        else this.emit('outOfReach', sessionId, mayHaveStarted(said));
       }
       return;
     }

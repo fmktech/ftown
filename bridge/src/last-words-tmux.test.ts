@@ -11,7 +11,7 @@ import { test, type TestContext } from 'node:test';
 import xterm from '@xterm/headless';
 import type { IPty } from 'node-pty';
 import { ProcessRunner } from './claude-runner.js';
-import { __resetSessionShellResolverForTest, __setSessionShellResolverForTest, createTmuxSession, isTmuxAvailable, isTmuxProgramOver, takeTmuxEnd } from './tmux.js';
+import { __resetSessionShellResolverForTest, __setSessionShellResolverForTest, createTmuxSession, endRefusedStart, isTmuxAvailable, isTmuxProgramOver, takeTmuxEnd } from './tmux.js';
 import { waitUntil } from './wait-until.test.js';
 import { endTmuxServer } from '../../scripts/test-env/tmux-server.mjs';
 
@@ -200,7 +200,9 @@ async function tmuxThatAnswers(t: TestContext, answers: number, answer: (id: str
   const own = await tmuxOfItsOwn(t), { root } = own, tmux = execFileSync('/bin/sh', ['-c', 'command -v tmux'], { encoding: 'utf8' }).trim();
   const lines = (file: string) => { try { return readFileSync(join(root, file), 'utf8').trim().split('\n').length; } catch { return 0; } };
   await writeFile(join(root, 'tmux'), `#!/bin/sh\ncase "$*" in *new-session*) echo asked >> '${root}/asked'; [ "$(wc -l < '${root}/asked')" -gt ${answers} ] || { ${answer(own.id)}; exit 1; } ;; esac\nexec '${tmux}' "$@"\n`, { mode: 0o755 });
-  const b = own.bridge({ createTmuxSession: o => createTmuxSession({ ...o, env: { ...o.env, PATH: `${root}:${o.env.PATH}` } }) });
+  const b = own.bridge({ createTmuxSession: o => createTmuxSession({ ...o, env: { ...o.env, PATH: `${root}:${o.env.PATH}` } }),
+    // Only the server of this test is asked: another one on the computer that does not answer would leave it open whether the program runs.
+    endRefusedStart: id => endRefusedStart(id, async () => own.sessions().includes(id) ? 'there' : 'gone') });
   b.run(`echo started >> '${root}/started'; echo the last sentence; exit 3`); await b.ended();
   return { ...own, b, asked: () => lines('asked'), started: () => lines('started') };
 }
