@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { test as plainTest, type TestContext } from 'node:test';
 import { ProcessRunner } from './claude-runner.js';
 import { createFtownSession } from './create-ftown-session.js';
-import { programStateOf, UNREACHABLE } from './program-state.js';
+import { programStateOf, STARTING, UNREACHABLE } from './program-state.js';
 import { SessionFailureMonitor } from './session-block.js';
 import { SessionController } from './session-controller.js';
 import { SessionStore } from './session-store.js';
@@ -115,8 +115,10 @@ test('before ftown has brought its sessions back, neither Rerun nor Stop takes o
   await b.stored('running'); b.bringBack(false);
   assert.deepEqual(await b.controller.retry('s'), { ok: false, code: 'conflict', message: 'Session is already running' });
   assert.deepEqual(await b.controller.stop('s'), { stopped: false });
+  await assert.rejects(b.controller.assertInReach('s'), { message: STARTING });
   assert.equal((await b.session()).status, 'running');
   b.bringBack(true);
+  await b.controller.assertInReach('s');
   assert.equal((await b.controller.retry('s')).ok, true);
 });
 

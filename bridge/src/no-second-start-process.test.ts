@@ -1,15 +1,17 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { alive, installation, LOCAL, skip } from './bridge-process-fixtures.test.js';
+import { alive, executable, installation, LOCAL, skip } from './bridge-process-fixtures.test.js';
+import { apiResponse } from './cli-client.js';
 import { UNREACHABLE } from './program-state.js';
 import { SessionStore } from './session-store.js';
 
 /** no-second-start.test.ts connects the parts itself. This one sees that the real program does too, with a real tmux that loses its socket. */
 test('a real bridge leaves a program alone whose tmux has lost its socket', { skip, timeout: 240_000 }, async t => {
   const f = await installation(t), tmux = join(f.ftown, 'cli/dist/tmux.js'), own = join(f.root, 'own-servers');
+  for (const name of ['tmux', 'sleep']) symlinkSync(executable(name)!, join(f.bin, name));
   // Other tests have tmux servers too, which this bridge would rightly count.
   const code = readFileSync(tmux, 'utf8'), servers = 'export async function ftownTmuxServers() {';
   assert.equal(code.split(servers).length, 2);
@@ -20,10 +22,8 @@ test('a real bridge leaves a program alone whose tmux has lost its socket', { sk
 async function everyServer() {`)}`);
   const start = async () => { const { code: ended, output } = await f.cli(['start', '--background', ...LOCAL]); assert.equal(ended, 0, output); await f.settled(); };
   const ask = async (method: string, path: string, body?: unknown) => {
-    const { port, token } = f.pointer()!;
-    const answer = await fetch(`http://127.0.0.1:${port}/api/sessions${path}`, { method, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      ...(body ? { body: JSON.stringify(body) } : {}) });
-    return { status: answer.status, body: JSON.parse(await answer.text()) };
+    const answer = await apiResponse(f.pointer()!, method, `/api/sessions${path}`, body);
+    return { status: answer.status, body: answer.body as any };
   };
   await start();
   const store = new SessionStore(f.pointer()!.dataDir), noted = join(f.root, 'program');

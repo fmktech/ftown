@@ -51,6 +51,11 @@ test('a session that was just being created is stored as running, so that Stop a
   assert.equal(b.stored.get('lost')!.status, 'running');
 });
 
+test('an agent that ran without tmux ended with the ftown before, so it starts again', async t => {
+  const b = await start(t, [{ id: 'direct', runtime: 'direct' }, { id: 'lost' }], { ...NONE, unsure: 'x' });
+  assert.deepEqual([b.started, b.unreachable], [['direct'], ['lost']]);
+});
+
 test('an agent in another server holds back only itself', async t => {
   const b = await start(t, [{ id: 'there' }, { id: 'ended' }, { id: 'shell', shellType: 'shell', command: 'zsh' }], { here: set(), elsewhere: set('there') });
   assert.deepEqual([b.started, b.unreachable, b.dead], [['ended'], ['there'], ['shell']]);

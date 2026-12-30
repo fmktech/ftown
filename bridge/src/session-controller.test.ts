@@ -3,7 +3,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { SessionController } from './session-controller.js';
-import { UNREACHABLE } from './program-state.js';
+import { STARTING, UNREACHABLE } from './program-state.js';
 import type { SessionControllerDeps, SessionStoreLike } from './session-controller.js';
 import type { SessionWorktree, WorktreeApi, WorktreeRetireDecision, WorktreeStatus } from './coordination/contract-b.js';
 import { WorktreeError } from './coordination/contract-b.js';
@@ -399,12 +399,12 @@ describe('SessionController.remove', () => {
 
   it('removes nothing while the program may still run where nobody reaches it', async () => {
     const worktrees = makeFakeWorktrees({});
-    for (const mode of ['auto', 'keep', 'force'] as const) {
-      const h = setup([makeSession({ status: 'running', worktree: { ...sampleWorktree } })], { worktrees, programState: async () => 'unknown' });
-      assert.deepEqual(await h.controller.remove('sess-1', undefined, mode), { removed: false, error: UNREACHABLE });
+    for (const mode of ['auto', 'keep', 'force'] as const) for (const [state, error] of [['unknown', UNREACHABLE], ['waiting', STARTING]] as const) {
+      const h = setup([makeSession({ status: 'running', worktree: { ...sampleWorktree } })], { worktrees, programState: async () => state });
+      assert.deepEqual(await h.controller.remove('sess-1', undefined, mode), { removed: false, error });
       assert.equal(h.store.saved.length, 0);
       assert.ok(await h.controller.get('sess-1'));
-      await assert.rejects(h.controller.assertInReach('sess-1'), { message: UNREACHABLE });
+      await assert.rejects(h.controller.assertInReach('sess-1'), { message: error });
     }
     assert.equal(worktrees.removeCalls.length, 0);
   });

@@ -7,14 +7,18 @@ export function programStateOf(deps: {
   /** ftown has finished bringing its sessions back. Before that, one without a program is only waiting for its turn, and is to go on with its conversation. */
   broughtBack: () => boolean;
   tmux: (sessionId: string) => Promise<ProgramState>;
-}): (sessionId: string) => Promise<ProgramState> {
+}): (sessionId: string) => Promise<ProgramState | 'waiting'> {
   return async sessionId => {
-    if (!deps.broughtBack() || deps.runner.mayHaveProgram(sessionId)) return 'there';
+    if (deps.runner.mayHaveProgram(sessionId)) return 'there';
+    if (!deps.broughtBack()) return 'waiting';
     const state = await deps.tmux(sessionId);
     // Asking takes time, and a program may have come meanwhile.
     return deps.runner.mayHaveProgram(sessionId) ? 'there' : state;
   };
 }
+
+/** For Remove and Hand off, as long as ftown has not brought the session back. */
+export const STARTING = 'ftown is still starting. Try again in a moment.';
 
 /** What a person is told in the terminal, at Rerun and at Stop. */
 export const UNREACHABLE = 'This agent may still be running, but ftown cannot reach it. To go on, restart the computer, or end the agent yourself and then restart ftown.';

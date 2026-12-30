@@ -141,7 +141,8 @@ export class SessionResurrection {
       return;
     }
 
-    if (this.seen && (this.seen.unsure || this.seen.here.has(session.id) || this.seen.elsewhere.has(session.id))) {
+    // A direct one was never in tmux, and ended with the ftown before.
+    if (session.runtime !== 'direct' && this.seen && (this.seen.unsure || this.seen.here.has(session.id) || this.seen.elsewhere.has(session.id))) {
       this.unreachable.add(session.id);
       if (session.status !== 'running') {
         session.status = 'running';
