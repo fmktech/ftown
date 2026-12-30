@@ -56,7 +56,8 @@ case "$job" in
     node --test scripts/ci/check-eol.test.mjs scripts/ci/reuse-e2e.test.mjs scripts/ci/rerun-macos.test.mjs scripts/ci/macos-stack.test.mjs scripts/ci/workflow-runs.test.mjs scripts/ci/file-names.test.mjs scripts/ci/skipped-tests.test.mjs
     # The opencode child-launch proof starts the resolved login shell inside
     # tmux. A hosted runner without tmux never runs that regression.
-    "${again[@]}" sudo sh -c 'apt-get update && apt-get install -y zsh tmux'
+    # The last words of a program are tested with zsh and fish as the login shell.
+    "${again[@]}" sudo sh -c 'apt-get update && apt-get install -y zsh fish tmux'
     # Runner images ship group-writable completion dirs. compaudit then blocks a login zsh.
     zsh -c 'autoload -Uz compaudit; compaudit' 2>/dev/null | xargs -r sudo chmod -R g-w,o-w || true
     zsh -c 'autoload -Uz compaudit; compaudit' || true

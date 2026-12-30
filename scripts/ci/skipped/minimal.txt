@@ -1,4 +1,4 @@
-# This job has no tmux and no fish.
+# This job has no tmux and no fish. The test runs in the job unit-tests.
 bridge/src/last-words-tmux.test.ts | with fish as the login shell too, the last sentence stays and the end is told
 
 # Measures the speed of a real computer, so it is run by hand: FTOWN_PERF=1.

@@ -1,7 +1,7 @@
 # Reads /proc, which only Linux has. The test runs there.
 bridge/src/bridge-lifecycle.test.ts | stop does not wait for a process that has ended but that nobody has collected, as in some containers
 
-# fish is not installed. This test runs nowhere.
+# fish is not installed. The test runs on Linux.
 bridge/src/last-words-tmux.test.ts | with fish as the login shell too, the last sentence stays and the end is told
 
 # Measures the speed of a real computer, so it is run by hand: FTOWN_PERF=1.

@@ -1,6 +1,3 @@
-# fish is not installed. This test runs nowhere.
-bridge/src/last-words-tmux.test.ts | with fish as the login shell too, the last sentence stays and the end is told
-
 # Measures the speed of a real computer, so it is run by hand: FTOWN_PERF=1.
 bridge/src/perf/keystroke-latency.perf.test.ts | keystroke latency stays low while usage polls large growing transcripts
 
