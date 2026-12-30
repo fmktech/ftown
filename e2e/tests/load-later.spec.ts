@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { expect, type Page } from "@playwright/test";
-import { backToAgents, openSession } from "../helpers/app";
+import { backToAgents, openComputers, openSession } from "../helpers/app";
 import { test } from "../helpers/fixtures";
 import { terminalRoundTrip, withShells } from "../helpers/pq-transport";
 import { loginWorkspace, ownerCommand } from "../helpers/pq-workspace";
@@ -9,8 +9,8 @@ import { loginWorkspace, ownerCommand } from "../helpers/pq-workspace";
 test.use({ viewport: { width: 1280, height: 800 } });
 
 const SCRIPTS = /\/_next\/static\/chunks\/.*\.js/, WORDS = "Show managed skills"; // Only the Skills page has them.
-async function openSkills(page: Page) {
-  await page.getByRole("button", { name: "Computers", exact: true }).click();
+async function openSkills(page: Page, face: "classic" | "map" = "classic") {
+  await openComputers(page, face);
   await page.getByRole("dialog", { name: "Computers", exact: true }).getByRole("button", { name: "Skills", exact: true }).click();
   return page.getByRole("dialog", { name: "Skills", exact: true });
 }
@@ -76,6 +76,11 @@ for (const file of ["code", "styles"] as const) for (const face of ["classic", "
     await expect(words).toHaveText("Loading…");
     await board.getByRole("button", { name: "Close", exact: true }).click();
     await expect(board).toHaveCount(0);
+    // The Skills page is a part of its own: it does not wait for the board, nor for its styles.
+    const skills = await openSkills(page, face);
+    await expect(skills.getByRole("searchbox")).toBeVisible({ timeout: 45_000 });
+    await skills.getByRole("button", { name: "Close skills" }).click(); await expect(skills).toHaveCount(0);
+    await page.keyboard.press("Escape"); await expect(page.getByRole("dialog")).toHaveCount(0);
     await openSession(page, name); await terminalRoundTrip(page);
 
     // It fails: that is said too, and nothing is lost for the next press.
