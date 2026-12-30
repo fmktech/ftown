@@ -428,18 +428,20 @@ export function NewSessionModal({ isOpen, onClose, onSubmit, bridges, upgradedBr
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [missingWorkingDir, setMissingWorkingDir] = useState<string | null>(null);
   const firstFieldRef = useRef<HTMLTextAreaElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const initializedForOpenRef = useRef(false);
   const pendingRestoredBridgeIdRef = useRef<string | null>(null);
   const accountResetRef = useRef("");
   const shellEditedRef = useRef(false);
 
-  // The keyboard is in the first field as soon as the window stands there. A menu that closes for it may take it back a moment later: only then,
-  // when nobody is in the window, it is moved once more. Whoever types in a field already stays there.
+  /** On a touch screen a field would bring up the device's keyboard, over the lower half of the window: there the window itself takes the focus. */
+  const enter = () => (window.matchMedia?.("(pointer: coarse)").matches ? dialogRef : firstFieldRef).current?.focus();
+  // As soon as the window stands there. A menu that closes for it may take the focus back a moment later: only then, when nobody is in the
+  // window, it is moved once more. Whoever types in a field already stays there.
   useLayoutEffect(() => {
     if (!isOpen) return;
-    const first = firstFieldRef.current;
-    first?.focus();
-    const id = window.setTimeout(() => { if (!first?.closest('[role="dialog"]')?.contains(document.activeElement)) first?.focus(); }, 0);
+    enter();
+    const id = window.setTimeout(() => { if (!dialogRef.current?.contains(document.activeElement)) enter(); }, 0);
     return () => window.clearTimeout(id);
   }, [isOpen]);
 
@@ -790,7 +792,7 @@ export function NewSessionModal({ isOpen, onClose, onSubmit, bridges, upgradedBr
         return;
       }
       // The disabled Create button has dropped the focus; without it Escape and the shortcut do nothing.
-      if (document.activeElement === document.body) firstFieldRef.current?.focus();
+      if (document.activeElement === document.body) enter();
       const message = err instanceof Error ? err.message : String(err);
       // Nobody knows whether it started, whether the time ran out or the connection ended.
       const code = err && typeof err === "object" && "code" in err ? String(err.code) : "";
@@ -868,10 +870,12 @@ export function NewSessionModal({ isOpen, onClose, onSubmit, bridges, upgradedBr
       onKeyDown={handleKeyDown}
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby="new-session-title"
-        className="window w-full max-w-lg lg:max-w-2xl bg-[var(--bg-surface)] max-h-[min(90dvh,var(--free-height))] overflow-y-auto new-session-dialog"
+        className="outline-none window w-full max-w-lg lg:max-w-2xl bg-[var(--bg-surface)] max-h-[min(90dvh,var(--free-height))] overflow-y-auto new-session-dialog"
         onClick={(e) => e.stopPropagation()}
       >
         <h2

@@ -625,6 +625,35 @@ it("leaves the keyboard in a field somebody is in already, however late the wind
   expect(document.activeElement).toBe(screen.getByLabelText("Project"));
 });
 
+it("takes the keyboard back once from a menu that closes for it", () => {
+  vi.useFakeTimers();
+  const menu = document.body.appendChild(document.createElement("button"));
+  try {
+    renderModal();
+    menu.focus();
+    vi.runAllTimers();
+    expect(document.activeElement).toBe(screen.getByLabelText(/^First command/));
+  } finally { menu.remove(); }
+});
+
+it("goes to no field on a touch screen, where the device's keyboard would cover the window", async () => {
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(pointer: coarse)" }));
+  vi.useFakeTimers();
+  const menu = document.body.appendChild(document.createElement("button")), window = () => screen.getByRole("dialog");
+  try {
+    renderModal();
+    expect(document.activeElement).toBe(window());
+    menu.focus();
+    vi.runAllTimers();
+    expect(document.activeElement).toBe(window());
+    cleanup();
+    renderModal();
+    screen.getByLabelText("Project").focus();
+    vi.runAllTimers();
+    expect(document.activeElement).toBe(screen.getByLabelText("Project"));
+  } finally { menu.remove(); vi.unstubAllGlobals(); }
+});
+
 it("has empty fields and the keyboard from the first moment it stands there", async () => {
   // Without act(), which would run everything that comes after the drawing.
   const world = vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", false), place = document.body.appendChild(document.createElement("div")), root = createRoot(place);

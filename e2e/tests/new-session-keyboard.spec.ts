@@ -31,3 +31,19 @@ for (const face of ["classic", "map"] as const) test(`what is typed at once in N
     await expect(form).toBeHidden();
   }
 });
+
+for (const face of ["classic", "map"] as const) test.describe(`with a finger (${face})`, () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+  test("New Session opens without the keyboard of the device, and goes to the field that is tapped", async ({ page }) => {
+    await login(page, { face });
+    const form = page.getByRole("dialog", { name: "New Session" }), project = form.getByLabel("Project", { exact: true });
+    await page.getByRole("button", { name: /^(Create a new session|New agent)$/ }).first().tap();
+    await expect(form).toBeFocused();
+    await project.tap();
+    await page.keyboard.type("E2E");
+    await expect(project).toBeFocused();
+    await expect(project).toHaveValue("E2E");
+    await page.keyboard.press("Escape");
+    await expect(form).toBeHidden();
+  });
+});
