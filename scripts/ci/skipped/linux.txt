@@ -1,0 +1,14 @@
+# Measures the speed of a real computer, so it is run by hand: FTOWN_PERF=1.
+bridge/src/perf/keystroke-latency.perf.test.ts | keystroke latency stays low while usage polls large growing transcripts
+
+# Needs a disk that does not tell upper from lower case. The test runs on macOS.
+bridge/src/skill-cleanup.test.ts | a real link in other letters, on a disk that does not tell them apart
+
+# Judges only a long random run, which is started by hand: SKILL_SYNC_RUNS=40. The short run beside it is not skipped.
+bridge/src/skill-accounts-random.test.ts | the runs met everything they are for
+bridge/src/skill-sync-random.test.ts | the runs did use earlier versions and bring back removed skills
+
+# Only for Windows, and CI has no Windows. These tests run nowhere.
+bridge/src/direct-shell.test.ts | reports missing commands instead of success
+bridge/src/direct-shell.test.ts | reports native nonzero exits
+bridge/src/direct-shell.test.ts | runs a real Windows PTY with quoted arguments

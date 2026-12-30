@@ -1,0 +1,38 @@
+# Reads /proc, which only Linux has. The test runs there.
+bridge/src/bridge-lifecycle.test.ts | stop does not wait for a process that has ended but that nobody has collected, as in some containers
+
+# fish is not installed. The test runs on Linux.
+bridge/src/last-words-tmux.test.ts | with fish as the login shell too, the last sentence stays and the end is told
+
+# Measures the speed of a real computer, so it is run by hand: FTOWN_PERF=1.
+bridge/src/perf/keystroke-latency.perf.test.ts | keystroke latency stays low while usage polls large growing transcripts
+
+# A real keychain may hold a credential on a Mac of CI. The test runs on Linux.
+bridge/src/quota/claude.test.ts | the quota fetcher names the looked-at file when no credentials exist
+
+# Needs systemd. The test runs on Linux.
+bridge/src/service-manager.test.ts | real units: every one that ends the helper with the bridge is recognised
+
+# Judges only a long random run, which is started by hand: SKILL_SYNC_RUNS=40. The short run beside it is not skipped.
+bridge/src/skill-accounts-random.test.ts | the runs met everything they are for
+bridge/src/skill-sync-random.test.ts | the runs did use earlier versions and bring back removed skills
+
+# Only for Windows, and CI has no Windows. These tests run nowhere.
+bridge/src/direct-shell.test.ts | reports missing commands instead of success
+bridge/src/direct-shell.test.ts | reports native nonzero exits
+bridge/src/direct-shell.test.ts | runs a real Windows PTY with quoted arguments
+
+# The program of the relay is only taken out of its image on Linux. These tests run there, and nothing in them depends on macOS.
+bridge/src/workspace/browser-relay.integration.test.ts | writer approval, replica sessions and independent live revocation over a real relay
+bridge/src/workspace/relay-isolation.test.ts | a bridge renews its scoped channels in bounded batches after adding peers
+bridge/src/workspace/relay-isolation.test.ts | a party gets no presence or history on its own pair channel
+bridge/src/workspace/relay-isolation.test.ts | an account-mode connection is refused on relay channels
+bridge/src/workspace/relay-isolation.test.ts | an expired subscription token is refused and an expiring subscription is ended by the server
+bridge/src/workspace/relay-isolation.test.ts | another tenant cannot subscribe to, publish on, inspect or overhear an exact pair channel
+bridge/src/workspace/relay-isolation.test.ts | relay channel names that are not three canonical addresses are refused even with signed tokens
+bridge/src/workspace/relay-isolation.test.ts | the hosted relay retires account channels for both old account tokens and workspace connections
+bridge/src/workspace/relay-isolation.test.ts | two parties of one tenant exchange 200 KiB each way through the relay client and streams
+bridge/src/workspace/relay-late-confirmation.test.ts | a relay that stands still for 6 s during a large transfer costs neither the stream nor data
+bridge/src/workspace/relay-line-dead.test.ts | away longer than the relay client keeps a frame: the page still hears that its session is over
+bridge/src/workspace/relay-line-dead.test.ts | own address gone, with output running: a new line in seconds, and the page hears that its session is over
+bridge/src/workspace/relay-line-dead.test.ts | woken after a long sleep: a new line in seconds; a line that answers is kept
