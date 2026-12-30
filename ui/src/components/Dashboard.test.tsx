@@ -41,6 +41,7 @@ const state = vi.hoisted(() => ({
   usageTarget: null as string | null,
   presenceLoaded: true,
   listing: "done" as "waiting" | "done" | "silent",
+  actionError: "", clearActionError: vi.fn(), waitsForStop: new Set<string>(),
   missingLists: new Map<string, "loading" | "failed">(),
   /** The real callback stays the same between renders; most tests here get a fresh one each time. */
   keepSend: false, send: undefined as unknown,
@@ -51,6 +52,7 @@ vi.mock("@/hooks/useSessions", () => ({ useSessions: (_client: unknown, _user: u
   return {
   sessions: state.sessions, listing: state.listing, missingLists: state.missingLists, createSession: state.createSession, handoffSession: state.handoffSession, stopSession: state.stopSession,
   retrySession: state.retrySession, removeSession: state.removeSession,
+  actionError: state.actionError, clearActionError: state.clearActionError, waitsForStop: state.waitsForStop,
   renameSession: vi.fn(), setSessionParent: vi.fn(), refreshSessions: state.refreshSessions,
   };
 } }));
@@ -124,6 +126,7 @@ beforeEach(() => {
   state.usageTarget = null;
   state.presenceLoaded = true;
   state.listing = "done";
+  state.actionError = "";
   state.missingLists = new Map();
   state.rpcCommands = [];
   state.rpcPayloads = [];
@@ -161,6 +164,12 @@ it.each<[string, () => void, number, number]>([
     dashboard(); await act(() => vi.advanceTimersByTimeAsync(0)); expect(soon).not.toHaveBeenCalled();
     await act(() => vi.advanceTimersByTimeAsync(10_000)); expect(screen.queryAllByTestId("terminal").filter(shown => shown.textContent)).toHaveLength(terminals); expect(soon).toHaveBeenCalledTimes(times);
   } finally { state.bridges = bridges; vi.useRealTimers(); window.history.replaceState(null, "", "/"); }
+});
+
+it("says at the top why Stop, Rerun or a new name did not work, until the person puts it away", () => {
+  state.actionError = "“Regular shell” could not be stopped. Not allowed."; dashboard();
+  const line = screen.getByRole("alert"); expect(line.textContent).toContain(state.actionError);
+  fireEvent.click(within(line).getByRole("button", { name: "Dismiss" })); expect(state.clearActionError).toHaveBeenCalledTimes(1);
 });
 
 it("does not reissue bridge update reads when Dashboard rerenders with a fresh RPC callback", async () => {

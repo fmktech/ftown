@@ -51,7 +51,7 @@ const question = (session: Session): InboxEntry => ({ session, notice: { attenti
 function open(id: string | null, page: HTMLElement) {
   const fig = agent("Fig"), plum = agent("Plum"), inbox = [question(fig), question(plum)];
   const input = { sessions: [fig, plum], inbox, inboxRef: { current: inbox }, inboxOpen: false, isDesktop: true, describeClosed: () => null, previewDismissal: { isDismissed: () => false, setPreviewDismissed: vi.fn() }, offlineBridges: new Map(), bridgeIdentities: new Map(),
-    workspaceById: undefined, transport: null, requestStop: vi.fn(), retrySession: vi.fn(), markInterruptIdle: vi.fn() };
+    workspaceById: undefined, transport: null, requestStop: vi.fn(), retrySession: vi.fn(), waitsForStop: new Set<string>(), markInterruptIdle: vi.fn() };
   const stage = page.appendChild(document.createElement("div")); stage.innerHTML = '<div class="session-terminal-pane"></div>';
   const focus = vi.fn(), refit = vi.fn();
   const { result } = renderHook(() => {
@@ -114,7 +114,7 @@ describe("after Rerun", () => {
   function finished(id: string, isDesktop = true) {
     const focus = vi.fn(), retrySession = vi.fn(), rows = (status: Session["status"]) => [agent("Fig", { status }), agent("Plum", { status })];
     const input = { inbox: [], inboxRef: { current: [] }, inboxOpen: false, isDesktop, describeClosed: () => null, previewDismissal: { isDismissed: () => false, setPreviewDismissed: vi.fn() }, offlineBridges: new Map(), bridgeIdentities: new Map(),
-      workspaceById: undefined, transport: null, requestStop: vi.fn(), retrySession, markInterruptIdle: vi.fn() };
+      workspaceById: undefined, transport: null, requestStop: vi.fn(), retrySession, waitsForStop: new Set<string>(), markInterruptIdle: vi.fn() };
     const { result, rerender } = renderHook(({ status, open }: { status: Session["status"]; open: string }) => {
       const side = useSideState();
       side.terminalRef.current = { focus, refit: vi.fn() } as unknown as typeof side.terminalRef.current;

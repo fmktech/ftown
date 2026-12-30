@@ -1,4 +1,5 @@
 import * as pty from 'node-pty';
+import { constants } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 
@@ -10,8 +11,10 @@ import {
   createTmuxSession,
   hasTmuxSession,
   isTmuxAvailable,
+  isTmuxProgramOver,
   killTmuxSession,
   readAndClearExitCode,
+  takeTmuxEnd,
   tmuxRunName,
   tmuxSessionName,
 } from './tmux.js';
@@ -76,6 +79,31 @@ export const NAME_LIMIT_CHARS = 1024 * 1024;
 /** So long a program may take to start before nobody waits for it. */
 export const START_MAX_MS = 60_000;
 
+/**
+ * A tmux client that goes leaves the second screen, on which it has drawn everything, and says why: "[exited]" or "[detached …]". While it
+ * stays it never sends this sequence, because tmux keeps the second screen of a program to itself.
+ */
+const FAREWELL = '\x1b[?1049l';
+
+/** Passes on what a tmux client writes, except its farewell and what follows. */
+function untilFarewell(take: (data: string) => void): { take: (data: string) => void; farewell: () => string } {
+  let held = '';
+  return {
+    take: data => {
+      held += data;
+      const at = held.indexOf(FAREWELL);
+      let end = at;
+      // The sequence can come in two parts.
+      if (at < 0) for (end = Math.max(0, held.length - FAREWELL.length + 1); !FAREWELL.startsWith(held.slice(end)); end++);
+      const now = held.slice(0, end); held = held.slice(end);
+      if (now) take(now);
+    },
+    farewell: () => held,
+  };
+}
+
+const endedBy = (status: number): string | undefined => Object.entries(constants.signals).find(([, signal]) => signal === status - 128)?.[0];
+
 export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
   private readonly activeProcesses: Map<string, IPty> = new Map();
   private readonly faulty = new WeakSet<IPty>();
@@ -100,6 +128,8 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
     spawn?: typeof pty.spawn;
     createTmuxSession?: typeof createTmuxSession;
     tmuxRunName?: typeof tmuxRunName;
+    isTmuxProgramOver?: typeof isTmuxProgramOver;
+    takeTmuxEnd?: typeof takeTmuxEnd;
     now?: () => number;
   } = {}) {
     super();
@@ -482,12 +512,24 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
 
     const current = (): boolean => this.generations.get(sessionId) === generation && this.activeProcesses.get(sessionId) === proc;
     const named = found ? this.namedFirst(sessionId, current) : undefined;
+    const client = untilFarewell(data => { if (named) named.take(data); else this.output(sessionId, data); });
+    let asked = false;
     proc.onData((data: string) => {
-      if (current()) { if (named) named.take(data); else this.output(sessionId, data); }
+      if (!current()) return;
+      client.take(data);
+      if (asked) return;
+      // It is attached now. If the program ended before that, tmux has told nobody, and this client would stay for ever.
+      asked = true;
+      void (this.dependencies.isTmuxProgramOver ?? isTmuxProgramOver)(sessionId).then(over => { if (over && current()) proc.kill(); });
     });
 
     proc.onExit(({ exitCode, signal }) => {
+      const wasCurrent = current();
+      const end = wasCurrent && !generation.detachOnly && !generation.stopping ? (this.dependencies.takeTmuxEnd ?? takeTmuxEnd)(sessionId) : undefined;
       named?.release();
+      // The last words of the program take the place of the client's. The end is told after them.
+      if (end) this.output(sessionId, FAREWELL + '\x1b[H\x1b[2J' + (end.screen ?? '[exited]\r\n'));
+      else if (wasCurrent && client.farewell()) this.output(sessionId, client.farewell());
       this.exitedProcesses.add(proc);
       if (this.generations.get(sessionId) !== generation ||
         (this.activeProcesses.get(sessionId) !== proc &&
@@ -511,7 +553,7 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
         return;
       }
 
-      if (this.hasTmuxSession(sessionId)) {
+      if (!end && this.hasTmuxSession(sessionId)) {
         // Client detached but the command is still running — reattach to keep streaming.
         this.attachTmux(sessionId, generation, { ...params, initialInput: undefined }, true);
         return;
@@ -522,8 +564,11 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
 
       // The attach client's exit code is unrelated to the command's; the real
       // code is written to a temp file by the command wrapper inside tmux.
-      const realCode = readAndClearExitCode(sessionId);
-      if (realCode === undefined) {
+      const written = readAndClearExitCode(sessionId), realCode = written ?? end?.status;
+      const signalled = written === undefined && end ? endedBy(end.status) : undefined;
+      if (signalled) {
+        this.emit('error', sessionId, new Error(`Process ended by ${signalled}`));
+      } else if (realCode === undefined) {
         // No trap file: the session was destroyed without the wrapper's EXIT
         // trap running (SIGKILL, OOM, tmux server killed).
         this.emit('error', sessionId, new Error('tmux session ended without recording an exit code'));

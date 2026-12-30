@@ -16,6 +16,7 @@ interface Known<Computer extends { path?: string }> extends Omit<SideInput, "sid
   transport: TerminalTransportApi | null;
   requestStop: (sessionId: string) => void;
   retrySession: (sessionId: string) => void;
+  waitsForStop: ReadonlySet<string>;
   markInterruptIdle: (sessionId: string | null, shellType?: ShellType) => void;
 }
 
@@ -23,7 +24,7 @@ interface Known<Computer extends { path?: string }> extends Omit<SideInput, "sid
  * Everything the page knows and can do for one open agent, under the names that the parts around its terminal use.
  * Nothing in here may look at the whole page: two of them can stand side by side.
  */
-export function useOpenAgent<Computer extends { path?: string }>({ side, selectedSessionId, offlineBridges, bridgeIdentities, workspaceById, transport, requestStop, retrySession, markInterruptIdle, ...shared }: Known<Computer>) {
+export function useOpenAgent<Computer extends { path?: string }>({ side, selectedSessionId, offlineBridges, bridgeIdentities, workspaceById, transport, requestStop, retrySession, waitsForStop, markInterruptIdle, ...shared }: Known<Computer>) {
   const { sessions, inboxOpen } = shared, { setOpenAttention, setMobileTab, scheduleTerminalRenderAdjustment, terminalRef } = side;
   const selectedSession = sessions.find((s) => s.id === selectedSessionId) ?? null;
   const selectedOfflineBridge = selectedSession ? offlineBridges.get(selectedSession.bridgeId) : undefined;
@@ -54,7 +55,7 @@ export function useOpenAgent<Computer extends { path?: string }>({ side, selecte
   }, [selectedSessionId, status, isDesktop, terminalRef]);
   const selectedTransportMode = selectedSessionId ? transport?.getMode(selectedSessionId) ?? "connecting" : null;
   const sessionActionProps: SessionHeaderActionsProps | null = selectedSession && { hasPreview: Boolean(selectedPreviewDescriptor), previewOpen,
-    running: selectedSession.status === "running", relaunchLabel: sessionRelaunchLabel ?? null,
+    running: selectedSession.status === "running", relaunchLabel: sessionRelaunchLabel ?? null, relaunchWaits: waitsForStop.has(selectedSession.id),
     onPreview: () => { setPreviewOpen(true); setOpenAttentionFront(false); if (attentionShown) hideAttention(false); }, onStop: handleStopSession, onRelaunch: handleRelaunchSession, hasReview: !!reviewIdentity, onReview: openReview, hasWaiting: attentionMarker !== null && !inboxOpen && !attentionShown, onWaiting: () => { setOpenAttentionFront(false); showAttention(); }, offline: selectedOffline };
   const handleTerminalInterrupt = useCallback(() => {
     markInterruptIdle(selectedSessionId, selectedSession?.shellType);

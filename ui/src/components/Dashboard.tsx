@@ -26,7 +26,7 @@ export function Dashboard(props: DashboardProps) {
   const view = useMapView(props.accountId ?? props.userId);
   const c = useDashboardController(props, view);
   const {
-    accountId, activeBridgeIds, answerInbox, boardLinkError, bridgeIdentities, clearSessionAttention, commandReadyIds, connectionStatus, connections, copySheetText,
+    accountId, actionError, activeBridgeIds, answerInbox, boardLinkError, bridgeIdentities, clearActionError, clearSessionAttention, commandReadyIds, connectionStatus, connections, copySheetText,
     describeClosed, focusOpenedSessionRef, handleCopySheetClose, handleSelectSession, inbox, inboxOpen, isDesktop, lockedComputer, mobileTab, notice,
     onConnectWorkspaceBridge, openAttentionBySession, openBoard, openInboxFromNotification, projectSessions, readyBridges, replyToInbox, restoreInboxFocusRef, rootRef,
     rpc, scheduleTerminalRenderAdjustment, securityBridges, sessions, shownInbox, setBoardLinkError, setInboxOpen, setLaunchTicket, setMobileTab, setOpenBoard, setSessionDefaults,
@@ -50,8 +50,9 @@ export function Dashboard(props: DashboardProps) {
       data-map={map || undefined}
       style={{ background: "var(--bg-void)" }}
     >
-      {boardLinkError && <div role="alert" className="flex justify-between p-2 text-sm" style={map ? undefined : { paddingTop: "max(8px, var(--safe-top))" }}>{boardLinkError}
-        <button className="btn-ghost" onClick={() => setBoardLinkError("")}>Dismiss</button></div>}
+      {[{ words: actionError, close: clearActionError }, { words: boardLinkError, close: () => setBoardLinkError("") }].map(({ words, close }, place) => words &&
+        <div key={place} role="alert" className="flex justify-between p-2 text-sm" style={map ? undefined : { paddingTop: "max(8px, var(--safe-top))" }}>{words}
+          <button className="btn-ghost" onClick={close}>Dismiss</button></div>)}
       {map ? null : <TodayHeader c={c} onMap={view.turnOn} />}
 
       {lockedComputer && onConnectWorkspaceBridge && <div data-beside="" className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-muted)] bg-[var(--bg-surface)] px-4 py-2">

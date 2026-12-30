@@ -19,6 +19,7 @@ export interface ProjectBoardControls {
 export interface ProjectGroupsInput {
   boards?: ProjectBoardControls;
   sessions: Session[];
+  /** Moves the session with all its agents. */
   onMoveSessionToProject?: (session: Session, project: string, detach?: boolean, projectId?: string) => Promise<void>;
   projectBridges?: ReadonlyMap<string, string[]>;
   onProjectBridgesChange?: (project: string, bridges: string[] | undefined) => void;
@@ -64,16 +65,10 @@ export function useProjectGroups({ boards, sessions, onMoveSessionToProject, pro
       && !hiddenProjects.has(project) && treeMembers(source.node).every(member => !offlineBridges?.has(member.bridgeId)) && (!allowed || treeMembers(source.node).every(member => allowed.includes(member.bridgeId))));
   }
 
-  async function transferTree(root: SessionTreeNode, destination: string, detach = false, destinationId?: string) {
+  async function transferTree(root: Session, destination: string, detach = false, destinationId?: string) {
     if (!onMoveSessionToProject) throw new Error("Session moves are unavailable.");
     // Only board projects have an ID; older bridges ignore it and keep the name.
-    const move = (member: Session, detachMember: boolean) => destinationId
-      ? onMoveSessionToProject(member, destination, detachMember, destinationId)
-      : detachMember ? onMoveSessionToProject(member, destination, true) : onMoveSessionToProject(member, destination);
-    for (const member of treeMembers(root)) {
-      if (detach && member === root.session) await move(member, true);
-      else if ((member.projectName || "") !== destination || (destinationId !== undefined && member.projectId !== destinationId)) await move(member, false);
-    }
+    await (destinationId ? onMoveSessionToProject(root, destination, detach, destinationId) : detach ? onMoveSessionToProject(root, destination, true) : onMoveSessionToProject(root, destination));
   }
 
   async function moveToProject(session: Session, project: string) {
@@ -82,7 +77,7 @@ export function useProjectGroups({ boards, sessions, onMoveSessionToProject, pro
     if (source.project && !boards?.projects.some(board => board.name === source.project)) setSavedProjects(previous => new Set(previous).add(source.project));
     setMoveError(null);
     const board = boards?.projects.filter(entry => entry.name === project);
-    await transferTree(source.node, project, Boolean(session.parentSessionId), board?.length === 1 ? board[0].id : undefined);
+    await transferTree(source.node.session, project, Boolean(session.parentSessionId), board?.length === 1 ? board[0].id : undefined);
   }
 
   const pendingRename = useRef<{ from: string; to: string } | null>(null);
@@ -94,7 +89,7 @@ export function useProjectGroups({ boards, sessions, onMoveSessionToProject, pro
     if (hosted.length > 1) throw new Error("Multiple home computers have a board with this name.");
     if (hosted[0] && !boards?.homes.some(home => home.id === hosted[0].bridgeId)) throw new Error("The project home computer is offline.");
     pendingRename.current = to ? { from, to } : null;
-    for (const root of projects.get(from) ?? []) await transferTree(root, to ?? "", false, to ? hosted[0]?.id : undefined);
+    for (const root of projects.get(from) ?? []) await transferTree(root.session, to ?? "", false, to ? hosted[0]?.id : undefined);
     if (hosted[0]) await boards!.change(hosted[0], to);
     function replace(previous: Set<string>) {
       return new Set([...previous].flatMap(name => name !== from ? [name] : to ? [to] : []));

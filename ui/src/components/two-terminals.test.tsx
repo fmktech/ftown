@@ -17,10 +17,10 @@ const state = vi.hoisted(() => ({
   createSession: vi.fn(), stopSession: vi.fn(), retrySession: vi.fn(), removeSession: vi.fn(), send: vi.fn(),
   /** What each terminal got, and how often one was made for each agent. */
   typed: {} as Record<string, string>, made: 0, letGo: [] as string[],
-  waits: new Set<string>(), mode: "direct", room: true, look: new Set<() => void>(),
+  waits: new Set<string>(), waitsForStop: new Set<string>(), mode: "direct", room: true, look: new Set<() => void>(),
 }));
 vi.mock("@/hooks/useSessions", () => ({ useSessions: () => ({ sessions: state.sessions, listing: "done", missingLists: state.missingLists, createSession: state.createSession, handoffSession: vi.fn(), stopSession: state.stopSession,
-  retrySession: state.retrySession, removeSession: state.removeSession, renameSession: vi.fn(), setSessionParent: vi.fn(), refreshSessions: vi.fn() }) }));
+  actionError: "", clearActionError: vi.fn(), waitsForStop: state.waitsForStop, retrySession: state.retrySession, removeSession: state.removeSession, renameSession: vi.fn(), setSessionParent: vi.fn(), refreshSessions: vi.fn() }) }));
 vi.mock("@/hooks/useBridgeRpc", () => ({ useBridgeRpc: () => ({ bridgeExec: vi.fn(async () => ({ stdout: "", stderr: "", exitCode: 0 })), sendCommand: state.send, onSubscribed: () => () => {}, onResponse: () => () => {} }) }));
 vi.mock("@/hooks/useBridges", () => ({ useBridges: () => ({ bridges: [{ clientId: "c", bridgeId: "bridge-a", hostname: "alpha", connectedAt: "2026-12-01T00:00:00Z" }], hasBridges: true, presenceLoaded: true, lastSeen: new Map(), prepareLocalAccess: vi.fn() }) }));
 vi.mock("@/hooks/useAllSessionEvents", () => ({ useAllSessionEvents: () => ({ sessionActivity: state.activity, lastActivity: new Map(), markSessionIdle: vi.fn(), clearSessionAttention: vi.fn(async () => {}),
@@ -56,7 +56,7 @@ beforeEach(() => {
   Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: { addEventListener: (_: string, run: (event: MessageEvent) => void) => listeners.add(run), removeEventListener: (_: string, run: (event: MessageEvent) => void) => listeners.delete(run), ready: new Promise(() => {}), getRegistration: async () => undefined } });
   Element.prototype.scrollIntoView = () => {};
   localStorage.clear(); localStorage.setItem("ftown:map2:user", "true"); window.history.replaceState(null, "", "/dashboard");
-  Object.assign(state, { sessions: [agent("fig", "Fig"), agent("plum", "Plum"), agent("pear", "Pear")], activity: new Map(), missingLists: new Map(), typed: {}, made: 0, letGo: [], waits: new Set(), mode: "direct", room: true, look: new Set() });
+  Object.assign(state, { sessions: [agent("fig", "Fig"), agent("plum", "Plum"), agent("pear", "Pear")], activity: new Map(), missingLists: new Map(), typed: {}, made: 0, letGo: [], waits: new Set(), waitsForStop: new Set(), mode: "direct", room: true, look: new Set() });
   listeners.clear(); state.send.mockResolvedValue({ requestId: "r", success: false });
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers(); window.history.replaceState(null, "", "/"); });
@@ -100,6 +100,11 @@ describe("two terminals", () => {
     press("ab"); sideKey(); expect(keys()).toBe("fig"); press("cd"); sideKey(); press("e"); sideKey({ repeat: true }); press("f");
     expect(state.typed).toEqual({ plum: "abef", fig: "cd" }); expect(state.made).toBe(2);
     close("Plum"); await settle(); expect(screen.queryByTestId("terminal-plum")).toBeNull(); expect(document.activeElement).toBe(term("fig")); expect(document.querySelector("[data-side]")).toBeNull();
+  });
+  it("a Rerun that waits for the answer to Stop says so in the bar of its own agent", async () => {
+    state.sessions = state.sessions.map(row => ({ ...row, status: "completed" })); state.waitsForStop = new Set(["plum"]); await pair("plum");
+    const bar = (id: string) => within(stage(id)).getAllByRole("button", { name: /^(Rerun|Retry)/ }).map(button => button.getAttribute("aria-label") ?? button.textContent);
+    expect(bar("plum")).toEqual([expect.stringMatching(/^(Rerun|Retry)\. Waiting for the answer to Stop$/)]); expect(bar("fig")).toEqual([expect.stringMatching(/^(Rerun|Retry)$/)]);
   });
   it.each(["alone", "two"])("back from the map the keyboard is in the terminal and not on the button that led there (%s)", async how => {
     if (how === "two") await pair("plum"); else { await start(); await openTile(/^Plum, /); }

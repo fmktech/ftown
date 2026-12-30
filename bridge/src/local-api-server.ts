@@ -2448,7 +2448,7 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
         }
         const result = mode === 'add' ? await controller.addPreview(sessionPreviewMatch[1], body.paths) : await controller.setPreview(sessionPreviewMatch[1], body.paths);
         if (!result.ok) { jsonResponse(res, result.code === 'not_found' ? 404 : result.code === 'too_large' ? 413 : 400, { error: result.message }); return; }
-        jsonResponse(res, 200, { session: toWireSession(result.session) }); return;
+        jsonResponse(res, 200, { session: toWireSession(result.session), ...(result.note && { note: result.note }) }); return;
       }
       if (Object.keys(body).some((key) => key !== 'names')) {
         jsonResponse(res, 400, { error: 'Invalid preview request' }); return;
