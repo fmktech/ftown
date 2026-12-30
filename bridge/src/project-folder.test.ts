@@ -48,13 +48,14 @@ test('folders that hang take no thread of ftown', { skip: process.platform === '
   // In place of a dead drive, an `ls` that waits for a pipe into which nobody writes.
   const root = mkdtempSync(join(tmpdir(), 'ftown-folder-')), pipe = join(root, 'pipe'), path = process.env.PATH, pids = () => { try { return readFileSync(join(root, 'pids'), 'utf8').trim().split('\n'); } catch { return []; } };
   execFileSync('mkfifo', [pipe]);
-  writeFileSync(join(root, 'ls'), `#!/bin/sh\necho $$ >> '${root}/pids'\nread x < '${pipe}'\n`, { mode: 0o755 });
+  writeFileSync(join(root, 'ls'), `#!/bin/sh\necho $LC_ALL >> '${root}/words'\necho $$ >> '${root}/pids'\nread x < '${pipe}'\n`, { mode: 0o755 });
   process.env.PATH = `${root}:${path}`;
   t.after(() => { process.env.PATH = path; for (const pid of pids()) try { process.kill(Number(pid), 'SIGKILL'); } catch { /* has ended */ } rmSync(root, { recursive: true, force: true }); });
   const over: (() => void)[] = [], hang = [1, 2, 3, 4, 5, 6].map(n => lookAtFolder(join(root, `dead-${n}`), undefined, end => { over.push(end); return () => {}; }).catch((fault: Error) => fault.message));
   let back = false; void Promise.race(hang).then(() => { back = true; });
   while (pids().length < 6 && !back) await new Promise(resolve => setTimeout(resolve, 10));
   assert.equal(await readFile(join(root, 'ls'), 'utf8').then(text => text.includes('read x')), true, 'ftown reads its files');
+  assert.deepEqual(new Set(readFileSync(join(root, 'words'), 'utf8').trim().split('\n')), new Set(['C']), 'its words are read, whatever language the person has');
   for (const end of over) end();
   assert.deepEqual(await Promise.all(hang), [1, 2, 3, 4, 5, 6].map(n => `the project folder does not answer: ${join(root, `dead-${n}`)}`));
 });
