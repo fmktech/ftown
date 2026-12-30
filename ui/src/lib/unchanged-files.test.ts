@@ -150,10 +150,10 @@ it('the map is not loaded again when an older version has the same one', async (
 });
 
 it('the build names what the import of the map loads, and nothing of other late parts; outside of a build nothing', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'ftown-map-'));
+  const dir = mkdtempSync(join(tmpdir(), 'ftown-map-')), noted = join(dir, 'react-loadable-manifest.json');
   try {
-    writeFileSync(join(dir, 'react-loadable-manifest.json'), JSON.stringify({ 'lib/map-loader.ts -> @/components/map': { id: 1, files: ['static/css/5d0fe2d6faa2c8f4.css', 'static/chunks/815.efcaa3fca2bee07e.js'] }, 'lib/management-loader.ts -> @/components/management': { id: 2, files: ['static/chunks/558.069d877d667f9d38.js'] } }));
-    expect(mapFiles(dir)).toBe(''); vi.stubEnv('NEXT_PHASE', 'phase-production-build');
-    expect(mapFiles(dir)).toBe('chunks/815.efcaa3fca2bee07e.js css/5d0fe2d6faa2c8f4.css'); expect(mapFiles(join(dir, 'none'))).toBe('');
+    writeFileSync(noted, JSON.stringify({ 'lib/map-loader.ts -> @/components/map': { id: 1, files: ['static/css/5d0fe2d6faa2c8f4.css', 'static/chunks/815.efcaa3fca2bee07e.js'] }, 'lib/management-loader.ts -> @/components/management': { id: 2, files: ['static/chunks/558.069d877d667f9d38.js'] } }));
+    expect(mapFiles(noted)).toBe(''); vi.stubEnv('NEXT_PHASE', 'phase-production-build');
+    expect(mapFiles(noted)).toBe('chunks/815.efcaa3fca2bee07e.js css/5d0fe2d6faa2c8f4.css'); expect(mapFiles(join(dir, 'none'))).toBe('');
   } finally { rmSync(dir, { recursive: true }); }
 });
