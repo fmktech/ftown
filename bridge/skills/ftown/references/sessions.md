@@ -138,7 +138,8 @@ Handoff commits uncommitted changes as `wip: handoff from <id>` only in a
 bridge-created worktree, a linked git worktree, or a working directory that
 is itself the git toplevel and is not this checkout. Otherwise it records
 why it skipped the commit and still continues. It then creates a new
-session in that same directory. The brief carries the original prompt, the
+session in that same directory. If the directory is gone, handoff is refused
+and the old session goes on. The brief carries the original prompt, the
 block reason, about the last 300 screen lines, `git log` and `git diff
 --stat` against the worktree base, the linked PR, and the plan item. The
 plan item and PR link move to the new session. The old session is archived.

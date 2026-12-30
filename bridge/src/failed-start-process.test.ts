@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { executable, installation, LOCAL, skip } from './bridge-process-fixtures.test.js';
@@ -55,4 +55,46 @@ test('a real bridge that cannot bring a session back tells it as a failed start,
   await f.until('the failed start is told', async () => !!(await store.loadSession('lost'))?.block);
   const { status, block } = (await store.loadSession('lost'))!;
   assert.deepEqual([status, block!.reason, block!.start, block!.screenTail], ['error', 'crashed', { failed: true, why: 'disk_full' }, '']);
+});
+
+test('a real bridge starts no agent in another folder than its own', { skip, timeout: 240_000 }, async t => {
+  const f = await bridgeOfItsOwn(t), store = new SessionStore(f.pointer()!.dataDir), folder = join(f.root, 'own'), where = join(f.root, 'where');
+  // A stand-in for an agent that can go on with its conversation. It notes where it works.
+  writeFileSync(join(f.bin, 'pi'), `#!/bin/sh\npwd >> '${where}'\nexec sleep 600\n`, { mode: 0o755 });
+  const worked = () => { try { return readFileSync(where, 'utf8').trim().split('\n'); } catch { return []; } };
+  const ask = async (method: string, path: string, body?: unknown) => { const answer = await apiResponse(f.pointer()!, method, `/api/sessions${path}`, body); return { status: answer.status, body: answer.body as any }; };
+  const missing = { failed: true, why: 'folder_missing' }, words = `the project folder is missing: ${folder}`;
+  mkdirSync(folder);
+  const { session: { id } } = (await ask('POST', '', { name: 'solo', projectName: 'P', shellType: 'pi', workingDir: folder })).body;
+  const stored = async () => (await store.loadSession(id))!, refused = async () => { const { status, block } = await stored(); return status === 'error' && !!block?.start; };
+  await f.until('it works', () => worked().length === 1);
+
+  rmSync(folder, { recursive: true });
+  const handed = await ask('POST', `/${id}/handoff`, { shellType: 'pi' });
+  assert.deepEqual([handed.status, handed.body.error, (await stored()).status], [500, `Nothing was handed off: ${words}`, 'running']);
+
+  await ask('POST', `/${id}/stop`);
+  await ask('POST', `/${id}/retry`);
+  await f.until('Rerun is refused', refused);
+  const told = await stored();
+  assert.deepEqual([told.block!.start, told.errorReason], [missing, `The program could not be started: ${words}. As soon as it is back, Rerun works again.`]);
+
+  // As after a restart of the computer: the program is gone, and the session is stored as running.
+  assert.equal((await f.cli(['stop'])).code, 0);
+  const { block: _block, errorReason: _reason, ...before } = told;
+  await store.saveSession({ ...before, status: 'running' });
+  assert.equal((await f.cli(['start', '--background', ...LOCAL])).code, 0);
+  await f.until('the start of ftown is refused', refused);
+  assert.deepEqual((await stored()).block!.start, missing);
+  assert.equal(worked().length, 1, 'nothing worked anywhere else');
+
+  mkdirSync(folder);
+  assert.equal((await ask('POST', `/${id}/retry`)).status, 200);
+  await f.until('it works again', () => worked().length === 2);
+  assert.deepEqual(new Set(worked()), new Set([folder]));
+  assert.equal((await stored()).block, undefined);
+
+  await ask('POST', `/${id}/stop`); rmSync(folder, { recursive: true });
+  assert.equal((await ask('DELETE', `/${id}`)).status, 200);
+  assert.equal(await store.loadSession(id), null);
 });
