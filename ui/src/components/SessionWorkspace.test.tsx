@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { createHash } from 'node:crypto';
 import { useLayoutEffect, useState, type ReactNode } from 'react';
 import type { Command, CommandResponse, Session } from '@/types';
 import type { MessageClient, MessageEvents, MessageSubscription } from '@/lib/message-client';
@@ -713,6 +714,39 @@ it('remembers the selected file per session across session switches while mounte
   const listBack = screen.getByRole('tablist', { name: 'Preview file' });
   expect(within(listBack).getByRole('tab', { name: 'notes.md' }).getAttribute('aria-selected')).toBe('true');
   expect(within(listBack).getByRole('tab', { name: 'a.html' }).getAttribute('aria-selected')).toBe('false');
+  if (originalSubtle) Object.defineProperty(globalThis.crypto, 'subtle', originalSubtle); else Reflect.deleteProperty(globalThis.crypto, 'subtle');
+});
+
+it('tells the size of a large page and loads it on a press', async () => {
+  resizeTo(900);
+  const html = 'x'.repeat(1.5 * 1024 * 1024); const digest = createHash('sha256').update(html).digest();
+  const originalSubtle = Object.getOwnPropertyDescriptor(globalThis.crypto, 'subtle');
+  Object.defineProperty(globalThis.crypto, 'subtle', { configurable: true, value: { digest: async () => Uint8Array.from(digest).buffer } });
+  const file = { id: '40000000-4000-4000-8000-000000000005', fileName: 'film.html', kind: 'html' as const };
+  const preview = { id: '12345678-1234-4234-8234-123456789abc', files: [file] };
+  const base = { previewId: preview.id, fileId: file.id, revision: digest.toString('hex'), totalBytes: html.length };
+  let current = base;
+  const sendCommand = vi.fn(async (command: Command) => {
+    const offset = (command.payload as { offset?: number }).offset;
+    const part = offset === undefined ? '' : html.slice(offset, offset + 98_304);
+    return { requestId: 'x', success: true, data: offset === undefined ? { ...current, state: 'ready' } : { ...base, state: 'chunk', offset, dataBase64: btoa(part), done: offset + part.length === html.length } };
+  });
+  const session: Session = { id: 'one', bridgeId: 'bridge', name: 'one', status: 'running', createdAt: '', updatedAt: '', preview };
+  render(<SessionWorkspace session={session} client={{} as MessageClient} userId="user" readable={true} sendCommand={sendCommand} securityGeneration={0} open onClose={vi.fn()} isDesktop mobileTab="preview" onMobileTab={vi.fn()} onRefit={vi.fn()}><div>Terminal</div></SessionWorkspace>);
+  await screen.findByText('This page is 1.5 MB.');
+  expect(screen.queryByTitle('Preview: film.html')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Load' }));
+  await screen.findByTitle('Preview: film.html');
+  expect(screen.queryByRole('button', { name: 'Load' })).toBeNull();
+  // A new large version: offered in a row of its own, not on the page, and put away by the cross.
+  current = { ...base, revision: 'f'.repeat(64) };
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh preview' }));
+  const offer = await screen.findByText('New version, 1.5 MB.');
+  expect(offer.closest('.session-preview-content')).toBeNull();
+  expect(screen.getByRole('button', { name: 'Load' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Keep this version' }));
+  expect(screen.queryByText('New version, 1.5 MB.')).toBeNull();
+  expect(screen.getByTitle('Preview: film.html')).toBeTruthy();
   if (originalSubtle) Object.defineProperty(globalThis.crypto, 'subtle', originalSubtle); else Reflect.deleteProperty(globalThis.crypto, 'subtle');
 });
 
