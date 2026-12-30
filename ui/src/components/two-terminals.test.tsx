@@ -304,6 +304,11 @@ describe("what arrives", () => {
     const page = await pair("plum"); await leave(page, "fig", "plum"); await waitFor(() => expect(document.activeElement).toBe(screen.getByText("Fig and Plum are no longer in the list.").parentElement));
     press("nmq"); expect(screen.queryByRole("dialog")).toBeNull();
   });
+  it("both go and one comes back: only the other is told as gone", async () => {
+    const page = await pair("plum"), before = state.sessions; await leave(page, "fig", "plum"); await screen.findByText("Fig and Plum are no longer in the list.");
+    state.sessions = before.filter(row => row.id !== "plum"); await page.draw(); expect(screen.getByText("Plum is no longer in the list.")).toBeTruthy();
+    state.sessions = before; await page.draw(); expect(screen.queryByText(/no longer in the list/)).toBeNull();
+  });
   it("an answer sent in a band gives the keyboard to the terminal of its own side, or leaves it where the person went meanwhile", async () => {
     for (const went of [false, true]) {
       state.activity = new Map([["fig", question("a-1", "Which port?")]]); const page = await pair("plum"); let done = () => {}; state.send.mockImplementation((command: { type: string; payload: { replyId: string } }) => command.type === "send_message" ? new Promise(ok => { done = () => ok({ requestId: "r", success: true, data: { sessionId: "fig", messageId: "m", status: "queued", replyId: command.payload.replyId } }); }) : Promise.resolve({ requestId: "r", success: false }));
