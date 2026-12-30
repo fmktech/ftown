@@ -1,7 +1,7 @@
 import type { SessionActivity } from "@/hooks/useAllSessionEvents";
 import { isFinishedNotice } from "../../../../bridge/src/finished-notice";
 import type { Session } from "@/types";
-import { blockReasonLabel, blockResetClock } from "../SessionBlockBadge";
+import { blockResetClock, blockText } from "../SessionBlockBadge";
 import { inboxItemKey, isWithParent, type InboxEntry } from "../SessionInbox";
 import { boardOf, talkOf } from "./digest-lines";
 import type { MapComputer, MapInput, MapModel, MapNote, MapProject, MapTile, NoteKind, TileState } from "./types";
@@ -100,7 +100,7 @@ export function buildMapModel({ sessions, activity, inbox, projects, hidden, las
       note("question", reviewKey(session)!, card.blockedOn.text || card.headline); asks = true;
     }
     const state = stateOf(session, block, activity.get(session.id), asks, away, !!parentOf(session), isPutAway(session));
-    if (block) note("stuck", `block:${session.id}@${block.transitionKey}`, `${capital(blockReasonLabel(block.reason))}${blockResetClock(block) ? ` until ${blockResetClock(block)}` : ""}`);
+    if (block) note("stuck", `block:${session.id}@${block.transitionKey}`, `${capital(blockText(block))}${blockResetClock(block) ? ` until ${blockResetClock(block)}` : ""}`);
     else if (state === "review") note("review", reviewKey(session)!, card!.headline);
     states.set(session.id, state); ownNotes.set(session.id, notes); computers.set(session.id, computer);
     for (const kind of ["question", "review", "stuck"] as const) if (counted && notes.some(item => item.kind === kind)) waiting[kind].push(session.id);

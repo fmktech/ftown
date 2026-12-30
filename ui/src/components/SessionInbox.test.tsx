@@ -379,6 +379,7 @@ it.each<[string, string, string, Partial<InboxEntry["notice"]>]>([
   ["an escalation", "Work complete", "Done.", { route: "parent", escalatedAt: "2026-01-01T00:00:00.000Z" }],
   ["a permission prompt", "Work complete", "Done.", { type: "permission_prompt" }],
   ["a blocked session", "Session blocked", "usage limit", {}],
+  ["an agent that could not start", "Could not start", "All the files are there.", {}],
 ])("never takes %s for finished work", (_, title, message, extra) => {
   expect(isFinishedNotice(note("a", title, message, 1, extra).notice)).toBe(false);
 });

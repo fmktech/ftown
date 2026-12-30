@@ -1,5 +1,5 @@
 import type { SessionActivity } from "@/hooks/useAllSessionEvents";
-import { blockReasonLabel } from "@/components/SessionBlockBadge";
+import { blockText } from "@/components/SessionBlockBadge";
 import type { Session } from "@/types";
 import { isWithParentNotice } from "./hook-events";
 
@@ -15,7 +15,7 @@ function entry(session: Session, activity?: SessionActivity): ComputerSession | 
   const notice = activity?.attention;
   // The same cases that mark a row in the session list as waiting for the user.
   if (notice && !isWithParentNotice(notice)) return { session, needsYou: true, note: notice.title };
-  if (block) return { session, needsYou: true, note: blockReasonLabel(block.reason) };
+  if (block) return { session, needsYou: true, note: blockText(block) };
   if (status === "error" || card?.state === "failed") return { session, needsYou: true, note: card?.state === "failed" ? card.headline : "Error" };
   return status === "running" || status === "pending" ? { session, needsYou: false, note: card?.headline } : null;
 }

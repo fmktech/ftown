@@ -73,6 +73,7 @@ export interface Session {
     resetAt?: string;
     screenTail: string;
     exitCode?: number;
+    start?: { failed: true; why?: 'disk_full' | 'no_tmux' | 'no_permission' };
     detectedAt: string;
     transitionKey: string;
     notifiedAt?: string;

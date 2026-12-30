@@ -191,6 +191,25 @@ function deadParentHarness(records: Session[], options: {
 }
 
 describe('dead-parent escalation on resurrection (F2)', () => {
+  for (const [name, after, start] of [
+    ['a start that itself failed', false, { failed: true, why: 'disk_full' }],
+    ['a fault after the program was started', true, undefined],
+  ] as const) it(`tells ${name} apart from a crash`, async () => {
+    const h = deadParentHarness([session({ id: 'a', shellType: 'claude', claudeSessionId: '00000000-0000-4000-8000-000000000001', command: 'claude' })], { deadHook: async () => {} });
+    const starts: unknown[] = [], shown: string[] = [], full = Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+    let runs = false;
+    Object.assign(h.deps.runner, { mayHaveProgram: () => runs, getPreferredRuntime: () => 'direct', run: () => { if (!after) throw full; runs = true; } });
+    Object.assign(h.deps, {
+      onSessionDead: async (_dead: Session, startFailed: unknown) => { starts.push(startFailed); }, writeTerminal: (_id: string, text: string) => { shown.push(text); },
+      sessionFactoryDeps: { store: h.deps.store, runner: h.deps.runner, bridgeId: 'b1', userId: 'u', hookPort: 1, hookToken: 't',
+        centrifugo: { publishSessionUpdate: async () => {} }, wireTerminalInput: () => { if (after) throw full; } },
+    });
+    await new SessionResurrection(h.deps).resurrectSessions();
+    const words = 'The program could not be started: ENOSPC: no space left on device';
+    assert.deepEqual([starts, shown], [[start], after ? [] : [`\r\n${words}\r\n`]]);
+    assert.deepEqual([h.stored.get('a')!.status, h.stored.get('a')!.errorReason], ['error', after ? undefined : words]);
+  });
+
   it('escalates open parent-routed child items when resurrection marks the parent dead', async () => {
     const parent = session({ id: 'parent-1' });
     const child = session({ id: 'child-1', parentSessionId: 'parent-1' });

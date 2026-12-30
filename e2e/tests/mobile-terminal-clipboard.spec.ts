@@ -52,6 +52,44 @@ async function tapEnter(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Enter", exact: true }).tap();
 }
 
+for (const face of ["classic", "map"] as const) test(`the keys of a real keyboard reach the terminal of a phone or an iPad: ${face}`, async ({ page }) => {
+  test.setTimeout(150_000);
+  const holder: { sid?: string } = {};
+  try {
+    await openMobileShell(page, holder, face);
+    const field = page.locator('input[aria-label="Terminal input"]'), rows = page.locator(".xterm-rows").first();
+    const line = async (text: string) => { await typeViaKeyBar(page, text); await page.keyboard.press("Enter"); };
+    // Ctrl+U clears the line, so the shell gets only what is typed after it.
+    await typeViaKeyBar(page, "echo gone-");
+    await expect(rows).toContainText("echo gone-", { timeout: 20_000 });
+    await page.keyboard.press("Control+u");
+    await line("echo kept-$((6*7))");
+    await expect(rows).toContainText("kept-42", { timeout: 20_000 });
+    await expect(rows).not.toContainText("gone-echo kept-42");
+    // Ctrl+C ends a program that would run for long.
+    await line("echo runs-$((2*4)); sleep 600");
+    await expect(rows).toContainText("runs-8", { timeout: 20_000 });
+    await page.keyboard.press("Control+c");
+    await line("echo ended-$((7*8))");
+    await expect(rows).toContainText("ended-56", { timeout: 20_000 });
+    // Tab completes a name, and the keyboard stays where it is.
+    await typeViaKeyBar(page, "ls /dev/nul");
+    await page.keyboard.press("Tab");
+    await expect(rows).toContainText("ls /dev/null", { timeout: 20_000 });
+    await expect(field).toBeFocused();
+    await page.keyboard.press("Enter");
+    // The program sees Esc and the arrow keys themselves.
+    await line("echo keys-$((3*3)); cat -v");
+    await expect(rows).toContainText("keys-9", { timeout: 20_000 });
+    for (const key of ["Escape", "ArrowUp", "Enter"]) await page.keyboard.press(key);
+    await expect(rows).toContainText(/\^\[\^\[(\[|O)A/, { timeout: 20_000 });
+    await expect(field).toBeFocused();
+    await page.keyboard.press("Control+d");
+  } finally {
+    await removeSessionQuietly(holder.sid);
+  }
+});
+
 test.describe("mobile terminal clipboard", () => {
   for (const face of ["classic", "map"] as const) test(`Select opens the copy sheet and Copy all writes the buffer to the clipboard: ${face}`, async ({ page, context }) => {
     test.setTimeout(150_000);
