@@ -77,7 +77,7 @@ export interface SessionControllerDeps {
   store: SessionStoreLike;
   runner: { stop(sessionId: string): boolean };
   /** Whether a session that is stored as running has a program. 'gone' only if that is certain. Without it no such session is freed. */
-  programState?(sessionId: string): Promise<ProgramState>;
+  programState?(sessionId: string): Promise<ProgramState | 'waiting'>;
   previewChat?: PreviewChatStore;
   previewChatBridgeId?: string;
   previewChatRunning?(sessionId: string): boolean;
