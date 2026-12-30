@@ -706,6 +706,9 @@ body {
 .session-preview-link-host { font-weight: 600; }
 .session-preview-link-actions { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
+/* The edge of what waits for an answer. The map has cards of its own (components/map/answers.css). */
+[data-inbox-entry][data-kind="waiting"] { border-left: 3px solid var(--status-pending); }
+
 /* Durable inbox trigger highlight */
 .session-inbox-trigger-active {
   border-bottom: 1px solid var(--accent) !important;

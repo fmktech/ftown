@@ -1,6 +1,7 @@
 import type { ComponentProps } from "react";
 import { SessionInboxPage } from "../SessionInbox";
 import { Panel } from "./Menu";
+import "./answers.css";
 
 /** Today's inbox in the colours of the map. It stays the only one: typed text, closed messages and answers are handled there. */
 export function InboxPanel(props: Omit<ComponentProps<typeof SessionInboxPage>, "open">) {
