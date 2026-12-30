@@ -27,14 +27,29 @@ async function fromProc(root: string, uid: number): Promise<Array<[number, strin
   }
   return found;
 }
+/** lsof writes a backslash, a line break and, without a UTF-8 language, every accent in a form of its own. Undone byte by byte; `^A` for a control character cannot be undone.
+ *  An older lsof may leave a backslash as it is, so both readings count. */
+function readLsofName(written: string): string {
+  const named: Record<string, string> = { '\\': '\\', n: '\n', t: '\t', r: '\r', b: '\b', f: '\f' };
+  const bytes = written.replace(/\\(?:x([0-9a-f]{2})|([\\ntrbf])|)/g, (whole, hex?: string, name?: string) => {
+    if (hex) return String.fromCharCode(Number.parseInt(hex, 16));
+    if (name) return named[name];
+    throw new Error(`the list of programs has a name that cannot be read: ${whole}`);
+  });
+  return Buffer.from(bytes, 'latin1').toString('utf8');
+}
+/** A folder as readLsofName would give it. On a Mac large and small letters, and the two ways to write an accent, name the same folder. Too much alike only means: it stays. */
+const alike = (path: string): string => path.replace(/[\x00-\x07\x0b\x0e-\x1f\x7f]/g, char => char === '\x7f' ? '^?' : `^${String.fromCharCode(char.charCodeAt(0) + 64)}`).normalize('NFC').toLowerCase();
+
 function fromLsof(uid: number): Promise<Array<[number, string]>> {
-  return new Promise((resolve, reject) => execFile('lsof', ['-a', '-d', 'cwd', '-u', String(uid), '-Fpn'], { timeout: 30_000, maxBuffer: 10 * 1024 * 1024 }, (error, stdout) => {
+  return new Promise((resolve, reject) => execFile('lsof', ['-a', '-d', 'cwd', '-u', String(uid), '-Fpn'], { timeout: 30_000, maxBuffer: 10 * 1024 * 1024, encoding: 'latin1' }, (error, stdout) => {
     // It ends with 1 for a single process that it could not read; what it has read is there all the same.
     if (error && codeOf(error) !== undefined && typeof error.code !== 'number') { reject(error); return; }
     if (error?.killed) { reject(new Error('lsof did not answer')); return; }
     const found: Array<[number, string]> = [];
     let pid = 0;
-    for (const line of stdout.split('\n')) { if (line[0] === 'p') pid = Number(line.slice(1)); else if (line[0] === 'n') found.push([pid, line.slice(1)]); }
+    try { for (const line of stdout.split('\n')) { if (line[0] === 'p') pid = Number(line.slice(1)); else if (line[0] === 'n') found.push([pid, readLsofName(line.slice(1))], [pid, line.slice(1)]); } }
+    catch (cause) { reject(cause as Error); return; }
     resolve(found);
   }));
 }
@@ -42,8 +57,10 @@ function fromLsof(uid: number): Promise<Array<[number, string]>> {
 /** The programs of this person that work in the folder or below it. Throws when that cannot be told. */
 export async function programsIn(folder: string, { platform = process.platform, proc = '/proc', uid = process.getuid?.() ?? -1, self = process.pid }: { platform?: NodeJS.Platform; proc?: string; uid?: number; self?: number } = {}): Promise<number[]> {
   if (platform !== 'linux' && platform !== 'darwin') throw new Error('this system does not tell where programs work');
+  if (folder.includes('\uFFFD')) throw new Error('the name of the folder cannot be read');
   const all = platform === 'linux' ? await fromProc(proc, uid) : await fromLsof(uid);
   // ftown itself has to be among them, else the list says nothing.
   if (!all.some(([pid]) => pid === self)) throw new Error('the list of programs is not complete');
-  return all.filter(([, path]) => isInside(path, folder)).map(([pid]) => pid);
+  const same = platform === 'darwin' ? alike : (path: string) => path;
+  return [...new Set(all.filter(([, path]) => isInside(same(path), same(folder))).map(([pid]) => pid))];
 }

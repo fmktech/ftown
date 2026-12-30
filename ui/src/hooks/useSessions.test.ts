@@ -838,6 +838,14 @@ it("removes a cached completed session on the owner's confirmation when its publ
   expect(cachedDashboard().result.current.sessions.map(row => row.id)).toEqual(["keep"]);
 });
 
+it("a worktree of one account is not named to the next one, and a computer cannot fill the page with a name", async () => {
+  const { client, rpc, reply, request } = harness(true), tab = renderHook(({ user }) => useSessions(client, user, rpc), { initialProps: { user: "user" } }); reply(request(), [row("one"), row("two")], "a");
+  vi.mocked(rpc.sendCommand).mockImplementation(async c => ({ requestId: c.requestId, success: true, data: { removed: true, worktreeOutcome: { action: "retained", reason: "r".repeat(100_000), path: "/p".repeat(100_000) } } }));
+  await act(async () => tab.result.current.removeSession("one"));
+  const [kept] = tab.result.current.keptWorktrees; expect([kept.path.length, kept.reason.length]).toEqual([1_000, 600]);
+  tab.rerender({ user: "somebody-else" }); expect(tab.result.current.keptWorktrees).toEqual([]);
+});
+
 it("keeps what a computer says about a worktree that stays after Remove, until it is read", async () => {
   const tab = cachedDashboard(), names = ["one", "two", "three", "four", "five", "six", "seven", "eight"];
   const outcomes: Record<string, unknown> = {

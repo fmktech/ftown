@@ -180,7 +180,7 @@ it("says quietly which worktree stays after Remove and why, and leaves the keybo
   const before = document.createElement("input"); document.body.append(before); before.focus(); onTestFinished(() => before.remove());
   state.keptWorktrees = [one]; const view = dashboard();
   const line = screen.getByTestId("kept-worktrees"); expect(line.getAttribute("role")).toBe("status"); expect(screen.queryByRole("alert")).toBeNull(); expect(screen.queryByRole("dialog")).toBeNull();
-  expect(line.textContent).toBe("“alpha work” was removed. Its worktree stays: /repo/.claude/worktrees/alpha (1 file that git ignores: .env)Dismiss");
+  expect(line.textContent).toBe("“alpha work” was removed. Its worktree stays: /repo/.claude/worktrees/alpha (1 file that git ignores: .env)To remove it all the same: “ftown worktrees remove” with this path, on its computer.Dismiss");
   expect(document.activeElement).toBe(before);
   const button = within(line).getByRole("button", { name: "Dismiss" }); expect(fireEvent.mouseDown(button)).toBe(false);
   fireEvent.click(button); expect(state.forgetKeptWorktrees).toHaveBeenCalledTimes(1);

@@ -12,6 +12,7 @@ export function KeptWorktreesNotice({ list, onClose, map }: { list: readonly Kep
       <div className="max-h-28 min-w-0 self-center overflow-y-auto" style={{ overflowWrap: "anywhere" }}>
         {list.length === 1 ? <p>“{list[0].name}” was removed. Its worktree stays: {where(list[0])}</p>
           : <><p>{list.length} agents were removed. Their worktrees stay:</p><ul>{list.map(kept => <li key={kept.id}>“{kept.name}”: {where(kept)}</li>)}</ul></>}
+        <p className="text-xs text-[var(--text-muted)]">To remove {list.length === 1 ? "it" : "one"} all the same: “ftown worktrees remove” with this path, on its computer.</p>
       </div>
       <button type="button" className="btn-ghost min-h-11 shrink-0 px-3" onMouseDown={event => event.preventDefault()} onClick={onClose}>Dismiss</button>
     </div>

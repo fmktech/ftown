@@ -16,11 +16,11 @@ beforeAll(async () => { await import("@/components/map"); await loadManagement()
 const state = vi.hoisted(() => ({
   sessions: [] as unknown[], activity: new Map<string, unknown>(), usage: null as string | null, focus: vi.fn(),
   /** The part of the map that has an error now. */
-  broken: "" as "" | "Surface" | "StageBar" | "AnswerBand",
+  kept: [] as unknown[], broken: "" as "" | "Surface" | "StageBar" | "AnswerBand",
 }));
 vi.mock("@/hooks/useSessions", () => ({ useSessions: (_client: unknown, _user: unknown, _rpc: unknown, usage: string | null) => {
   state.usage = usage;
-  return { sessions: state.sessions, listing: "done", missingLists: new Map(), createSession: vi.fn(), handoffSession: vi.fn(), stopSession: vi.fn(), actionError: "", clearActionError: vi.fn(), keptWorktrees: [], forgetKeptWorktrees: vi.fn(), waitsForStop: new Set(), retrySession: vi.fn(), removeSession: vi.fn(), renameSession: vi.fn(), setSessionParent: vi.fn(), refreshSessions: vi.fn() };
+  return { sessions: state.sessions, listing: "done", missingLists: new Map(), createSession: vi.fn(), handoffSession: vi.fn(), stopSession: vi.fn(), actionError: "", clearActionError: vi.fn(), keptWorktrees: state.kept, forgetKeptWorktrees: vi.fn(), waitsForStop: new Set(), retrySession: vi.fn(), removeSession: vi.fn(), renameSession: vi.fn(), setSessionParent: vi.fn(), refreshSessions: vi.fn() };
 } }));
 vi.mock("@/hooks/useBridgeRpc", () => {
   const rpc = { bridgeExec: vi.fn(async () => ({ stdout: "", stderr: "", exitCode: 0 })), sendCommand: vi.fn(async () => ({ success: false, error: "not here" })), onSubscribed: () => () => {}, onResponse: () => () => {} };
@@ -55,7 +55,7 @@ let frames: FrameRequestCallback[];
 const nextFrame = () => act(() => frames.splice(0).forEach(run => run(0)));
 beforeEach(() => {
   frames = []; localStorage.clear(); vi.clearAllMocks(); window.history.replaceState(null, "", "/dashboard");
-  Object.assign(state, { broken: "", usage: null, activity: new Map(), sessions: [agent("boss", "Boss", { pullRequestUrl: "https://github.com/example/lantern/pull/7" }), agent("child", "Worker", { parentSessionId: "boss" })] });
+  Object.assign(state, { kept: [], broken: "", usage: null, activity: new Map(), sessions: [agent("boss", "Boss", { pullRequestUrl: "https://github.com/example/lantern/pull/7" }), agent("child", "Worker", { parentSessionId: "boss" })] });
   vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: true, addEventListener() {}, removeEventListener() {} })));
   vi.stubGlobal("ResizeObserver", class { constructor(private told: ResizeObserverCallback) {} observe(target: Element) { this.told([{ target, contentRect: DOMRect.fromRect({ width: 900 }) } as ResizeObserverEntry], this as never); } unobserve() {} disconnect() {} });
   vi.stubGlobal("requestAnimationFrame", (run: FrameRequestCallback) => frames.push(run)); vi.stubGlobal("cancelAnimationFrame", (id: number) => { frames[id - 1] = () => {}; });
@@ -71,6 +71,10 @@ function page(account: string | null = null, computers?: never[], word: string |
 }
 const onMap = (name: RegExp) => screen.findByRole("button", { name }, { timeout: 10_000 });
 const BOSS = /^Boss, /, WORKER = /^Worker, /;
+it("says on the map too which worktree stays after Remove, and what is in front stays in front", async () => {
+  state.kept = [{ id: "gone", name: "Gone", path: "/repo/w", reason: "uncommitted changes" }]; page(); await onMap(BOSS);
+  expect(screen.getByTestId("kept-worktrees").textContent).toContain("“Gone” was removed. Its worktree stays: /repo/w (uncommitted changes)"); expect(covered()).toBe(true);
+});
 const terminal = () => screen.getByTestId("terminal"), covered = () => /(^| )hidden( |$)/.test(terminal().closest("main")!.className);
 
 it("keeps its place when the page writes a question into the address, so that back still leads to the map", async () => {

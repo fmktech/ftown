@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -25,6 +25,36 @@ describe('who works in a folder', () => {
     const start = async (cwd: string) => { const child = spawn(process.execPath, ['-e', 'process.stdout.write("up"); process.stdin.resume()'], { cwd, stdio: ['pipe', 'pipe', 'ignore'] }); t.after(async () => { const over = once(child, 'exit'); child.kill(); await over; }); await once(child.stdout, 'data'); return child.pid!; };
     const below = await start(join(root, 'w/deep')); await start(join(root, 'w-2'));
     assert.deepEqual(await programsIn(join(root, 'w')), [below]);
+  });
+
+  it('finds it by lsof too, whatever stands in the name of the folder and in whatever language ftown was started', { skip: process.platform === 'win32' }, async (t) => {
+    // A Mac always has it. The next test needs none.
+    if (spawnSync('lsof', ['-v']).error) { assert.notEqual(process.platform, 'darwin'); t.diagnostic('no lsof on this computer'); return; }
+    const root = await folder(t), before = process.env.LC_ALL; t.after(async () => { if (before === undefined) delete process.env.LC_ALL; else process.env.LC_ALL = before; });
+    for (const name of ['plain', 'Área ü', 'line\nbreak', 'back\\slash', 'back\\x41', 'tab\tstop', 'ctl\u0001', 'del\u007f', 'hat^A', '\u{1f33f}\u202e']) {
+      const at = join(root, name); await mkdir(join(at, 'deep'), { recursive: true });
+      const child = spawn(process.execPath, ['-e', 'process.stdout.write("up"); process.stdin.resume()'], { cwd: join(at, 'deep'), stdio: ['pipe', 'pipe', 'ignore'] }), over = once(child, 'exit');
+      try {
+        await once(child.stdout, 'data');
+        for (const language of ['C', 'C.UTF-8']) { process.env.LC_ALL = language; assert.deepEqual(await programsIn(at, { platform: 'darwin' }), [child.pid], `${JSON.stringify(name)} in ${language}`); }
+        assert.deepEqual(await programsIn(join(root, `${name}-2`), { platform: 'darwin' }), []);
+      } finally { child.kill(); await over; }
+    }
+    assert.deepEqual(await programsIn(join(root, 'AREA U'), { platform: 'darwin' }), []);
+  });
+
+  it('reads what a Mac writes, and refuses a name that nobody can read', { skip: process.platform === 'win32' }, async (t) => {
+    const bin = await folder(t), path = process.env.PATH; t.after(async () => { process.env.PATH = path; });
+    process.env.PATH = `${bin}:${path}`;
+    const says = async (lines: string) => { await writeFile(join(bin, 'out'), lines); await writeFile(join(bin, 'lsof'), `#!/bin/sh\ncat '${bin}/out'\n`, { mode: 0o755 }); };
+    const ask = (at: string) => programsIn(at, { platform: 'darwin', self: 7 });
+    // The accent as a letter of its own, as the disk of a Mac may have it.
+    await says('p7\nfcwd\nn/\np8\nfcwd\nn/Users/me/A\\xcc\\x81rea/x\n'); assert.deepEqual(await ask('/Users/me/\u00c1rea'), [8]); assert.deepEqual(await ask('/users/me/\u00e1rea'), [8]); assert.deepEqual(await ask('/Users/me/Area'), []);
+    // A backslash that this lsof left as it is.
+    await says('p7\nfcwd\nn/\np8\nfcwd\nn/Users/me/a\\new/x\n'); assert.deepEqual(await ask('/Users/me/a\\new'), [8]); assert.deepEqual(await ask('/Users/me/a\new'), [8]);
+    await says('p7\nfcwd\nn/\np8\nfcwd\nn/Users/me/\\q\n'); await assert.rejects(ask('/Users/me/w'), /cannot be read/);
+    await says('p7\nfcwd\nn/\n'); await assert.rejects(ask('/Users/me/\uFFFD'), /cannot be read/);
+    await says('p8\nfcwd\nn/x\n'); await assert.rejects(ask('/w'), /not complete/);
   });
 
   it('refuses to say "nobody" when the look fails: no list, a list without ftown itself, an own program that does not tell', async (t) => {
