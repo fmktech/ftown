@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { test as plainTest, type TestContext } from 'node:test';
 import { ProcessRunner } from './claude-runner.js';
 import { createFtownSession } from './create-ftown-session.js';
-import { programStateOf, STARTING, UNREACHABLE } from './program-state.js';
+import { programStateOf, StartFailed, STARTING, UNREACHABLE } from './program-state.js';
 import { SessionFailureMonitor } from './session-block.js';
 import { SessionController } from './session-controller.js';
 import { SessionStore } from './session-store.js';
@@ -231,11 +231,91 @@ test('the end of the old program that is told late does not mark the new run', a
 
 test('a program that tmux has not begun yet counts, until it has failed', async () => {
   let fail!: (error: Error) => void;
-  const runner = new ProcessRunner({ createTmuxSession: () => new Promise<void>((_, reject) => { fail = reject; }), now: () => 0 });
+  const runner = new ProcessRunner({ createTmuxSession: () => new Promise<void>((_, reject) => { fail = reject; }), endRefusedStart: async () => true, now: () => 0 });
   runner.getPreferredRuntime = () => 'tmux';
   const failed = new Promise(resolve => runner.on('error', resolve));
   runner.run('s', 'zsh');
   assert.equal(runner.mayHaveProgram('s'), true);
   fail(new Error('no server')); await failed;
   assert.equal(runner.mayHaveProgram('s'), false);
+});
+
+/** What execFile says about a tmux that refuses. */
+const refused = (stderr: string, code: number | string = 1) => Object.assign(new Error(`Command failed: tmux -L ftown new-session …\n${stderr}`), { stderr, code, cmd: 'tmux' });
+
+for (const [name, error, words] of [
+  ['says why', refused('no space for a terminal\n'), 'The program could not be started: no space for a terminal'],
+  ['says nothing', refused('', 'ENOENT'), 'The program could not be started: tmux gave no reason (ENOENT)'],
+  ['was not asked', Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' }), 'The program could not be started: ENOSPC: no space left on device, write'],
+] as const) test(`a start that tmux refuses later is told in the terminal and in the record: tmux ${name}`, async t => {
+  const b = await bench(t), asked: string[] = [];
+  await b.stored('error'); await b.store.appendTerminalData('s', "Claude usage limit reached. Your limit will reset at 9pm\r\n");
+  const runner = new ProcessRunner({ createTmuxSession: async () => { throw error; }, endRefusedStart: async id => { asked.push(id); assert.equal(runner.mayHaveProgram(id), true, 'nothing else may start meanwhile'); return true; }, now: () => 0 });
+  runner.getPreferredRuntime = () => 'tmux';
+  b.pump.attach(runner);
+  // A Claude agent whose run before ended at its limit: the screen and the notice of that are still there.
+  await b.store.saveSession({ ...await b.session(), status: 'running', shellType: 'claude', block: { reason: 'usage_limit', screenTail: 'an old screen', detectedAt: '2026-01-01T00:00:00.000Z', transitionKey: 'usage_limit||running' } });
+  b.shown.length = 0; b.notices.length = 0;
+  const save = b.store.saveSession.bind(b.store), reasons: unknown[] = [];
+  b.store.saveSession = async next => { reasons.push(next.errorReason); await save(next); };
+  const failed = new Promise(resolve => runner.on('error', resolve));
+  runner.run('s', 'claude'); await failed; await b.quiet();
+  const after = await b.session();
+  assert.deepEqual([after.status, after.errorReason, after.lastError, asked], ['error', words, words, ['s']], 'its own words, nothing of the run before');
+  assert.deepEqual([after.block?.reason, after.block?.screenTail], ['crashed', '']);
+  assert.deepEqual([...new Set(reasons)], [words]);
+  assert.equal(b.shown.join(''), `\r\n${words}\r\n`);
+  assert.doesNotMatch(JSON.stringify(after) + b.notices.join() + b.shown.join(), /Command failed/);
+  assert.equal(b.notices.length, 1);
+});
+
+test('a refused start that may have left a program is out of reach: no end, no notice, and no second program until tmux is sure', async t => {
+  const b = await bench(t), words = `${UNREACHABLE} The start was refused: invalid option: @ftown_run`, errors: unknown[] = [], away: string[] = [];
+  await b.stored('running');
+  const runner = new ProcessRunner({ createTmuxSession: async () => { throw refused('invalid option: @ftown_run'); }, endRefusedStart: async () => false, now: () => 0 });
+  runner.getPreferredRuntime = () => 'tmux'; b.pump.attach(runner); runner.on('error', (_id, error) => errors.push(error));
+  const seen = new Promise<void>(resolve => runner.on('outOfReach', id => { away.push(id); resolve(); }));
+  runner.run('s', 'claude'); await seen; await b.quiet();
+  const session = await b.session();
+  assert.deepEqual([session.status, session.block, session.errorReason, errors, b.notices, b.mail, away], ['running', undefined, undefined, [], [], [], ['s']]);
+  assert.equal(b.shown.join(''), `\r\n${words}\r\n`);
+  b.tmux('unknown');
+  assert.deepEqual(await b.controller.retry('s'), { ok: false, code: 'conflict', message: UNREACHABLE });
+  const removed = await b.controller.remove('s');
+  assert.deepEqual([(await b.controller.stop('s')).stopped, removed.removed, removed.error, b.programs.length], [false, false, UNREACHABLE, 0]);
+  await assert.rejects(b.controller.assertInReach('s'), { message: UNREACHABLE }, 'for Hand off');
+  assert.equal((await b.session()).status, 'running');
+  b.tmux('gone');
+  await b.controller.assertInReach('s');
+  assert.equal((await b.controller.retry('s')).ok, true);
+  assert.equal(b.programs.length, 1);
+});
+
+test('Stop while tmux refuses the start stays silent', async () => {
+  let refuse!: () => void;
+  const runner = new ProcessRunner({ createTmuxSession: () => new Promise<void>((_, reject) => { refuse = () => reject(refused('no space')); }), endRefusedStart: async () => { looked(); return true; }, now: () => 0 });
+  let looked!: () => void; const seen = new Promise<void>(resolve => { looked = resolve; }), told: unknown[] = [];
+  runner.getPreferredRuntime = () => 'tmux'; runner.on('error', (_id, error) => told.push(error));
+  runner.run('s', 'zsh'); runner.stop('s'); refuse(); await seen; await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual([told, runner.mayHaveProgram('s')], [[], false]);
+});
+
+test('a refusal that is still looked at does not touch the run that has begun after Stop', async () => {
+  let answer!: (gone: boolean) => void, asked!: () => void;
+  const asks = new Promise<void>(resolve => { asked = resolve; }), told: unknown[] = []; let starts = 0;
+  const runner = new ProcessRunner({ createTmuxSession: () => ++starts === 1 ? Promise.reject(refused('no space')) : new Promise(() => {}), endRefusedStart: () => { asked(); return new Promise(resolve => { answer = resolve; }); }, now: () => 0 });
+  runner.getPreferredRuntime = () => 'tmux'; runner.on('error', (_id, error) => told.push(error));
+  runner.run('s', 'zsh'); await asks;
+  runner.stop('s'); runner.run('s', 'zsh');
+  answer(true); await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual([told, starts, runner.mayHaveProgram('s'), runner.getRuntime('s')], [[], 2, true, 'tmux']);
+});
+
+test('a direct program that cannot be started says it the same way', async () => {
+  const runner = new ProcessRunner({ spawn: (() => { throw new Error('File not found: /bin/nothing'); }) as never });
+  runner.getPreferredRuntime = () => 'direct';
+  const failed = new Promise<Error>(resolve => runner.on('error', (_id, error) => resolve(error)));
+  runner.run('s', 'zsh');
+  const error = await failed;
+  assert.deepEqual([error instanceof StartFailed, error.message], [true, 'The program could not be started: File not found: /bin/nothing']);
 });

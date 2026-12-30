@@ -1,3 +1,4 @@
+import { sanitizeAttentionText } from './attention-events.js';
 import type { ProgramState } from './tmux.js';
 import type { Session } from './types.js';
 
@@ -17,11 +18,19 @@ export function programStateOf(deps: {
   };
 }
 
+/** No program came to be. The message is for the person. */
+export class StartFailed extends Error {}
+
+export const couldNotStart = (reason: string): string => `The program could not be started: ${sanitizeAttentionText(reason, 300) || 'unknown fault'}`;
+
 /** For Remove and Hand off, as long as ftown has not brought the session back. */
 export const STARTING = 'ftown is still starting. Try again in a moment.';
 
 /** What a person is told in the terminal, at Rerun and at Stop. */
 export const UNREACHABLE = 'This agent may still be running, but ftown cannot reach it. To go on, restart the computer, or end the agent yourself and then restart ftown.';
+
+/** After a refused start of which nobody knows whether it left a program. */
+export const mayHaveStarted = (reason: string): string => `${UNREACHABLE} The start was refused: ${sanitizeAttentionText(reason, 300)}`;
 
 /**
  * How many sessions would end with this bridge. One that it cannot reach is none of them: its program, if there is one, lives in a tmux of its own.

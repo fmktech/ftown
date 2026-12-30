@@ -124,13 +124,29 @@ export interface CreateTmuxSessionOptions {
   env: Record<string, string>;
 }
 
+/** Stands first in the file with the environment, so that the shell knows that it has read it. The program does not get it. */
+const ENV_READ = '__ftown_env_read';
 const ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 function envFilePath(sessionId: string): string {
   return join(tmpdir(), `ftown-env-${sessionId}`);
 }
 
+/** The latest start of each session that is going on. After Stop a new one can begin before tmux has answered the one before. */
+const starting = new Map<string, symbol>();
+
 export async function createTmuxSession(options: CreateTmuxSessionOptions): Promise<void> {
+  const start = Symbol(options.sessionId);
+  starting.set(options.sessionId, start);
+  const latest = () => starting.get(options.sessionId) === start;
+  try { await create(options); } catch (error) {
+    // Under these names a newer start has its own files.
+    if (latest()) for (const file of [envFilePath, exitFilePath]) rmSync(file(options.sessionId), { force: true });
+    throw error;
+  } finally { if (latest()) starting.delete(options.sessionId); }
+}
+
+async function create(options: CreateTmuxSessionOptions): Promise<void> {
   const name = tmuxSessionName(options.sessionId);
   // Replace any stale session with the same name (e.g. retry after error).
   await killTmuxSession(options.sessionId);
@@ -141,7 +157,7 @@ export async function createTmuxSession(options: CreateTmuxSessionOptions): Prom
     .filter(([key]) => ENV_KEY_PATTERN.test(key))
     .map(([key, value]) => `export ${key}=${shellQuote(value)}`)
     .join('\n');
-  writeFileSync(envFile, exports + '\n', { mode: 0o600 });
+  writeFileSync(envFile, `export ${ENV_READ}=1\n${exports}\n`, { mode: 0o600 });
 
   const shell = resolveSessionShellForTest(), unwanted = 'NO_COLOR FORCE_COLOR FTOWN_BACKGROUND_BRIDGE FTOWN_STARTED_BY_UPDATE';
   // Capture the real exit code so it survives the tmux attach client, whose
@@ -149,8 +165,12 @@ export async function createTmuxSession(options: CreateTmuxSessionOptions): Prom
   // fish has neither this trap nor `unset`; the shell that stays behind says how it ended.
   const inner = [
     // buildEnv strips these, but the tmux server env may still carry them.
-    shell.kind === 'fish' ? `set -e ${unwanted}` : `unset ${unwanted}`,
+    shell.kind === 'fish' ? `set -e ${unwanted} ${ENV_READ}` : `unset ${unwanted} ${ENV_READ}`,
     `. ${shellQuote(envFile)}`,
+    // Some shells go on when the file is gone, as after a refused start, and the program would run with the environment of the tmux server.
+    // The status of `.` does not tell that: it is not 0 either when bash refuses one of the variables, such as UID.
+    `[ -n "$${ENV_READ}" ]${shell.kind === 'fish' ? '; or exit 1' : ' || exit 1'}`,
+    shell.kind === 'fish' ? `set -e ${ENV_READ}` : `unset ${ENV_READ}`,
     `command rm -f ${shellQuote(envFile)}`,
     ...(shell.kind === 'fish' ? [] : [
       `__ftown_exit_file=${shellQuote(exitFilePath(options.sessionId))}`,
@@ -462,6 +482,22 @@ export function listFtownTmuxSessions(): string[] {
   } catch {
     return [];
   }
+}
+
+/** What tmux itself said, or its code. If tmux was not called at all, as without space for the files of the start, the fault speaks for itself. */
+export function tmuxRefusal(error: unknown): string {
+  const { stderr, code, cmd } = (error ?? {}) as { stderr?: unknown; code?: unknown; cmd?: unknown };
+  if (cmd === undefined) return error instanceof Error ? error.message : String(error);
+  return String(stderr ?? '').trim() || `tmux gave no reason${code === undefined || code === null ? '' : ` (${String(code)})`}`;
+}
+
+/**
+ * After a start that tmux has refused. It can have refused only a part of it, and the program runs. So whatever is there is ended. True only if
+ * it is certain that there is no program.
+ */
+export async function endRefusedStart(sessionId: string, state: (sessionId: string) => Promise<ProgramState> = tmuxProgramState): Promise<boolean> {
+  await killTmuxSession(sessionId);
+  return await state(sessionId) === 'gone';
 }
 
 export async function killTmuxSession(sessionId: string): Promise<boolean> {

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { IPty } from 'node-pty';
 import { spawn } from 'node-pty';
+import { StartFailed } from './program-state.js';
 import { ProcessRunner as RealRunner } from './claude-runner.js';
 
 /** No test here asks a real tmux for the name of a run. */
@@ -103,19 +104,20 @@ describe('ProcessRunner attachment readiness', () => {
   it('does not signal readiness when tmux creation or attachment fails', async () => {
     const runner = new ProcessRunner({
       createTmuxSession: async () => { throw new Error('expected fake creation failure'); },
+      endRefusedStart: async () => true,
       spawn: () => { throw new Error('expected fake attachment failure'); },
     });
     runner.getPreferredRuntime = () => 'tmux';
     runner.hasTmuxSession = () => true;
     const ready: string[] = [];
-    const errors: string[] = [];
+    const errors: [string, boolean][] = [];
     runner.on('ready', id => ready.push(id));
-    runner.on('error', id => errors.push(id));
+    runner.on('error', (id, error) => errors.push([id, error instanceof StartFailed]));
     runner.run('failed-create', 'harmless fake command');
     await new Promise<void>(resolve => setImmediate(resolve));
     runner.reattach('failed-attach');
     assert.deepEqual(ready, []);
-    assert.deepEqual(errors, ['failed-create', 'failed-attach']);
+    assert.deepEqual(errors, [['failed-create', true], ['failed-attach', false]], 'where only the attaching failed, a program runs');
   });
 });
 

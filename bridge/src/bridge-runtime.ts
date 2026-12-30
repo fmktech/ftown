@@ -1155,6 +1155,9 @@ program
       },
     });
 
+    // An update must not say that it would end such an agent.
+    runner.on('outOfReach', sessionId => { resurrection.unreachable.add(sessionId); });
+
     // Persists Claude/Cursor/Codex-native session ids from hook events.
     const agentIdPersister = new AgentSessionIdPersister({
       store,

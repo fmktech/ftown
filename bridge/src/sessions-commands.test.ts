@@ -1,3 +1,4 @@
+import { UNREACHABLE } from './program-state.js';
 import { runBridges } from './peers-cli.js';
 import { setPeerTarget } from './cli-client.js';
 import assert from 'node:assert/strict';
@@ -613,6 +614,15 @@ test('create exits non-zero when the child dies during startup', async () => fix
 }, (request) => request.method === 'POST'
   ? { session: { id: 'child', name: 'unit', status: 'pending' } }
   : { session: { id: 'child', name: 'unit', status: 'error', errorReason: 'process exited with code 1', lastError: 'process exited with code 1\nbad flag' } }));
+
+for (const [name, lines, warns] of [
+  ['warns when the start was refused and its program may run', ['', ...UNREACHABLE.match(/.{1,9}/g)!.map(line => line.trim()), 'The start was refused: x'], true],
+  ['does not warn otherwise', ['hello'], false],
+] as const) test(`create ${name}`, async () => withFakeClock(async () => fixture(async (_requests, output) => {
+  assert.equal(await runSessions(['create', '--prompt', 'work', '--plain']), 0);
+  assert.ok(output.some(line => line.startsWith('created ')));
+  assert.equal(output.includes(`warning: ${UNREACHABLE}`), warns);
+}, request => request.url.includes('/screen') ? { lines, totalLines: lines.length } : { session: { id: 'child', name: 'child', status: 'running' } })));
 
 test('attention wait budget ignores wall-clock jumps', async () => {
   for (const jump of [-600_000, 600_000]) {
