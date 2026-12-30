@@ -1,5 +1,6 @@
 "use client";
 
+import { WAITS_FOR_STOP } from "@/lib/session-relaunch";
 import { Component, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { DashboardController } from "@/hooks/dashboard/useDashboardController";
 import type { MapFaceProps } from "@/hooks/dashboard/useMapView";
@@ -239,7 +240,7 @@ function WholeMap({ c, view, hidden, inbox }: MapFaceProps) {
       // The map behind a terminal is drawn anew only now and then: what the agent has comes from the page.
       bars[place].set(tile && { tile: side.selectedSession ? { ...tile, session: side.selectedSession } : tile, look, actions, color: colors.get(tile.project) ?? 0, ...(first && { onBack: toMap, others: { count: others, onOpen: actions.openInbox }, elsewhere: elsewhere(c, tile.session.bridgeId) }),
         previewNew: side.previewNew, overview: side.overviewOffer, ...(hold === "none" && count > 0 && { own: { count, onOpen: () => { side.releaseTyping(); setAskedLine(before => before.map((count, at) => at === place ? count + 1 : count)); } } }),
-        relaunch: own?.relaunchLabel ? { label: own.relaunchLabel, run: own.onRelaunch, disabled: own.offline } : undefined, ...(c.pair && { keys: place === active, onClose: () => c.closeSide(place) }), ...(c.canBeside && { onSplit: () => openSessionJump(true) }) });
+        relaunch: own?.relaunchLabel ? { label: own.relaunchWaits ? `${own.relaunchLabel}. ${WAITS_FOR_STOP}` : own.relaunchLabel, run: own.onRelaunch, disabled: own.offline } : undefined, ...(c.pair && { keys: place === active, onClose: () => c.closeSide(place) }), ...(c.canBeside && { onSplit: () => openSessionJump(true) }) });
       bands[place].set(id ? { sessionId: id, entries: asked, look, hold, asked: askedLine[place], ...(waits && { waits: { kind: waits.kind as "review" | "question", text: waits.text, onDismiss: () => actions.dismissNotes([waits]) } }), describeClosed: c.describeClosed, onDismiss: inbox.onDismiss, onReply: inbox.onReply, onAnswer: inbox.onAnswer,
         onTerminal: () => { if (isDesktop) side.terminalRef.current?.focus(); /* On a phone that would raise the keyboard. */ } } : undefined);
     }

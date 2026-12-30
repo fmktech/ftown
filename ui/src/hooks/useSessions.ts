@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import type { MessageClient, MessageSubscription } from "@/lib/message-client";
 import { v4 as uuidv4 } from "uuid";
 import {
@@ -22,6 +22,8 @@ import { buildUsagePollBatches } from "@/lib/live-usage-polling";
 import { isPreviewDescriptor } from "@/lib/session-preview";
 import { parsePullRequestUrl } from "@/lib/pull-request-url";
 import { createReviewWishes } from "@/lib/review-wishes";
+import { createPlaces, createTurns, withWishes } from "@/lib/session-turns";
+import { commandFailure, NO_ANSWER_IN_TIME } from "@/lib/command-failure";
 
 // Re-exported for existing consumers (NewSessionModal, session pickers); the
 // type now lives with the transport that produces it.
@@ -192,9 +194,15 @@ interface UseSessionsResult {
   /** Puts the review an agent waits for away on its computer, or back. Only for a computer that gives reviews an id. */
   dismissReview: (session: Session, dismissed: boolean) => Promise<void>;
   handoffSession: (sessionId: string, options?: { shellType?: string; model?: string; name?: string }) => Promise<Session>;
+  /** Moves the session with all its agents. */
   moveSessionToProject: (session: Session, projectName: string, detach?: boolean, projectId?: string) => Promise<void>;
   renameSession: (sessionId: string, name: string) => void;
   setSessionParent: (sessionId: string, parentSessionId: string | null) => Promise<void>;
+  /** Why the last Stop, Rerun or new name did not work; empty: nothing to say. */
+  actionError: string;
+  clearActionError: () => void;
+  /** Agents whose Rerun waits until their computer has answered Stop. */
+  waitsForStop: ReadonlySet<string>;
   removeSession: (sessionId: string, onlyIfFinished?: boolean, ownerOnline?: boolean) => void;
   /** `connected`: the computer has just connected; a question asked for that same reason, still open, is enough. */
   refreshSessions: (bridgeId?: string, connected?: boolean) => void;
@@ -255,6 +263,49 @@ export function useSessions(
     setSessions(shown);
   }, []);
 
+  // Fast presses: one command on the way for each thing, then only the last wish. The rows above stay what the computers say.
+  const [wishes, setWishes] = useState(0);
+  const [actionError, setActionError] = useState("");
+  const [waitsForStop, setWaitsForStop] = useState<ReadonlySet<string>>(new Set());
+  const clearActionError = useCallback(() => setActionError(""), []);
+  const turns = useMemo(() => {
+    const changed = () => setWishes(n => n + 1);
+    /** Sends a change of one session and takes the computer's answer into the list: its report may take another way and come later. */
+    const change = async (command: Command, otherwise: string) => {
+      const response = await sendCommand(command).catch((error: unknown) => {
+        throw new Error(error instanceof Error && error.message === NO_ANSWER_IN_TIME ? NO_ANSWER_IN_TIME : commandFailure(error).error);
+      });
+      if (!response.success) throw new Error(response.error || otherwise);
+      const { sessionId, bridgeId } = command.payload as { sessionId: string; bridgeId: string };
+      const updated = acceptSessionRow((response.data as { session?: unknown } | undefined)?.session);
+      const current = sessionsRef.current.find(row => row.id === sessionId && row.bridgeId === bridgeId);
+      if (!updated || updated.id !== sessionId || updated.bridgeId !== bridgeId || !current || current.updatedAt > updated.updatedAt) return updated;
+      observationsRef.current.set(updated.id, ++mutationRef.current);
+      updateSessions(prev => prev.map(row => row === current ? mergeSessionSnapshot(row, updated) : row));
+      return updated;
+    };
+    return {
+      client, userId, change, stopping: new Map<string, Promise<void>>(), starting: new Set<string>(), names: createTurns<string>({ changed }),
+      places: createPlaces({ rows: () => sessionsRef.current, changed,
+        under: async ({ id, bridgeId }, manager) => {
+          const payload: UpdateSessionParentPayload = { sessionId: id, bridgeId, parentSessionId: manager?.id ?? null, parentBridgeId: manager?.bridgeId };
+          await change({ type: "update_session_parent", requestId: uuidv4(), payload }, "Could not move session.");
+        },
+        toProject: async ({ id, bridgeId }, { project, projectId }, detach) => {
+          const updated = await change({ type: "move_session_to_project", requestId: uuidv4(),
+            payload: { sessionId: id, bridgeId, projectName: project || null, ...(project && projectId ? { projectId } : {}), ...(detach ? { detach } : {}) } }, "Could not move session");
+          if (!updated || (updated.projectName || "") !== project) throw new Error("Computer returned an invalid project assignment");
+        } }),
+    };
+  }, [client, userId, sendCommand, updateSessions]);
+  const turnsRef = useRef(turns); turnsRef.current = turns;
+  const shown = useMemo(() => { void wishes; return withWishes(sessions, turns.names.wanted(), turns.places.wanted()); }, [sessions, turns, wishes]);
+  /** Says why something did not work, unless the account has changed since. */
+  const sayFailed = useCallback((from: typeof turns, sessionId: string, what: string) => (error: unknown) => {
+    const row = sessionsRef.current.find(({ id }) => id === sessionId);
+    if (turnsRef.current === from && row) setActionError(`“${from.names.wanted().get(sessionId) || row.name || row.prompt?.slice(0, 36) || "Session"}” could not be ${what}. ${error instanceof Error ? error.message : String(error)}`);
+  }, []);
+
   useEffect(() => {
     const runtime = client?.securityRuntime;
     if (!runtime) return;
@@ -290,6 +341,7 @@ export function useSessions(
     sessionPositionRef.current = { offset: 0, epoch: "" };
     sessionNeedsSnapshotRef.current = true;
     setListing("waiting");
+    setActionError(""); setWaitsForStop(new Set());
     updateSessions(() => []);
     const runtime = client?.securityRuntime;
     if (!userId || !runtime?.identity?.endpoint.id || !runtime.pinnedBridges) return;
@@ -847,21 +899,15 @@ export function useSessions(
   const observedOwner = useCallback((sessionId: string) =>
     sessionsRef.current.find(row => row.id === sessionId && !row.lastKnownOnly)?.bridgeId, []);
 
-  const stopSession = useCallback(
-    (sessionId: string) => {
-      const bridgeId = observedOwner(sessionId);
-      if (!userId || !bridgeId) return;
-
-      const command: Command = {
-        type: "stop_session",
-        payload: { sessionId, bridgeId },
-        requestId: uuidv4(),
-      };
-
-      publishCommand(command);
-    },
-    [userId, publishCommand, observedOwner]
-  );
+  /** Goes at once, whatever else of this agent is on the way. A second one while the first has no answer could come after a Rerun and end the new program. */
+  const stopSession = useCallback((sessionId: string) => {
+    const bridgeId = observedOwner(sessionId);
+    if (!userId || !bridgeId || turns.stopping.has(sessionId)) return;
+    setActionError("");
+    const done = turns.change({ type: "stop_session", payload: { sessionId, bridgeId }, requestId: uuidv4() }, "The computer refused.")
+      .then(() => {}, sayFailed(turns, sessionId, "stopped")).finally(() => { turns.stopping.delete(sessionId); });
+    turns.stopping.set(sessionId, done);
+  }, [userId, turns, observedOwner, sayFailed]);
 
   const handoffSession = useCallback(
     (sessionId: string, options?: { shellType?: string; model?: string; name?: string }): Promise<Session> => {
@@ -893,21 +939,17 @@ export function useSessions(
     [userId, sendCommand, updateSessions, isRemoved],
   );
 
-  const retrySession = useCallback(
-    (sessionId: string) => {
+  const retrySession = useCallback((sessionId: string) => {
+    if (!userId || !observedOwner(sessionId) || turns.starting.has(sessionId)) return;
+    setActionError(""); turns.starting.add(sessionId);
+    const waits = (on: boolean) => { if (turnsRef.current === turns) setWaitsForStop(before => { const next = new Set(before); if (on) next.add(sessionId); else next.delete(sessionId); return next; }); };
+    void (async () => {
+      const stop = turns.stopping.get(sessionId);
+      if (stop) { waits(true); await stop; waits(false); }
       const bridgeId = observedOwner(sessionId);
-      if (!userId || !bridgeId) return;
-
-      const command: Command = {
-        type: "retry_session",
-        payload: { sessionId, bridgeId },
-        requestId: uuidv4(),
-      };
-
-      publishCommand(command);
-    },
-    [userId, publishCommand, observedOwner]
-  );
+      if (bridgeId && turnsRef.current === turns) await turns.change({ type: "retry_session", payload: { sessionId, bridgeId }, requestId: uuidv4() }, "The computer refused.");
+    })().catch(sayFailed(turns, sessionId, "started again")).finally(() => { turns.starting.delete(sessionId); });
+  }, [userId, turns, observedOwner, sayFailed]);
 
   const dismissSessionBlock = useCallback(async (session: Session) => {
     if (!session.block) return;
@@ -935,63 +977,24 @@ export function useSessions(
     });
   }, [sendCommand, updateSessions]);
 
-  const moveSessionToProject = useCallback(async (session: Session, projectName: string, detach = false, projectId?: string) => {
-    const identity = identityRef.current;
-    const response = await sendCommand({
-      type: "move_session_to_project",
-      requestId: uuidv4(),
-      payload: { sessionId: session.id, bridgeId: session.bridgeId, projectName: projectName || null, ...(projectName && projectId ? { projectId } : {}), ...(detach ? { detach } : {}) },
-    });
-    if (!response.success) throw new Error(response.error ?? "Could not move session");
-    if (identityRef.current !== identity) return;
+  const moveSessionToProject = useCallback((session: Session, projectName: string, detach = false, projectId?: string) =>
+    turns.places.ask(session.id, { project: projectName, detach, ...(projectName && projectId ? { projectId } : {}) }), [turns]);
 
-    const updated = acceptSessionRow((response.data as { session?: unknown } | undefined)?.session);
-    if (!updated || updated.id !== session.id || updated.bridgeId !== session.bridgeId || (updated.projectName || "") !== projectName) {
-      throw new Error("Computer returned an invalid project assignment");
-    }
-    const current = sessionsRef.current.find(row => row.id === updated.id && row.bridgeId === updated.bridgeId);
-    if (!current || current.updatedAt > updated.updatedAt) return;
-
-    observationsRef.current.set(updated.id, ++mutationRef.current);
-    updateSessions(prev => prev.map(row => row === current ? mergeSessionSnapshot(row, updated) : row));
-  }, [sendCommand, updateSessions]);
-
-  const renameSession = useCallback(
-    (sessionId: string, name: string) => {
+  const renameSession = useCallback((sessionId: string, name: string) => {
+    if (!userId || !observedOwner(sessionId)) return;
+    setActionError("");
+    void turns.names.ask(sessionId, name, async wanted => {
       const bridgeId = observedOwner(sessionId);
-      if (!userId || !bridgeId) return;
+      if (bridgeId) await turns.change({ type: "rename_session", payload: { sessionId, name: wanted, bridgeId }, requestId: uuidv4() }, "The computer refused.");
+    }).catch(sayFailed(turns, sessionId, "renamed"));
+  }, [userId, turns, observedOwner, sayFailed]);
 
-      const payload: RenameSessionPayload = { sessionId, name, bridgeId };
-      const command: Command = {
-        type: "rename_session",
-        payload,
-        requestId: uuidv4(),
-      };
-
-      publishCommand(command);
-    },
-    [userId, publishCommand, observedOwner]
-  );
-
-  const setSessionParent = useCallback(
-    async (sessionId: string, parentSessionId: string | null) => {
-      if (!userId) throw Error("Not connected");
-
-      const session = sessionsRef.current.find(row => row.id === sessionId);
-      const parent = sessionsRef.current.find(row => row.id === parentSessionId);
-      if (!session || parentSessionId && !parent) throw Error("Session unavailable.");
-      const payload: UpdateSessionParentPayload = { sessionId, bridgeId: session.bridgeId, parentSessionId, parentBridgeId: parent?.bridgeId };
-      const command: Command = {
-        type: "update_session_parent",
-        payload,
-        requestId: uuidv4(),
-      };
-
-      const response = await sendCommand(command);
-      if (!response.success) throw Error(response.error || "Could not move session.");
-    },
-    [userId, sendCommand]
-  );
+  const setSessionParent = useCallback(async (sessionId: string, parentSessionId: string | null) => {
+    if (!userId) throw Error("Not connected");
+    const parent = sessionsRef.current.find(row => row.id === parentSessionId);
+    if (!sessionsRef.current.some(row => row.id === sessionId) || parentSessionId && !parent) throw Error("Session unavailable.");
+    await turns.places.ask(sessionId, { under: parent ? { id: parent.id, bridgeId: parent.bridgeId } : null });
+  }, [userId, turns]);
 
   const removeSession = useCallback(
     (sessionId: string, onlyIfFinished?: boolean, ownerOnline: boolean = true) => {
@@ -1006,7 +1009,10 @@ export function useSessions(
   }, [userId]);
 
   return {
-    sessions,
+    sessions: shown,
+    actionError,
+    clearActionError,
+    waitsForStop,
     createSession,
     stopSession,
     retrySession,
