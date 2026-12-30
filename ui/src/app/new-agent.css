@@ -5,7 +5,7 @@
   & :is(label, legend, summary, p) { font-size: 16px; line-height: 1.4; color: var(--m2-ink); }
   & label[for], & legend { margin-bottom: 6px; font-weight: 600; text-transform: none; letter-spacing: 0; }
   & :is(label, summary) span, & .text-xs { font-size: 14px; line-height: 1.4; font-weight: 400; color: var(--m2-muted); }
-  & p[role="alert"], & [role="alert"] :is(span, code) { font-size: 14px; color: var(--status-pending); }
+  & p[role="alert"], & [role="alert"] :is(span, code), & .text-xs[role="status"]:not(p) { font-size: 14px; color: var(--status-pending); }
   & .bg-\[var\(--error-tint\)\] span { color: var(--m2-red); }
   /* Words are written in the letters of the page. Folders, models and variables stay in those of code. */
   & :is(input:not([type="checkbox"], [type="radio"]), select, textarea) { min-height: 44px; border-width: 2px; border-radius: 12px; font-size: 16px; }
@@ -30,7 +30,7 @@
   @media (max-width: 767px) {
     /* As in a question: two buttons of one size, over the whole width. While it starts, the word stands above them. */
     & > .sticky.bottom-0 { flex-wrap: wrap; padding-block: 12px; }
-    & > .sticky.bottom-0 > div { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; width: 100%; }
+    & > .sticky.bottom-0 > div { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; width: 100%; }
     & > .sticky.bottom-0 button { padding-inline: 6px; }
   }
 }

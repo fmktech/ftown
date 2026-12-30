@@ -33,6 +33,7 @@ for (const colorScheme of ["light", "dark"] as const) test(`the window for a new
     const [cancel, create] = await Promise.all(["Cancel", "Create Session"].map(name => form(page).getByRole("button", { name, exact: true }).boundingBox()));
     // In one row, and both always in the window, however far it is scrolled.
     expect([cancel!.y, cancel!.height]).toEqual([create!.y, create!.height]);
+    if (width < 768) expect(cancel!.width).toBe(create!.width);
     await expect(form(page).getByRole("button", { name: "Create Session" })).toBeInViewport({ ratio: 1 });
   }
   // The computer that is chosen can be told without its colour.
