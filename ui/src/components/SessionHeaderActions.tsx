@@ -60,7 +60,7 @@ export function SessionHeaderActions(props: SessionHeaderActionsProps) {
 
 const MENU_COLORS = { ghost: "var(--text-primary)", danger: "var(--status-error)", warn: "var(--status-pending)" } as const;
 
-/** The phone's session bar has one line, so the details and actions that do not fit are behind this button. */
+/** The phone's session bar has one line, so the details and actions that do not fit are behind this button. Only today's page has it: with the map, the bar of the stage takes its place. */
 export function SessionBarMenu({ details, ...props }: SessionHeaderActionsProps & { details: readonly string[] }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
