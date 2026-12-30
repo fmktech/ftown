@@ -140,15 +140,15 @@ const gone = (pid: number): boolean => { try { process.kill(pid, 0); return fals
 
 test('nothing of a session stays behind after its own end, a stop and another start', options, async t => {
   const { bridge, id, root, sessions } = await tmuxOfItsOwn(t), b = bridge();
-  const go = join(root, 'go'), command = `echo READY $PPID; while [ ! -e '${go}' ]; do sleep 0.05; done; exit 3`;
-  let shown = 0;
-  const ready = async () => { await waitUntil(() => b.raw().split('READY').length - 1 > shown); shown = b.raw().split('READY').length - 1; const found = processes(id); assert.ok(found.length >= 2, `${found}`); return found; };
-  b.run(command); const first = await ready();
-  b.run(command); await waitUntil(() => first.every(gone)); // another start
-  const second = await ready();
+  const go = join(root, 'go'), command = (run: string) => `echo ${run} $PPID; while [ ! -e '${go}' ]; do sleep 0.05; done; exit 3`;
+  // Each run has its own word: tmux may draw the screen of the one before again.
+  const ready = async (run: string) => { await waitUntil(() => b.raw().includes(run)); const found = processes(id); assert.ok(found.length >= 2, `${found}`); return found; };
+  b.run(command('FIRST')); const first = await ready('FIRST');
+  b.run(command('SECOND')); await waitUntil(() => first.every(gone)); // another start
+  const second = await ready('SECOND');
   b.runner.stop(id); await waitUntil(() => second.every(gone)); // a stop or a removal
   assert.equal(sessions(), ''); assert.deepEqual(b.ends, []);
-  b.run(command); const third = await ready();
+  b.run(command('THIRD')); const third = await ready('THIRD');
   await writeFile(go, ''); assert.deepEqual(await b.ended(), ['Process exited with code 3']);
   await waitUntil(() => third.every(gone)); assert.equal(sessions(), '');
 });
@@ -170,7 +170,9 @@ test('without a tmux that can be called, or after the end of the whole group, a 
   const tmux = execFileSync('/bin/sh', ['-c', 'command -v tmux'], { encoding: 'utf8' }).trim();
   await writeFile(join(root, 'tmux'), `#!/bin/sh\ncase "$1" in set-option) echo asked > '${root}/asked'; exit 1 ;; esac\nexec '${tmux}' "$@"\n`, { mode: 0o755 });
   const b = bridge({ createTmuxSession: o => createTmuxSession({ ...o, env: { ...o.env, PATH: `${root}:${o.env.PATH}` } }) });
-  b.run("printf 'the last sentence\\n'; exit 3");
+  // Nothing holds this session, so it may end only when the client is attached: before that tmux would say "no sessions".
+  b.run(`echo READY; while [ ! -e '${root}/go' ]; do sleep 0.05; done; exit 3`);
+  await waitUntil(() => b.raw().includes('READY')); await writeFile(join(root, 'go'), '');
   assert.deepEqual(await b.ended(), ['Process exited with code 3']);
   assert.equal((await b.lines()).at(-1), '[exited]'); assert.equal(sessions(), '');
   assert.equal(readFileSync(join(root, 'asked'), 'utf8'), 'asked\n');
