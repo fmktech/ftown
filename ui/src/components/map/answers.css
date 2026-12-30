@@ -1,7 +1,7 @@
-/* What an agent asks and what one answers, wherever the map shows it: the inbox, an opened note, the band below a terminal, and the pane beside it.
-   The pane is a part of the page and not of the map, so it needs the word of the root: this file stays loaded when today's page is chosen.
+/* What an agent asks and what one answers, wherever it is shown with the map: the inbox, an opened note, the band below a terminal, and the pane beside it.
+   All four have the class. The pane belongs to the page and not to the map, and this file stays loaded when today's page is chosen: so the root is asked.
    `:where` counts for nothing, so what a note or a band says for itself in its own file wins. */
-:where(.m2 :is(.m2-inbox-today, .m2-open-note, .m2-band-panel), :root:not([data-view="classic"]) .attention-pane) {
+:where(:root:not([data-view="classic"]) .attention-pane) {
   & :is(.text-xs, .text-sm) { line-height: 1.4; }
   & .text-xs { font-size: 14px; }
   & .text-sm { font-size: 16px; }
@@ -13,15 +13,4 @@
   & fieldset label:has(> :is([type="radio"], [type="checkbox"])) { padding: 9px 12px; border-width: 2px; border-color: var(--look-edge); border-radius: 12px; }
   & fieldset label:has(> :checked) { border-color: var(--m2-green); background: color-mix(in srgb, var(--m2-green) 12%, var(--m2-card)); }
   & fieldset :is([type="radio"], [type="checkbox"]) { width: 20px; height: 20px; }
-}
-/* The cards of the inbox: yellow above what waits, as its note on the map. */
-.m2 .m2-inbox-today {
-  & h2 { padding-top: 14px; font-size: 16px; font-weight: 700; color: var(--m2-ink); }
-  & h2 button { font: inherit; }
-  & article { padding: 12px 14px; border: 2px solid var(--m2-line); border-radius: 16px; background: var(--m2-card); }
-  & article[data-kind="waiting"] { border: 3px solid var(--m2-border); }
-  & article[data-kind="waiting"] > div:first-child { margin: -12px -14px 12px; padding: 8px 14px 9px; border-bottom: 3px solid var(--m2-border); border-radius: 12px 12px 0 0; background: var(--m2-ask); color: var(--m2-on-ask); }
-  & article[data-kind="waiting"] > div:first-child p { color: inherit; }
-  /* It is with a manager: quieter by its words and its edge. Text that is see-through is hard to read. */
-  & article[data-kind="withParent"] { border-style: dashed; opacity: 1; }
 }

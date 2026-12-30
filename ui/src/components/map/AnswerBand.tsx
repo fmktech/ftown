@@ -5,6 +5,7 @@ import { InboxItemBody, inboxItemKey, isWithParent, useKeptDrafts, type Describe
 import { Icon, Mark } from "./icons";
 import "./bars.css";
 import "./stage.css";
+import "./answers.css";
 
 const SHOW_RESULT_MS = 6_000, OWN_MS = 3_000;
 
@@ -90,7 +91,7 @@ export function AnswerBand({ sessionId, entries, describeClosed, onDismiss, onRe
       onBlur={event => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) hadFocus.current = false; }}
       onKeyDown={event => { if (open && event.key === "Escape" && !event.nativeEvent.isComposing) { event.stopPropagation(); fold(); } }}>
       {said && <p className="m2-band-result" role="status">{said}</p>}
-      <div ref={panel} id={panelId} className="m2-band-panel m2-today" hidden={!open} onInput={() => requestAnimationFrame(showSend)}
+      <div ref={panel} id={panelId} className="m2-band-panel m2-today attention-pane" hidden={!open} onInput={() => requestAnimationFrame(showSend)}
         onFocus={event => { hadFocus.current = true; if (event.target.tagName === "TEXTAREA") setWriting(itemKey); showSend(); }}>
         <InboxItemBody key={itemKey} layout="card" hideOpenSession entry={entry} onDraft={onDraft} onOpenSession={fold}
           onDismiss={item => own(onDismiss(item))} onReply={(item, message) => own(onReply(item, message))}
