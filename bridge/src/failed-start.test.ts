@@ -110,6 +110,19 @@ test('the run after a failed start begins with a clean terminal', async t => {
   assert.ok(b.shown.join('').startsWith(SCREEN_RESET), JSON.stringify(b.shown));
 });
 
+test('Rerun stores how the new program runs, also when that has changed since the first start', async t => {
+  const b = await bench(t);
+  for (const now of ['tmux', 'direct'] as const) {
+    await b.stored('error');
+    await b.store.saveSession({ ...await b.session(), runtime: now === 'tmux' ? 'direct' : 'tmux' });
+    (b.runner as { getPreferredRuntime: () => string }).getPreferredRuntime = () => now;
+    // Only what is stored counts here; no tmux is to be started.
+    t.mock.method(b.runner, 'run', () => {});
+    assert.equal((await b.controller.retry('s')).ok, true);
+    assert.equal((await b.session()).runtime, now);
+  }
+});
+
 test('before ftown has brought its sessions back, neither Rerun nor Stop takes one for ended', async t => {
   const b = await bench(t);
   await b.stored('running'); b.bringBack(false);

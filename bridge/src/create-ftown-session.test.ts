@@ -1095,7 +1095,7 @@ describe('relaunchFtownSession — entry-point parity with createFtownSession', 
       assert.strictEqual(session.block, undefined);
       assert.strictEqual(session.lastError, undefined);
       assert.strictEqual(session.exitCode, undefined);
-      assert.strictEqual(session.runtime, 'tmux');
+      assert.strictEqual(session.runtime, 'direct', 'as the new program runs, not as the old one did');
       assert.strictEqual(harness.saved.length, 1);
       assert.deepEqual(harness.runs[0], {
         sessionId: 'retry-me',

@@ -523,10 +523,8 @@ async function relaunchFtownSessionImpl(
   delete session.lastError;
   delete session.exitCode;
   delete session.errorReason;
-  if (mode === 'resume') {
-    session.runtime = deps.runner.getPreferredRuntime();
-    session.errorReason = undefined;
-  }
+  // tmux may have been installed or removed since the first start.
+  session.runtime = deps.runner.getPreferredRuntime();
   session.updatedAt = new Date().toISOString();
   const noStart = deps.runner.expectStart?.(session.id);
   try {
