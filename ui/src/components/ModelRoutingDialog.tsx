@@ -326,7 +326,7 @@ export function ModelRoutingDialog({ open, bridgeId, name, send, onClose }: { op
         </div> : <div className="flex flex-wrap items-center gap-2">
           {state.dirty && <span className="mr-auto text-xs text-[var(--text-muted)]">Unsaved changes</span>}
           <button type="button" className={`${button} ${state.dirty ? "" : "ml-auto "}text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]`} disabled={locked} onClick={requestClose}>Close</button>
-          <button type="button" className={`${button} bg-[var(--accent)] text-[var(--bg-void)] hover:bg-[var(--accent-bright)]`} disabled={saveDisabled} onClick={() => void save()}>{view.saving ? "Saving…" : "Save"}</button>
+          <button type="button" className={`${button} bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-bright)]`} disabled={saveDisabled} onClick={() => void save()}>{view.saving ? "Saving…" : "Save"}</button>
         </div>}
       </footer>
     </div>

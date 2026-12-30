@@ -810,7 +810,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
   return (
     <div
       className="flex-1 flex flex-col min-h-0"
-      style={{ background: "var(--bg-void)", position: "relative" }}
+      style={{ background: "var(--terminal-ground)", position: "relative" }}
     >
       {sessionId && bar?.({ connection: connection || null, problem, tokens })}
       {sessionId && !bar && phoneBar && (

@@ -96,7 +96,7 @@ export function ProductWalkthrough({ kind, image, video, alt, sizes, loading, fe
           onClick={play}
           className="absolute bottom-2 left-2 flex min-h-16 max-w-[calc(100%-16px)] items-center gap-2 rounded-full bg-[var(--bg-void)] pr-4 text-left text-[var(--text-primary)] shadow-lg focus-visible:!shadow-[inset_0_0_0_3px_var(--accent)]"
         >
-          <span aria-hidden="true" className="flex h-16 w-16 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-2xl text-[var(--bg-void)]">▶</span>
+          <span aria-hidden="true" className="flex h-16 w-16 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-2xl text-[var(--on-accent)]">▶</span>
           <span className="text-[13px] font-semibold leading-tight">Play {kind === "desktop" ? "AI" : "phone"} demo<br /><span className="text-[var(--text-secondary)]">{Math.ceil(video.durationSeconds)} sec</span></span>
         </button>
       )}

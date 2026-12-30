@@ -75,7 +75,7 @@
 .m2 .m2-body .m2-last { margin-top: 14px; padding-top: 8px; border-top: 2px solid var(--m2-line); }
 /* Parts of today's page inside the map: they take their colours from these variables. */
 .m2 .m2-today {
-  --bg-void: var(--m2-card); --bg-base: var(--m2-card); --bg-surface: var(--m2-card); --bg-elevated: var(--m2-hover); --bg-overlay: var(--m2-card); --bg-hover: var(--m2-hover);
+  --bg-void: var(--m2-card); --bg-base: var(--m2-card); --bg-surface: var(--m2-card); --bg-elevated: var(--m2-hover); --bg-overlay: var(--m2-card); --bg-hover: var(--m2-hover); --on-accent: var(--m2-card); --on-error: var(--m2-card);
   --border-subtle: var(--m2-line); --border-muted: var(--m2-line); --border-default: var(--m2-line); --border-strong: var(--m2-muted);
   --text-primary: var(--m2-ink); --text-secondary: var(--m2-ink); --text-muted: var(--m2-muted); --text-faint: var(--m2-muted);
   --accent: var(--m2-green); --accent-bright: var(--m2-green); --accent-dim: var(--m2-line); --accent-glow: transparent;
