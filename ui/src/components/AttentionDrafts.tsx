@@ -58,8 +58,8 @@ export function AttentionDraftsProvider({ children, keep }: { children: ReactNod
     if (after === draft) return;
     known.current.add(key);
     set(key, after.reply || after.answer ? { ...before, draft: after } : null);
-    // A closed question is not kept over a reload: nothing could show its text again.
-    if (item.closed) return;
+    // A closed question is not kept over a reload: nothing could show its text again. What was kept goes when the text does, as after sending.
+    if (item.closed && hasAnything(after)) return;
     unsaved.current.set(key, item);
     if (left.current || !hasAnything(after)) save(); else timer.current ??= setTimeout(save, SAVE_AFTER_MS);
   }, [set, save]);

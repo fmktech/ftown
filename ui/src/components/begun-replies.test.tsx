@@ -70,6 +70,12 @@ it("is gone once it was sent, answered or put away, and stays when that failed",
   load([question()]); type("Slowly"); await soon(); expect(kept()).toContain("Slowly"); await press("Send answer"); expect(kept()).toBe("");
 });
 
+it("is gone at once also when the question closes before the answer to the reply comes", async () => {
+  let done = () => {}; actions.onReply.mockImplementationOnce(() => new Promise<void>(yes => { done = yes; }));
+  const page = load([message()]); type("Go on"); await soon(); await press("Send reply"); page.show([{ ...message(), closed: "closed" }]); expect(kept()).toContain("Go on");
+  await act(async () => { done(); }); expect(kept()).toBe("");
+});
+
 it("says that it may have arrived when the page went before the answer, for exactly this text", async () => {
   actions.onReply.mockImplementation((entry, text) => queueSessionReply(() => new Promise(() => {}), "owner", entry, text));
   load([message()]); type("Go on"); await soon(); await press("Send reply");
