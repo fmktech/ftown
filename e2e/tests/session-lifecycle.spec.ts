@@ -244,6 +244,8 @@ test.describe("session lifecycle", () => {
     const id = randomUUID();
     const name = `Legacy worker ${id}`;
     const project = `First session ${id}`;
+    // The test deletes its project itself. The other computer may list it a moment longer, so nobody may ask for that a second time.
+    let left = [project, `${project} renamed`];
     const directory = join(BRIDGE_HOME, ".ftown", "data", "sessions", id);
     // Current creation requires a project. Seed a pre-project record in the isolated test bridge.
     const stamp = new Date().toISOString();
@@ -362,9 +364,10 @@ test.describe("session lifecycle", () => {
       await reconnectDashboard(page);
       await expect(source).toBeVisible();
       await expect(renamedProject).toHaveCount(0);
+      left = [];
     } finally {
       await rm(directory, { recursive: true, force: true });
-      await deleteProjects([project, `${project} renamed`]); // Only left when the test has failed.
+      await deleteProjects(left);
     }
   });
 
