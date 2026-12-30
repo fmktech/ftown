@@ -3122,10 +3122,11 @@ describe('LocalApiServer and the last screen of an ended program', () => {
     server.setDependencies(store, { isRunning: () => false } as unknown as ProcessRunner, {} as CentrifugoClient, 'user', terminals);
     const port = await server.start();
     t.after(() => { server.stop(); rmSync(home, { recursive: true, force: true }); });
-    terminals.write('done', 'last words'); terminals.end('done');
+    terminals.write('done', 'last words'); terminals.resize('done', 126, 38); terminals.end('done');
     await new Promise<void>(resolve => terminals.whenParsed('done', resolve));
     assert.match(terminals.lastScreen('done'), /last words/);
     assert.equal((await api(port, 'token', 'DELETE', '/api/sessions/done/screen')).status, 200);
     assert.equal(terminals.lastScreen('done'), '');
+    assert.deepEqual(terminals.getSize('done'), { cols: 126, rows: 38 }, 'the next program begins with it');
   });
 });

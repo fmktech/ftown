@@ -583,7 +583,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
       runRef.current = namedRef.current = data;
       // An older computer starts a program again without the size of this page, and would draw it for another one. Only the page in use
       // says it: several can show the same program.
-      if (again && container.clientWidth && container.clientHeight && document.hasFocus()) sendResizeRef.current(term.cols, term.rows);
+      if (again && container.clientWidth && container.clientHeight && document.visibilityState === "visible" && document.hasFocus()) sendResizeRef.current(term.cols, term.rows);
       return true;
     });
     const copyDisposable = term.parser.registerOscHandler(52, (data) => { copyRequestRef.current(data); return true; });
