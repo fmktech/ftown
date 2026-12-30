@@ -21,6 +21,7 @@ import { accountChannel } from "@security/ledger/channels";
 import { buildUsagePollBatches } from "@/lib/live-usage-polling";
 import { isPreviewDescriptor } from "@/lib/session-preview";
 import { parsePullRequestUrl } from "@/lib/pull-request-url";
+import { createReviewWishes } from "@/lib/review-wishes";
 
 // Re-exported for existing consumers (NewSessionModal, session pickers); the
 // type now lives with the transport that produces it.
@@ -247,10 +248,11 @@ export function useSessions(
 
   // Update the synchronous view before React schedules a render. Request
   // cutoffs and tombstones must reflect all callbacks delivered in one batch.
+  const reviewWishesRef = useRef<ReturnType<typeof createReviewWishes> | null>(null);
   const updateSessions = useCallback((update: (prev: Session[]) => Session[]) => {
-    const next = update(sessionsRef.current);
-    sessionsRef.current = next;
-    setSessions(next);
+    const next = update(sessionsRef.current), shown = reviewWishesRef.current?.quiet(next) ?? next;
+    sessionsRef.current = shown;
+    setSessions(shown);
   }, []);
 
   useEffect(() => {
@@ -921,15 +923,16 @@ export function useSessions(
     }));
   }, [sendCommand, updateSessions]);
 
-  const dismissReview = useCallback(async (session: Session, dismissed: boolean) => {
+  const dismissReview = useCallback((session: Session, dismissed: boolean) => {
+    reviewWishesRef.current ??= createReviewWishes(updateSessions);
     const reviewId = session.card?.reviewId;
-    if (!reviewId) return;
-    const response = await sendCommand({ type: 'dismiss_review', requestId: uuidv4(), payload: { sessionId: session.id, bridgeId: session.bridgeId, reviewId, dismissed } });
-    if (!response.success) throw new Error(response.error ?? 'Could not dismiss the review');
-    const updated = acceptSessionRow((response.data as { session?: unknown } | undefined)?.session);
-    // A newer card may have come before this answer.
-    if (updated) updateSessions(prev => prev.map(row => row.id === updated.id && row.card?.reviewId === reviewId && updated.card?.reviewId === reviewId
-      ? { ...row, card: { ...row.card, reviewDismissed: updated.card.reviewDismissed } } : row));
+    return reviewWishesRef.current.ask(session, dismissed, async wanted => {
+      const response = await sendCommand({ type: 'dismiss_review', requestId: uuidv4(), payload: { sessionId: session.id, bridgeId: session.bridgeId, reviewId, dismissed: wanted } });
+      if (!response.success) throw new Error(response.error ?? 'Could not dismiss the review');
+      // The agent may have come to a newer card before this answer.
+      const card = acceptSessionRow((response.data as { session?: unknown } | undefined)?.session)?.card;
+      return card && card.reviewId === reviewId ? { kept: card.reviewDismissed } : undefined;
+    });
   }, [sendCommand, updateSessions]);
 
   const moveSessionToProject = useCallback(async (session: Session, projectName: string, detach = false, projectId?: string) => {

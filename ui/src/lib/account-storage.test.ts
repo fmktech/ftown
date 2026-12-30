@@ -64,6 +64,7 @@ const WRITERS: Array<[place: string, kind: "account" | "shared" | "stays", key: 
   ["lib/preview-dismissal.ts | PREVIEW_DISMISSAL_STORAGE_KEY", "shared", "ftown.previewDismissed.v1"],
   ["components/AppUpdateNotice.tsx | CHECKED_AT", "stays", "ftown:app-update-checked-at"],
   ["components/AppUpdateNotice.tsx | \"ftown:app-update-later\"", "stays", "ftown:app-update-later"],
+  ["hooks/dashboard/useDashboardController.ts | \"ftown:overviewClosed\"", "stays", "ftown:overviewClosed"],
   ["components/SkillsPage.tsx | MANAGED_KEY", "stays", "ftown:skillsManaged"],
   ["components/TodaySidebar.tsx | \"ftown:sidebarCollapsed\"", "stays", "ftown:sidebarCollapsed"],
   ["components/TodaySidebar.tsx | \"ftown:sidebarWidth\"", "stays", "ftown:sidebarWidth"],

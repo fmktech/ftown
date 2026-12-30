@@ -202,6 +202,17 @@ function resizeTo(width: number) {
   vi.stubGlobal('ResizeObserver', TestResizeObserver);
 }
 
+/** Like `resizeTo`, and the returned function changes the width of what stands there. */
+function resizable(width: number) {
+  const observers = new Set<() => void>();
+  vi.stubGlobal('ResizeObserver', class {
+    private tell: () => void;
+    constructor(callback: ResizeObserverCallback) { this.tell = () => callback([{ contentRect: DOMRect.fromRect({ width }) } as ResizeObserverEntry], this as unknown as ResizeObserver); }
+    observe() { observers.add(this.tell); this.tell(); } unobserve() {} disconnect() { observers.delete(this.tell); }
+  });
+  return (next: number) => act(() => { width = next; for (const tell of [...observers]) tell(); });
+}
+
 it.each([{ width: 900, name: 'wide' }, { width: 500, name: 'compact' }])('$name: closing the selected preview falls back to review, including when expanded', ({ width }) => {
   resizeTo(width);
   const onClose = vi.fn(); const sendCommand = vi.fn(); const onMobileTab = vi.fn(); const onRefit = vi.fn();
@@ -1797,6 +1808,45 @@ describe('a child item in the side pane', () => {
       set({ entries, width });
       expect(childPane('Worker')).toBeNull();
       expect(overview()).toBeTruthy();
+    });
+  });
+
+  describe('what is in front with a closed Overview: every mix of what can stand beside the terminal', () => {
+    const mixes = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15].map(bits => ({ preview: !!(bits & 1), waiting: !!(bits & 2), item: !!(bits & 4), review: !!(bits & 8) }));
+    const ways = ['closed from the start', 'chosen, then the cross', 'chosen in a narrow window, then wide'] as const;
+    it.each(ways.flatMap(way => mixes.map(mix => ({ way, mix, name: Object.entries(mix).filter(([, there]) => there).map(([what]) => what).join(', ') || 'nothing' }))))('$way: $name', ({ way, mix }) => {
+      const manager: Session = { ...reviewFixture, id: 'boss', name: 'Boss', ...(!mix.preview && { preview: undefined }) }, waiting = { ...itemFor('own'), session: manager }, seen = vi.fn();
+      const tabs = () => screen.queryByRole('tablist', { name: 'Auxiliary view' }), choose = (list: string) => fireEvent.click(within(screen.getByRole('tablist', { name: list })).getByRole('tab', { name: 'Overview' }));
+      function Page({ half = false }: { half?: boolean }) {
+        const [closed, setClosed] = useState(way !== ways[1]), [activation, setActivation] = useState(0);
+        return <><button onClick={() => { setClosed(false); setActivation(count => count + 1); }}>Open it</button><SessionWorkspace session={manager} sessions={[manager, worker]} client={null} userId="user" readable={false} sendCommand={vi.fn(async () => ({ requestId: 'r', success: false }))} securityGeneration={0}
+          open={mix.preview} onClose={vi.fn()} isDesktop mobileTab="terminal" onMobileTab={vi.fn()} onRefit={vi.fn()} half={half} reviewOpen={mix.review} overviewClosed={closed} overviewActivation={activation} onCloseOverview={() => setClosed(true)} onOverviewAway={seen}
+          attentionEntries={mix.item ? [childEntry(worker, 'a')] : []} openAttentionId={mix.item ? 'a' : null} onOpenAttentionChange={vi.fn()} onDismissAttention={vi.fn()} onReplyAttention={vi.fn()} onAnswerAttention={vi.fn()} onOpenSessionById={vi.fn()}
+          attention={mix.waiting ? { entry: waiting, shown: true, onShow: vi.fn(), onHide: vi.fn(), onDismiss: vi.fn(), onReply: vi.fn(), onAnswer: vi.fn() } : undefined}><button>Terminal</button></SessionWorkspace></>;
+      }
+      const page = (half = false) => <AttentionDraftsProvider><Page half={half} /></AttentionDraftsProvider>;
+      const width = resizable(way === ways[2] ? 500 : 900); const { rerender } = render(page());
+      if (way === ways[1]) { if (tabs()) choose('Auxiliary view'); fireEvent.click(screen.getByRole('button', { name: 'Close Overview' })); }
+      if (way === ways[2]) { choose('Session view'); expect(overview()).toBeTruthy(); width(900); }
+
+      const slot = mix.item || mix.waiting || mix.preview, front = slot ? 'slot' : mix.review ? 'review' : null;
+      const shown = (selector: string) => { const pane = document.querySelector<HTMLElement>(selector); return !!pane && !pane.hidden; };
+      const inFront = () => overview() ? 'overview' : shown('.session-review-pane') ? 'review' : shown('[id$="session-preview-panel"]') ? 'slot' : null;
+      const selected = () => screen.queryByRole('tablist', { name: 'Session view' }) && within(screen.getByRole('tablist', { name: 'Session view' })).getByRole('tab', { selected: true }).textContent;
+      expect(inFront()).toBe(front); expect(!!screen.queryByRole('separator')).toBe(!!front);
+      expect(tabs() ? within(tabs()!).getAllByRole('tab').map(tab => tab.textContent) : []).toEqual(slot && mix.review ? [mix.item || mix.waiting ? 'Waiting' : 'Preview', 'PR review'] : []);
+
+      // What stands in front can be enlarged; a waiting item never could.
+      if (front === 'review' || (front && !mix.item && !mix.waiting)) {
+        const what = front === 'review' ? 'PR review' : 'preview';
+        fireEvent.click(screen.getByRole('button', { name: `Expand ${what}` })); expect(screen.getByRole('button', { name: `Collapse ${what}` })).toBeTruthy();
+        fireEvent.click(screen.getByRole('button', { name: `Collapse ${what}` }));
+      }
+      // Narrow by itself, or two terminals side by side: the terminal, where the person was.
+      screen.getByRole('button', { name: 'Terminal' }).focus(); width(500); expect(inFront()).toBeNull(); expect(selected()).toBe('Terminal'); width(900); expect(inFront()).toBe(front);
+      rerender(page(true)); expect(inFront()).toBeNull(); expect(selected()).toBe('Terminal'); rerender(page()); expect(inFront()).toBe(front);
+      // Opened by hand it is in front, and closed again all is as before.
+      fireEvent.click(screen.getByRole('button', { name: 'Open it' })); expect(inFront()).toBe('overview'); fireEvent.click(screen.getByRole('button', { name: 'Close Overview' })); expect(inFront()).toBe(front);
     });
   });
 

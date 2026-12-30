@@ -32,6 +32,9 @@ import { usePersistentState } from "@/lib/use-persistent-state";
 import { usePreviewDismissal } from "@/hooks/usePreviewDismissal";
 import { useSessionClipboard } from "@/hooks/useSessionClipboard";
 
+/** Anything else in the storage means open, as at the first visit. */
+const ONLY_TRUE = { deserialize: (raw: string) => raw === "true" };
+
 export interface DashboardProps {
   client: MessageClient | null;
   connectionStatus: ConnectionStatus;
@@ -107,6 +110,7 @@ export function useDashboardController({ client, connectionStatus, connectionErr
   });
   /** The item of a link or a notification that is still loading, and how often the person had done something when they asked for it. */
   const named = useRef<{ id: string; asked: number } | null>(null);
+  const [overviewClosed, setOverviewClosed] = usePersistentState<boolean>("ftown:overviewClosed", false, ONLY_TRUE);
   const [showBridges, setShowBridges] = useState(false);
   const [placements, setPlacements] = usePersistentState<Array<[string, string[]]>>(`ftown:projectBridges:${accountId ?? userId}`, []);
   const projectBridges = useMemo(() => new Map(placements), [placements]);
@@ -311,7 +315,7 @@ export function useDashboardController({ client, connectionStatus, connectionErr
   const markInterruptIdle = useCallback((sessionId: string | null, shellType?: ShellType) => {
     if (sessionId && shellType !== "cursor") markSessionIdle(sessionId);
   }, [markSessionIdle]);
-  const shared = { sessions, inbox, inboxRef, inboxOpen, isDesktop, describeClosed, previewDismissal, askedBelow: !!view?.Face,
+  const shared = { sessions, inbox, inboxRef, inboxOpen, isDesktop, describeClosed, previewDismissal, askedBelow: !!view?.Face, overviewClosed, setOverviewClosed,
     offlineBridges, bridgeIdentities, workspaceById, transport, requestStop, retrySession, markInterruptIdle };
   const both = [{ ...useOpenAgent({ side: left, selectedSessionId: sides.ids[0], ...shared }), setUsageViewSessionId: setUsageLeft }, { ...useOpenAgent({ side: right, selectedSessionId: sides.ids[1], ...shared }), setUsageViewSessionId: setUsageRight }];
   const open = both[sides.active];

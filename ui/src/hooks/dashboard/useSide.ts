@@ -8,6 +8,7 @@ import { parsePullRequestUrl } from "@/lib/pull-request-url";
 import { isPreviewDescriptor } from "@/lib/session-preview";
 import { getSessionRelaunchLabel } from "@/lib/session-relaunch";
 import { useTerminalKeys } from "@/hooks/useTerminalKeys";
+import { childrenWant, type OverviewAway, type OverviewOffer } from "@/lib/overview-away";
 import type { Session } from "@/types";
 
 export type SideTab = "sessions" | "terminal" | "overview" | "preview" | "review";
@@ -49,7 +50,7 @@ export function useSideState() {
 }
 
 /** What stands beside the terminal of one open agent: the waiting item, the preview, the review and, on a phone, which of them is on screen. */
-export function useSide({ side, sessionId, session, sessions, inbox, inboxRef, inboxOpen, isDesktop, describeClosed, previewDismissal, askedBelow = false }: {
+export function useSide({ side, sessionId, session, sessions, inbox, inboxRef, inboxOpen, isDesktop, describeClosed, previewDismissal, askedBelow = false, overviewClosed = false, setOverviewClosed }: {
   side: ReturnType<typeof useSideState>;
   /** Known before `session`: a new agent is chosen before it is in the list. */
   sessionId: string | null; session: Session | null; sessions: Session[]; inbox: InboxEntry[]; inboxRef: RefObject<InboxEntry[]>;
@@ -58,6 +59,8 @@ export function useSide({ side, sessionId, session, sessions, inbox, inboxRef, i
   previewDismissal: ReturnType<typeof usePreviewDismissal>;
   /** What waits is shown below the terminal, not in the pane beside it. */
   askedBelow?: boolean;
+  /** The person closed the Overview beside the terminal, on this device and for all managers. */
+  overviewClosed?: boolean; setOverviewClosed?: (closed: boolean) => void;
 }) {
   const { openAttentionPane, setOpenAttention, setMobileTab, terminalRef, workspaceFocusRef, scheduleTerminalRenderAdjustment } = side;
   const { isDismissed, setPreviewDismissed } = previewDismissal;
@@ -175,8 +178,13 @@ export function useSide({ side, sessionId, session, sessions, inbox, inboxRef, i
     setMobileTab("review");
   }, [setMobileTab]);
   const focusAfterMove = useCallback(() => { moveFocusAfterHideRef.current = true; }, []);
+  /** Set while the closed Overview could stand beside the terminal: the header then offers it. */
+  const [overviewAway, setOverviewAway] = useState<OverviewAway | null>(null), [overviewActivation, setOverviewActivation] = useState(0);
+  const closeOverview = useCallback(() => { setOverviewClosed?.(true); focusAfterMove(); }, [setOverviewClosed, focusAfterMove]);
+  const overviewOffer: OverviewOffer | null = overviewAway && session && {
+    ...overviewAway, ...childrenWant(session, sessions, inbox), onOpen: () => { setOverviewClosed?.(false); setOverviewActivation(count => count + 1); } };
 
   return { selectedWaitingEntry, paneEntry, onWaitingDraft, selectedPreviewDescriptor, previewOpen, setPreviewOpen, previewActivation, showPreviewOf, reviewIdentity, reviewOpen, reviewActivation: reviewChoice.activation, setOpenAttentionFront, openReview, closeReview, startReview,
-    sessionActivation, attentionMarker, attentionShown, showAttention, hideAttention, clearHiddenAttention, enter, sidePaneOpen, selectedHasChildren, focusAfterMove, attentionActivation, previewNew, onPreviewSeen, typing, releaseTyping: release, refitTerminal, sessionRelaunchLabel,
+    sessionActivation, attentionMarker, attentionShown, showAttention, hideAttention, clearHiddenAttention, enter, sidePaneOpen, selectedHasChildren, focusAfterMove, overviewClosed, closeOverview, overviewOffer, overviewActivation, setOverviewAway, attentionActivation, previewNew, onPreviewSeen, typing, releaseTyping: release, refitTerminal, sessionRelaunchLabel,
     copySheetText, handleMobilePaste, hostPasteAvailable, handleHostPaste, handleMobileSelectText, handleCopySheetClose };
 }

@@ -493,6 +493,28 @@ body {
 .session-preview-separator:hover, .session-preview-separator:focus-visible { background: var(--accent-dim); }
 .session-preview-drag-shield { position: absolute; inset: 0; cursor: col-resize; }
 .session-preview-tabs { display: flex; flex: none; border-bottom: 1px solid var(--border-muted); background: var(--bg-surface); }
+/* The head of the column beside a terminal: its tabs or its name, and the cross of the Overview. */
+.session-aux-head { display: flex; flex: none; align-items: center; border-bottom: 1px solid var(--border-muted); background: var(--bg-surface); }
+.session-aux-head .session-preview-tabs { flex: 1; min-width: 0; border-bottom: 0; }
+.session-aux-head .session-preview-icon { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 44px; height: 44px; margin-right: 4px; padding: 0; }
+/* The closed Overview, in the terminal's header. A narrow header shows its symbol only, so that the details keep their line. */
+.terminal-head { container: terminal-head / inline-size; }
+.overview-open { position: relative; display: inline-flex; align-items: center; justify-content: center; flex: none; min-height: 32px; padding: 0 10px; font-size: 12px; }
+.overview-open svg { display: none; }
+@container terminal-head (max-width: 836px) {
+  .overview-open { width: 32px; padding: 0; }
+  .overview-open svg { display: block; }
+  .overview-word { display: none; }
+}
+/* On the corner, without room of their own: what arrives must not make the header break into another line. */
+.overview-marks { position: absolute; top: -6px; right: -6px; display: flex; gap: 2px; pointer-events: none; }
+.overview-open b { min-width: 16px; padding: 0 4px; border-radius: 8px; background: var(--accent); color: var(--bg-void); font-size: 10px; line-height: 16px; text-align: center; }
+.overview-open i { width: 16px; border-radius: 50%; background: var(--status-error); color: var(--bg-void); font: 700 11px/16px var(--font-mono); text-align: center; }
+/* It lies over the details beside it for its moment, for the same reason, and lets clicks through to them. */
+.overview-said { position: absolute; top: 0; right: 100%; z-index: 1; display: flex; align-items: center; width: max-content; max-width: 56ch; height: 32px; background: var(--bg-surface); font-size: 11px; line-height: 16px; pointer-events: none; }
+.overview-said:not(:empty) { padding: 0 8px; }
+.overview-said span { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.overview-said[data-warn] { color: var(--status-pending); }
 
 /* Native preview conversation */
 .preview-chat-launcher { position:absolute; right:12px; bottom:12px; z-index:5; display:flex; align-items:center; justify-content:center; width:44px; height:44px; padding:0; background:var(--bg-elevated); box-shadow:var(--shadow-md); }

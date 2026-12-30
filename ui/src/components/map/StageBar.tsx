@@ -1,3 +1,4 @@
+import { overviewWords, type OverviewOffer } from "@/lib/overview-away";
 import type { TerminalNow } from "../Terminal";
 import type { Elsewhere } from "./elsewhere";
 import { Icon, Mark, type IconName } from "./icons";
@@ -23,6 +24,8 @@ export interface StageBarProps {
   others?: { count: number; onOpen: () => void };
   /** What waits of this agent and is not shown yet, because somebody types: only on a phone. */
   own?: { count: number; onOpen: () => void };
+  /** The Overview of this manager is closed: its button, and what it would say. */
+  overview?: OverviewOffer | null;
   /** The preview is new. */
   previewNew?: boolean;
   /** What is wrong with other computers. The map says it, and is covered now. */
@@ -38,7 +41,7 @@ export interface StageBarProps {
 /** `data-page`: a button for the whole page. It stands in the left bar, but pressing it does not make the left side the active one. */
 
 /** The thin bar over an open terminal. */
-export function StageBar({ tile, color, look, now, actions, onBack, others, own, previewNew, elsewhere, relaunch, onSplit, keys, onClose }: StageBarProps) {
+export function StageBar({ tile, color, look, now, actions, onBack, others, own, overview, previewNew, elsewhere, relaunch, onSplit, keys, onClose }: StageBarProps) {
   const { session, computer } = tile, path = PATH[computer.path], unsure = computer.path !== "offline" && computer.line ? LINE[computer.line] : null;
   // What the terminal knows of its own line comes first.
   const connection = now.connection ?? unsure ?? path.words, problem = now.problem ?? unsure;
@@ -68,6 +71,8 @@ export function StageBar({ tile, color, look, now, actions, onBack, others, own,
         </div>
         {/* It comes and goes: left of the other buttons, with a place kept for it, so that none moves under the finger. */}
         {waiting && <button type="button" {...forPage} className="m2-button m2-stage-others" aria-label={waiting} title={`${waiting}. Open the inbox`} onClick={others.onOpen}><Icon name="inbox" /><b>{count}</b></button>}
+        {overview && <><span role="status" className="m2-stage-said" data-warn={overview.said?.warn || undefined} title={overview.said?.message}>{overview.said?.message}</span>
+          <button type="button" className="m2-button m2-stage-overview" aria-label={overviewWords(overview)} title="Open Overview" onClick={overview.onOpen}>Overview{overview.count > 0 && <b aria-hidden="true">{overview.count > 99 ? "99+" : overview.count}</b>}{overview.blocked && <Mark state="stuck" />}</button></>}
         {own && <button type="button" className="m2-button m2-stage-own" aria-label={`${own.count} open ${own.count === 1 ? "question or message" : "questions or messages"} of ${tile.name}`} title="Waiting for you. Show it" onClick={own.onOpen}><Mark state="asks" /><b>{own.count}</b></button>}
         <button type="button" className="m2-button m2-stage-computer" data-off={away || undefined} aria-label={`${computer.name}, ${connection}`}
           title={[`${computer.name}, ${connection}`, now.tokens].filter(Boolean).join("\n")} onClick={actions.openComputers}>

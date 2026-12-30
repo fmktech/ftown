@@ -830,7 +830,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
           {/* Terminal header */}
           <div
             data-testid="terminal-header"
-            className="shrink-0 flex items-center gap-x-2 px-3"
+            className="terminal-head shrink-0 flex items-center gap-x-2 px-3"
             style={{
               minHeight: 44,
               borderBottom: "1px solid var(--border-subtle)",

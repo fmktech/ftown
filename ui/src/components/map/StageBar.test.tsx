@@ -107,3 +107,9 @@ it("shows what waits of this agent, and that its preview is new", () => {
   s.press("2 open questions or messages of Search page"); expect(onOpen).toHaveBeenCalledOnce(); s.press("Preview, new"); expect(s.actions.openPreview).toHaveBeenCalledExactlyOnceWith("s1");
   cleanup(); show(); expect(screen.queryByRole("button", { name: /open question/ })).toBeNull(); expect(screen.getByRole("button", { name: "Preview" })).toBeTruthy();
 });
+
+it("offers the closed Overview, with what must not be missed, and says what became of an answer", () => {
+  const onOpen = vi.fn(), s = show({}, { overview: { count: 2, blocked: true, said: { message: "Answer delivered to Plum.", warn: false }, onOpen } });
+  expect(screen.getByRole("status").textContent).toBe("Answer delivered to Plum."); s.press("Overview, 2 open requests, an agent is blocked"); expect(onOpen).toHaveBeenCalledOnce();
+  cleanup(); show(); expect(screen.queryByRole("button", { name: /^Overview/ })).toBeNull();
+});
