@@ -1,19 +1,21 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import "./bars.css";
 import { Icon, type IconName } from "./icons";
 
 /** A panel over the map. It takes the focus, Esc closes it, and the focus goes back to the button that opened it. */
 export function Panel({ name, icon, side, onClose, children }: { name: string; icon: IconName; side: "left" | "right"; onClose: () => void; children: ReactNode }) {
   const panel = useRef<HTMLElement>(null), close = useRef(onClose);
+  // Now, and not in the effect: what the panel shows may take the focus before that.
+  const [opener] = useState(() => document.activeElement);
   close.current = onClose;
   useEffect(() => {
-    const opener = document.activeElement, element = panel.current;
+    const element = panel.current;
     element?.focus();
     return () => {
-      // Only if the focus is not somewhere else by now, for example in a window that the panel opened.
-      if (opener instanceof HTMLElement && opener.isConnected && (document.activeElement === document.body || element?.contains(document.activeElement))) opener.focus();
+      // Only if the focus is not somewhere else by now, for example in a window that the panel opened. The page itself sees to a terminal: on a phone the keys would come.
+      if (opener instanceof HTMLElement && opener.isConnected && !opener.closest(".xterm") && (document.activeElement === document.body || element?.contains(document.activeElement))) opener.focus();
     };
-  }, []);
+  }, [opener]);
   return <section ref={panel} tabIndex={-1} role="dialog" aria-label={name} className={`m2-panel m2-at-${side}`}
     onKeyDown={event => {
       if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing) return;
