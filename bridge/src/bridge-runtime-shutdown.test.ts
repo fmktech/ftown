@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { Command } from 'commander';
+import { endWithBridge } from './program-state.js';
 import { BridgeRestart, type BridgeRestartDeps } from './bridge-restart.js';
 import { boundedStartupWait } from './bridge-runtime.js';
 import type { BridgeLifecycle } from './local-api-server.js';
@@ -110,7 +111,7 @@ test('the running bridge does not restart during an update or a shutdown', async
       }, program: configureUpdateOptions(new Command()), updateLaunch, workspaceConfigured: true, commandName: 'ftown start', stopping: false, shutdownRun: undefined,
       process: { env: { FTOWN_BACKGROUND_BRIDGE: '1' }, argv: ['node', '/cli.js', 'start'] }, startEnvironment: {}, dataDir: '/data',
       ftownHome: '/data', recordRestart() {}, stopAfterReply() {}, updates: { inProgress: false }, assertUpdateReservationAllowed() {}, resurrectionComplete: true, watchReattachInFlight: new Set(),
-      store: { listSessions: async () => [] }, runner: { canDetachForUpdate: () => true }, ...known,
+      store: { listSessions: async () => [] }, runner: { canDetachForUpdate: () => true, mayHaveProgram: () => false }, endWithBridge, resurrection: { unreachable: new Set(['e']) }, ...known,
     }) as { restart: BridgeRestart };
     return (await restart.request({})).body.error;
   };
@@ -121,7 +122,7 @@ test('the running bridge does not restart during an update or a shutdown', async
   assert.match(await refusal({ commandName: 'ftown-bridge' }) as string, /foreground/);
   for (const known of [{ resurrectionComplete: false }, { watchReattachInFlight: new Set(['id']) }, { runner: { canDetachForUpdate: () => false } }])
     assert.match(await refusal(known) as string, /being restored/);
-  const sessions = [{ id: 'a', status: 'running' }, { id: 'b', status: 'running', runtime: 'direct' }, { id: 'c', status: 'pending' }, { id: 'd', status: 'completed' }];
+  const sessions = [{ id: 'a', status: 'running' }, { id: 'b', status: 'running', runtime: 'direct' }, { id: 'c', status: 'pending' }, { id: 'd', status: 'completed' }, { id: 'e', status: 'running' }];
   assert.match(await refusal({ store: { listSessions: async () => sessions }, listFtownTmuxSessions: () => ['a', 'b'] }) as string, /^2 direct sessions/);
 });
 
