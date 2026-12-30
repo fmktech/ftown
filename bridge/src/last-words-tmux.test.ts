@@ -236,7 +236,9 @@ for (const file of ['/bin/sh', '/bin/bash']) test(`a program does not start with
   assert.equal(existsSync(join(root, 'started')), false);
 });
 
-for (const file of ['/bin/sh', '/bin/bash']) test(`a variable that the shell does not let be set stops no start: ${file}`, { ...options, skip: options.skip || (existsSync(file) ? false : `${file} is not there`) }, async t => {
+// On macOS /bin/sh is bash too, and called so it ends at a variable that it refuses, before anything of ftown can say more.
+const shIsBash = existsSync('/bin/sh') && execFileSync('/bin/sh', ['-c', 'echo "$BASH_VERSION"'], { encoding: 'utf8' }).trim() !== '';
+for (const file of shIsBash ? ['/bin/bash'] : ['/bin/sh', '/bin/bash']) test(`a variable that the shell does not let be set stops no start: ${file}`, { ...options, skip: options.skip || (existsSync(file) ? false : `${file} is not there`) }, async t => {
   const { bridge, root } = await tmuxOfItsOwn(t);
   __setSessionShellResolverForTest(() => ({ file, kind: 'bash' })); t.after(() => __resetSessionShellResolverForTest());
   // Some people export UID for docker. bash refuses it, wherever it stands.
