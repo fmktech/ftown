@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import type { PlanItem } from './coordination/contract-c.js';
 import type { CreateFtownSessionInput } from './create-ftown-session.js';
-import { handoffScreen, handoffSession, pickAvailableRouting, waitForSessionHealthy, type SessionHandoffDeps } from './session-handoff.js';
+import { handoffScreen, buildHandoffBrief, handoffSession, pickAvailableRouting, waitForSessionHealthy, type SessionHandoffDeps } from './session-handoff.js';
 import { screenTail } from './session-block.js';
 import type { Session } from './types.js';
 
@@ -518,4 +518,11 @@ test('the brief shows the same screen as the whole log would, and a usual log is
     assert.equal(screenTail(text, 300, 12_000), screenTail(log, 300, 12_000), name);
     if (!whole) assert.ok(most < log.length, `${name}: ${most} of ${log.length}`);
   }
+});
+
+test('the brief says that the agent before could not start', () => {
+  const brief = (start?: { failed: true; why: 'disk_full' }) => buildHandoffBrief({ screen: '', commitNote: '', logText: '', diffText: '',
+    session: { id: 'a', name: 'a', block: { reason: 'crashed', screenTail: '', detectedAt: '', transitionKey: 'k', ...(start && { start }) } } as Session });
+  assert.match(brief({ failed: true, why: 'disk_full' }), /^reason: crashed\nstart: could not start \(the disk is full\)$/m);
+  assert.doesNotMatch(brief(), /start:/);
 });
