@@ -32,8 +32,8 @@ export function useBegunReplies({ client, account, ready, inbox, sendCommand }: 
         void send.current({ type: "get_session_attention_result", requestId: uuidv4(), payload: { bridgeId, sessionId, eventId } }).catch(() => null).then(result => {
           const data = result?.data as { state?: unknown; eventId?: unknown; code?: unknown } | undefined, code = String(data?.code);
           if (result?.success ? data?.state === "resolved" && data.eventId === eventId : OVER.has(code)) replies.drop(question);
-          // No answer: again when something changes here.
-          else if (!result?.success && !OLDER.has(code)) asked.current.delete(name);
+          // Still open (a child's question is not in this list), or no answer: again when something changes here.
+          else if (!OLDER.has(code)) asked.current.delete(name);
         });
       }
     }, ASK_AFTER_MS);

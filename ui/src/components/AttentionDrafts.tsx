@@ -61,7 +61,7 @@ export function AttentionDraftsProvider({ children, keep }: { children: ReactNod
     // A closed question is not kept over a reload: nothing could show its text again. What was kept goes when the text does, as after sending.
     if (item.closed && hasAnything(after)) return;
     unsaved.current.set(key, item);
-    if (left.current || !hasAnything(after)) save(); else timer.current ??= setTimeout(save, SAVE_AFTER_MS);
+    if (!hasAnything(after)) save(); else timer.current ??= setTimeout(save, SAVE_AFTER_MS);
   }, [set, save]);
   const remember = useCallback((item: InboxEntry) => {
     const key = keyOf(item), before = now.current.get(key);
@@ -100,11 +100,13 @@ export interface ItemDraft {
 }
 /** The text of one item. Without a provider the component that asks keeps it itself. */
 export function useAttentionDraft(item: InboxEntry): ItemDraft {
-  const shared = useContext(Drafts), key = keyOf(item), latest = useRef(item); latest.current = item;
+  const shared = useContext(Drafts), key = keyOf(item), latest = useMemo(() => ({ current: item }), [key]);
+  // One holder for each item: what comes late, as the end of a dismissal, changes the item it was begun for, also when this place shows another by then.
+  latest.current = item;
   const [own, setOwn] = useState(EMPTY);
   const changeShared = shared?.change, rememberShared = shared?.remember, restore = shared?.restore, closed = !!item.closed;
-  useLayoutEffect(() => { restore?.(latest.current); }, [restore, key, closed]);
-  const change = useCallback((apply: Change) => changeShared ? changeShared(latest.current, apply) : setOwn(apply), [changeShared, key]);
+  useLayoutEffect(() => { restore?.(latest.current); }, [restore, latest, closed]);
+  const change = useCallback((apply: Change) => changeShared ? changeShared(latest.current, apply) : setOwn(apply), [changeShared, latest]);
   const remember = useCallback((item: InboxEntry) => rememberShared?.(item), [rememberShared]);
   const kept = shared?.drafts.get(key), draft = shared ? kept?.draft ?? EMPTY : own;
   return { draft, change, remember, maybeSent: kept?.sent?.reply === draft.reply ? kept.sent.how : null };

@@ -17,13 +17,16 @@ function readIntent(key: string): string | null {
   try { return pending.get(key) ?? localStorage.getItem(key)?.split("|")[0] ?? sessionStorage.getItem(key); }
   catch { return pending.get(key) ?? null; }
 }
+/** False: that storage is full. This tab's own has room of its own. */
+function setLasting(key: string, value: string): boolean {
+  try { localStorage.setItem(key, `${value}|${Date.now()}`); return true; } catch { return false; }
+}
 function saveIntent(key: string, value: string | null, lasting: boolean) {
   if (value) pending.set(key, value);
   else pending.delete(key);
   try {
     if (!value) { localStorage.removeItem(key); sessionStorage.removeItem(key); }
-    else if (lasting) localStorage.setItem(key, `${value}|${Date.now()}`);
-    else sessionStorage.setItem(key, value);
+    else if (!lasting || !setLasting(key, value)) sessionStorage.setItem(key, value);
   } catch { /* Memory retains the pending ID for the life of this page. */ }
 }
 

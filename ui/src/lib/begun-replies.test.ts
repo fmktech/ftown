@@ -78,6 +78,12 @@ it("a reply whose answer never came keeps its id over the end of the app, for ex
   sessionStorage.clear(); vi.advanceTimersByTime(BEGUN_KEPT_MS); vi.resetModules(); await import("./begun-replies"); expect(localStorage).toHaveLength(0);
 });
 
+it("keeps the reply's id in this tab when the lasting storage is full", async () => {
+  const set = Storage.prototype.setItem; vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) { if (this === localStorage) throw new DOMException("full", "QuotaExceededError"); set.call(this, key, value); });
+  await queueSessionReply(async () => ({ requestId: "r", success: false }), "owner", entry, "still here").catch(() => {});
+  vi.resetModules(); expect((await import("./session-reply")).unconfirmedReply("owner", entry, "still here")).toBe("same id");
+});
+
 it("a reply that arrived leaves nothing behind", async () => {
   await queueSessionReply(async command => ({ requestId: command.requestId, success: true, data: { sessionId: "s", status: "queued", messageId: "m", replyId: (command.payload as { replyId: string }).replyId } }), "owner", entry, "yes, go on");
   expect([localStorage.length, sessionStorage.length]).toEqual([0, 0]); expect(unconfirmedReply("owner", entry, "yes, go on")).toBeNull();

@@ -7,7 +7,7 @@ import { clearAccount } from "@/lib/account-storage";
 import type { MessageClient } from "@/lib/message-client";
 import { queueSessionReply } from "@/lib/session-reply";
 import type { Session } from "@/types";
-import { AttentionDraftsProvider } from "./AttentionDrafts";
+import { AttentionDraftsProvider, useAttentionDraft } from "./AttentionDrafts";
 import { InboxItemBody, type InboxEntry } from "./SessionInbox";
 
 const client = { securityRuntime: { identity: { endpoint: { id: "browser" } }, state: () => ({ status: "ready" }), bridge: (id: string) => ({ permissions: ["read"], endpoint: { id: `key-of-${id}` } }) } } as unknown as MessageClient;
@@ -88,8 +88,20 @@ it("a closed question keeps its text on the page as before, and nothing more of 
   expect(field().value).toBe("half"); type("half more"); await soon(); window.dispatchEvent(new Event("pagehide")); expect(kept()).toBe("");
 });
 
-it("a page that was left writes nothing any more after the saved data was cleared", async () => {
-  let failed = (_: Error) => {}; actions.onReply.mockImplementationOnce(() => new Promise((_, no) => { failed = no; }));
-  const page = load([message()]); type("half"); await press("Send reply"); type("half more"); page.leave(); expect(kept()).toContain("half more");
-  clearAccount("owner"); await act(async () => { failed(new Error("offline")); }); window.dispatchEvent(new Event("pagehide")); document.dispatchEvent(new Event("visibilitychange")); await soon(); expect(localStorage).toHaveLength(0);
+/** A place that shows an item. What it was given for changing the text can come late. */
+function Place({ entry, give }: { entry: InboxEntry; give: (change: (reply: string) => void) => void }) {
+  const { draft, change } = useAttentionDraft(entry); give(reply => change(() => ({ reply, answer: null }))); return <output>{draft.reply}</output>;
+}
+const holder = (entry: InboxEntry, give: (change: (reply: string) => void) => void) => <AttentionDraftsProvider keep={{ replies: new BegunReplies(client, "owner", new Map()), ready: birch }}><Place entry={entry} give={give} /></AttentionDraftsProvider>;
+
+it("a page that was left writes nothing any more after the saved data was cleared, even if its text still changes", async () => {
+  let late = (_: string) => {}; const view = render(holder(message(), change => { late = change; }));
+  act(() => late("half")); view.unmount(); expect(kept()).toContain("half");
+  clearAccount("owner"); act(() => late("half more")); window.dispatchEvent(new Event("pagehide")); document.dispatchEvent(new Event("visibilitychange")); await soon(); expect(localStorage).toHaveLength(0);
+});
+
+it("a change that comes late belongs to the item it was begun for, also when the place shows another one", async () => {
+  const given: ((reply: string) => void)[] = [], view = render(holder(message("birch"), change => given.push(change))), first = given[0];
+  view.rerender(holder(message("moss"), change => given.push(change))); act(() => given.at(-1)!("for moss")); act(() => first(""));
+  expect(screen.getByRole("status").textContent).toBe("for moss"); act(() => first("for birch")); expect(screen.getByRole("status").textContent).toBe("for moss");
 });

@@ -28,9 +28,16 @@ it.each([["it is open", { success: true, data: { eventId: "ask", state: "open" }
   const { later } = start(answer); await later(); expect(stored()).toBe(1);
 });
 
-it("asks nothing while the question is open here or its computer has not answered, and once when it goes away", async () => {
+it("asks nothing while the question is open here or its computer has not answered", async () => {
   const { rerender, later, sendCommand } = start({ success: true, data: { eventId: "ask", state: "open" } }, { ready: nobody, inbox: [] });
   await later(); rerender({ ready, inbox: [entry] }); await later(); expect(sendCommand).not.toHaveBeenCalled();
-  rerender({ ready, inbox: [] }); await later(); await later(); rerender({ ready: new Set(ready), inbox: [] }); await later(); expect(sendCommand).toHaveBeenCalledOnce();
-  rerender({ ready, inbox: [entry] }); rerender({ ready, inbox: [] }); await later(); expect(sendCommand).toHaveBeenCalledTimes(2);
+});
+
+it("a question that is open elsewhere is asked for again only when something changes, and an older computer never again", async () => {
+  const open = start({ success: true, data: { eventId: "ask", state: "open" } });
+  await open.later(); await open.later(); expect(open.sendCommand).toHaveBeenCalledOnce();
+  open.sendCommand.mockResolvedValue({ success: true, data: { eventId: "ask", state: "resolved" } }); open.rerender({ ready: new Set(ready), inbox: [] }); await open.later();
+  expect(open.sendCommand).toHaveBeenCalledTimes(2); expect(stored()).toBe(0); open.unmount();
+  new BegunReplies(client, "owner", new Map()).write(question, { reply: "half", answer: null });
+  const older = start(failed("unknown_command")); await older.later(); older.rerender({ ready: new Set(ready), inbox: [] }); await older.later(); expect(older.sendCommand).toHaveBeenCalledOnce();
 });
