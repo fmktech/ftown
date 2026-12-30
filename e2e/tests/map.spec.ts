@@ -239,10 +239,10 @@ for (const face of ["map", "classic"] as const) test(`the map is saved with the 
   const saved = () => page.evaluate(async () => {
     const files: string[] = [];
     for (const name of await caches.keys()) if (name.startsWith("ftown-workspace-shell-")) for (const { url } of await (await caches.open(name)).keys())
-      if (/\.(js|css)$/.test(url) && (await (await caches.match(url))!.text()).includes("m2-tile")) files.push(url);
+      if (/\.(js|css)$/.test(new URL(url).pathname) && (await (await caches.match(url))!.text()).includes("m2-tile")) files.push(url);
     return files;
   });
-  await expect.poll(async () => (await saved()).map(url => url.split(".").at(-1)).sort(), { timeout: 45_000 }).toEqual(["css", "js"]);
+  await expect.poll(async () => (await saved()).map(url => new URL(url).pathname.split(".").at(-1)).sort(), { timeout: 45_000 }).toEqual(["css", "js"]);
   const files = await saved();
   await context.setOffline(true);
   await page.goto("/workspace/connect");
