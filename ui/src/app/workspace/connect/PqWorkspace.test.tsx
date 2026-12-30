@@ -496,7 +496,7 @@ it('asks before it removes the key of this installation, and hands on the answer
   const ask = async () => fireEvent.click(await screen.findByRole('button', { name: 'Remove local enrollment', hidden: true }));
   const answer = (name: string) => act(async () => { fireEvent.click(screen.getByRole('button', { name, hidden: true })); });
   const said = vi.mocked(deleteDevice);
-  await ask(); expect(screen.getByRole('dialog', { hidden: true }).textContent).toContain('boards, project lists and sessions');
+  await ask(); expect(screen.getByRole('dialog', { hidden: true }).textContent).toContain('boards, project lists, sessions and replies not sent yet');
   await answer('Cancel'); expect(said).not.toHaveBeenCalled(); expect(screen.queryByRole('dialog', { hidden: true })).toBeNull();
   await ask(); await answer('Clear'); expect(said.mock.calls).toEqual([['workspace', true]]);
   said.mockRejectedValueOnce(new SavedDataError());

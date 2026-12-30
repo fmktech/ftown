@@ -37,7 +37,7 @@ export function useKeptDrafts(live: readonly InboxEntry[], describe: DescribeClo
     return next;
   }), []);
   const open = new Set(live.map(inboxItemKey));
-  const kept = [...(everywhere && typed) || drafts].flatMap(([key, entry]) => open.has(key) ? [] : describe(entry) ?? []);
+  const kept = [...(everywhere && typed && new Map(typed.map(entry => [inboxItemKey(entry), entry]))) || drafts].flatMap(([key, entry]) => open.has(key) ? [] : describe(entry) ?? []);
   return { kept, onDraft };
 }
 /** Turn the bridge's answer outcome into the one-line result the answer form shows. */
@@ -128,7 +128,7 @@ function ItemTime({ at, finished }: { at: number; finished?: boolean }) {
 
 /** `layout`: the side pane shows everything at once; on the Inbox page the reply box opens on tap, and a finished item is one row that opens; a note on the map is a card in the words of the map. */
 export function InboxItemBody({ entry, onOpenSession, onDismiss, onReply, onAnswer, hideOpenSession, initiallyExpanded = false, layout = "pane", onDraft }: { /** Says whether the item holds typed text, for `useKeptDrafts`. */ onDraft?: (entry: InboxEntry, typed: boolean) => void; layout?: "pane" | "card" | "row" | "note";  entry: InboxEntry; onOpenSession: (id: string) => void; onDismiss: (entry: InboxEntry) => Promise<void>; onReply: (entry: InboxEntry, message: string) => Promise<void>; onAnswer: (entry: InboxEntry, answers: AttentionAnswerEntry[]) => Promise<AttentionAnswerSubmitResult>; hideOpenSession?: boolean; initiallyExpanded?: boolean }) {
-  const [typedDraft, changeDraft, remember] = useAttentionDraft(inboxItemKey(entry)); const draft = typedDraft.reply;
+  const { draft: typedDraft, change: changeDraft, remember, maybeSent } = useAttentionDraft(entry); const draft = typedDraft.reply;
   const setDraft = (reply: string) => changeDraft(previous => ({ ...previous, reply }));
   const changeAnswer = useCallback((change: (answer: AnswerDraft | null) => AnswerDraft | null) => changeDraft(previous => ({ ...previous, answer: change(previous.answer) })), [changeDraft]);
   const forget = () => changeDraft(() => ({ reply: "", answer: null }));
@@ -229,6 +229,7 @@ export function InboxItemBody({ entry, onOpenSession, onDismiss, onReply, onAnsw
     <p className="text-xs text-[var(--text-muted)]">This message has no question to answer. Open the session or dismiss it.</p>
     </> : <>
     {showReplyBox && <label className="flex min-w-0 flex-col gap-1 text-xs text-[var(--text-muted)]">Reply to {name}<textarea autoFocus={replying} onFocus={() => setReplying(true)} className="min-h-20 w-full min-w-0 rounded-md border border-[var(--border-muted)] bg-[var(--bg-surface)] p-2 text-sm text-[var(--text-primary)]" maxLength={65536} value={draft} onChange={event => { setDraft(event.target.value); setMessage(""); setError(""); }} disabled={sending || (!!entry.replyDisabledReason && !entry.closed)} readOnly={!!entry.closed && !!entry.replyDisabledReason} /></label>}
+    {showReplyBox && maybeSent && !sending && <p className="text-xs text-[var(--status-pending)]">{maybeSent === "legacy" ? "This was sent, and may have arrived. Open the session to check before you send it again." : "This was sent, and may have arrived. Sent again unchanged, it arrives only once."}</p>}
     {entry.replyDisabledReason && !entry.closed && <p className="text-xs text-[var(--text-muted)]">{entry.replyDisabledReason}</p>}
     {showReplyBox && <button type="button" className="btn-accent min-h-11 aria-disabled:opacity-50" disabled={!!entry.replyDisabledReason || !draft.trim()} aria-disabled={sending || undefined} onClick={() => void send()}>{sending ? "Sending…" : "Send reply"}</button>}
     </>}

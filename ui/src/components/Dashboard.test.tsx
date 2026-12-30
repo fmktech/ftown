@@ -100,7 +100,7 @@ function session(id: string, name: string, fields: Partial<Session> = {}): Sessi
 }
 function dashboard(localMode = false, accountId: string | null = null, workspaceComputers?: import("@/lib/pq/workspace-dashboard").WorkspaceComputer[], onConnectWorkspaceBridge?: (bridgeId: string) => void) {
   const client = { securityRuntime: { ownerId: "00000000-0000-4000-8000-000000000001", state: (bridgeId: string) => ({ bridgeId, status: "ready", endpoint: null }),
-    snapshot: () => [], onChange: () => () => {}, bridge: () => ({ permissions: ["read", "control"] }), identity: { endpoint: { id: "approved-browser" } } } } as unknown as MessageClient;
+    snapshot: () => [], onChange: () => () => {}, bridge: () => ({ permissions: ["read", "control"], endpoint: { id: "bridge-key" } }), identity: { endpoint: { id: "approved-browser" } } } } as unknown as MessageClient;
   const shown = <Dashboard client={client} connectionStatus="connected" connectionError={null}
     userId="user" token="test" centrifugoUrl="ws://localhost" transport={null} onDisconnect={vi.fn()} localMode={localMode} accountId={accountId} workspaceComputers={workspaceComputers} onConnectWorkspaceBridge={onConnectWorkspaceBridge} leaveLabel={workspaceComputers && "Return to computers"} />;
   return { ...render(shown), shown };
@@ -1210,7 +1210,7 @@ function fixtures(withPreview: boolean, fields: Partial<Session> = {}) {
 /** Mounts the dashboard; `refresh` re-renders it after the mocked sessions or activity changed, like a bridge event would. */
 function mountDashboard() {
   const client = { securityRuntime: { ownerId: "00000000-0000-4000-8000-000000000001", state: (bridgeId: string) => ({ bridgeId, status: "ready", endpoint: null }),
-    snapshot: () => [], onChange: () => () => {}, bridge: () => ({ permissions: ["read", "control"] }), identity: { endpoint: { id: "approved-browser" } } } } as unknown as MessageClient;
+    snapshot: () => [], onChange: () => () => {}, bridge: () => ({ permissions: ["read", "control"], endpoint: { id: "bridge-key" } }), identity: { endpoint: { id: "approved-browser" } } } } as unknown as MessageClient;
   const element = () => <Dashboard client={client} connectionStatus="connected" connectionError={null} userId="user" token="test" centrifugoUrl="ws://localhost" transport={null} onDisconnect={vi.fn()} />;
   const view = render(element());
   return { refresh: async () => { view.rerender(element()); await act(async () => {}); } };
@@ -1592,6 +1592,30 @@ describe.each(cases)("waiting item in the side pane ($label)", ({ layout, withPr
     waiting({});
     await refresh();
     expectFallback(layout, withPreview);
+  });
+});
+
+describe.each(layouts)("a reply that was begun, after a reload (%s)", layout => {
+  beforeEach(() => { useLayout(layout); fixtures(false); });
+  /** The page is taken away and built anew. The browser keeps its storage. */
+  const reload = () => { cleanup(); mountDashboard(); };
+  const written = (root: ParentNode | null) => root!.querySelector("textarea")!;
+
+  it("is in the side pane again, only at its own session, and gone after sending", async () => {
+    waiting({ ordinary: question("a"), worker: question("b") }); mountDashboard(); enter(/Regular shell/);
+    fireEvent.change(written(pane()), { target: { value: "for a" } });
+    reload(); enter(/project-t42-implement/); expect(written(pane()).value).toBe("");
+    if (layout === "mobile") fireEvent.click(phoneTab(/^Workspace/));
+    enter(/Regular shell/); expect(written(pane()).value).toBe("for a"); expect(document.activeElement).not.toBe(written(pane())); expect(state.rpcCommands).not.toContain("send_message");
+    await act(async () => { fireEvent.click(within(pane()!).getByRole("button", { name: "Send reply" })); });
+    expect(state.rpcPayloads).toEqual([expect.objectContaining({ sessionId: "ordinary", eventId: "att-a", message: "for a" })]);
+    reload(); enter(/Regular shell/); expect(written(pane()).value).toBe("");
+  });
+
+  it("is on the Inbox page again, which does not open by itself", () => {
+    const item = () => document.querySelector<HTMLElement>('section[aria-label="Inbox"] [data-inbox-entry="ordinary"]')!, inbox = () => fireEvent.click(screen.getAllByRole("button", { name: /^Inbox/ })[0]);
+    waiting({ ordinary: question("a") }); mountDashboard(); inbox(); fireEvent.click(within(item()).getByRole("button", { name: "Reply" })); fireEvent.change(written(item()), { target: { value: "half" } });
+    reload(); expect(item().closest<HTMLElement>("section")!.hidden).toBe(true); inbox(); expect(written(item()).value).toBe("half");
   });
 });
 
@@ -2306,7 +2330,7 @@ describe("preview auto-open rule", () => {
     // file added: new set id, extra file
     const extended = { id: uuid(2), files: [{ id: uuid(11), fileName: "a.html", kind: "html" as const }, { id: uuid(12), fileName: "c.html", kind: "html" as const }] };
     state.sessions = [session("ordinary", "Regular shell", { preview: extended })];
-    rerender(<Dashboard client={ { securityRuntime: { ownerId: "00000000-0000-4000-8000-000000000001", state: (bridgeId: string) => ({ bridgeId, status: "ready", endpoint: null }), snapshot: () => [], onChange: () => () => {}, bridge: () => ({ permissions: ["read", "control"] }), identity: { endpoint: { id: "approved-browser" } } } } as unknown as MessageClient } connectionStatus="connected" connectionError={null} userId="user" token="test" centrifugoUrl="ws://localhost" transport={null} onDisconnect={vi.fn()} localMode={false} />);
+    rerender(<Dashboard client={ { securityRuntime: { ownerId: "00000000-0000-4000-8000-000000000001", state: (bridgeId: string) => ({ bridgeId, status: "ready", endpoint: null }), snapshot: () => [], onChange: () => () => {}, bridge: () => ({ permissions: ["read", "control"], endpoint: { id: "bridge-key" } }), identity: { endpoint: { id: "approved-browser" } } } } as unknown as MessageClient } connectionStatus="connected" connectionError={null} userId="user" token="test" centrifugoUrl="ws://localhost" transport={null} onDisconnect={vi.fn()} localMode={false} />);
     await act(async () => {});
     // a changed revision is new content: it shows again instead of staying hidden
     expect(screen.queryByRole("button", { name: "Open preview" })).toBeNull();
@@ -2328,13 +2352,13 @@ describe("preview auto-open rule", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "Open preview" })).toBeTruthy());
     // clear
     state.sessions = [session("ordinary", "Regular shell", {})];
-    rerender(<Dashboard client={ { securityRuntime: { ownerId: "00000000-0000-4000-8000-000000000001", state: (bridgeId: string) => ({ bridgeId, status: "ready", endpoint: null }), snapshot: () => [], onChange: () => () => {}, bridge: () => ({ permissions: ["read", "control"] }), identity: { endpoint: { id: "approved-browser" } } } } as unknown as MessageClient } connectionStatus="connected" connectionError={null} userId="user" token="test" centrifugoUrl="ws://localhost" transport={null} onDisconnect={vi.fn()} localMode={false} />);
+    rerender(<Dashboard client={ { securityRuntime: { ownerId: "00000000-0000-4000-8000-000000000001", state: (bridgeId: string) => ({ bridgeId, status: "ready", endpoint: null }), snapshot: () => [], onChange: () => () => {}, bridge: () => ({ permissions: ["read", "control"], endpoint: { id: "bridge-key" } }), identity: { endpoint: { id: "approved-browser" } } } } as unknown as MessageClient } connectionStatus="connected" connectionError={null} userId="user" token="test" centrifugoUrl="ws://localhost" transport={null} onDisconnect={vi.fn()} localMode={false} />);
     await act(async () => {});
     expect(screen.queryByRole("button", { name: "Open preview" })).toBeNull();
     // re-add
     const p2 = { id: uuid(3), files: [{ id: uuid(21), fileName: "x.md", kind: "markdown" as const }] };
     state.sessions = [session("ordinary", "Regular shell", { preview: p2 })];
-    rerender(<Dashboard client={ { securityRuntime: { ownerId: "00000000-0000-4000-8000-000000000001", state: (bridgeId: string) => ({ bridgeId, status: "ready", endpoint: null }), snapshot: () => [], onChange: () => () => {}, bridge: () => ({ permissions: ["read", "control"] }), identity: { endpoint: { id: "approved-browser" } } } } as unknown as MessageClient } connectionStatus="connected" connectionError={null} userId="user" token="test" centrifugoUrl="ws://localhost" transport={null} onDisconnect={vi.fn()} localMode={false} />);
+    rerender(<Dashboard client={ { securityRuntime: { ownerId: "00000000-0000-4000-8000-000000000001", state: (bridgeId: string) => ({ bridgeId, status: "ready", endpoint: null }), snapshot: () => [], onChange: () => () => {}, bridge: () => ({ permissions: ["read", "control"], endpoint: { id: "bridge-key" } }), identity: { endpoint: { id: "approved-browser" } } } } as unknown as MessageClient } connectionStatus="connected" connectionError={null} userId="user" token="test" centrifugoUrl="ws://localhost" transport={null} onDisconnect={vi.fn()} localMode={false} />);
     await act(async () => {});
     await waitFor(() => expect(screen.queryByRole("button", { name: "Open preview" })).toBeNull());
     expect(screen.getByRole("tablist", { name: "Session view" })).toBeTruthy();
@@ -2663,7 +2687,7 @@ describe("the Stop and Remove question", () => {
   it.each(["Stop", "Remove"] as const)("%s sends nothing once the computer is offline, and says so", item => {
     const bridges = state.bridges;
     const client = { securityRuntime: { ownerId: "o", state: (bridgeId: string) => ({ bridgeId, status: "ready", endpoint: null }),
-      snapshot: () => [], onChange: () => () => {}, bridge: () => ({ permissions: ["read", "control"] }), identity: { endpoint: { id: "e" } } } } as unknown as MessageClient;
+      snapshot: () => [], onChange: () => () => {}, bridge: () => ({ permissions: ["read", "control"], endpoint: { id: "bridge-key" } }), identity: { endpoint: { id: "e" } } } } as unknown as MessageClient;
     const view = () => <Dashboard client={client} connectionStatus="connected" connectionError={null} userId="user" token="t" centrifugoUrl="ws://localhost" transport={null} onDisconnect={vi.fn()} localMode={false} accountId={null} />;
     try {
       const page = render(view());
