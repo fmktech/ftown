@@ -188,7 +188,7 @@ export function useDashboardController({ client, connectionStatus, connectionErr
   const rpc = useBridgeRpc(client, userId);
   const { bridgeExec } = rpc;
   const sessionClipboard = useSessionClipboard(rpc);
-  const { sessions: rawSessions, listing, missingLists, refreshSessions, createSession, stopSession, retrySession, handoffSession, dismissSessionBlock, dismissReview, moveSessionToProject, renameSession, setSessionParent, removeSession, actionError, clearActionError, waitsForStop } = useSessions(client, userId, rpc,
+  const { sessions: rawSessions, listing, missingLists, refreshSessions, createSession, stopSession, retrySession, handoffSession, dismissSessionBlock, dismissReview, moveSessionToProject, renameSession, setSessionParent, removeSession, actionError, clearActionError, keptWorktrees, forgetKeptWorktrees, waitsForStop } = useSessions(client, userId, rpc,
     !selectedBoard && !inboxOpen && selectedSessionId === usageViewSessionId && (isDesktop || mobileTab !== "sessions") ? usageViewSessionId : null);
   const computers = useComputers({ client, userId, accountId, transport, connectionStatus, workspaceComputers, refreshSessions, reachability });
   const { bridges, activeBridgeIds, securityRuntime, securityGeneration, peerRoutes, peerLastSeen, workspaceById, readyBridges, commandReadyIds, directOnlyCommandIds, connections } = computers;
@@ -572,7 +572,7 @@ export function useDashboardController({ client, connectionStatus, connectionErr
 
   return {
     ...open, both, sides, pair, canBeside, gone, setGone, replacing, setReplacing, waits, closeSide, goToSide, focusSide, restoreSides, besideLater, rightStarted,
-    accountId, actionError, activeBridgeIds, answerChildAttention, answerInbox, boardLinkError, clearActionError, boards, bridgeIdentities, bridges, canReply, centrifugoUrl,
+    accountId, actionError, activeBridgeIds, answerChildAttention, answerInbox, boardLinkError, clearActionError, keptWorktrees, forgetKeptWorktrees, boards, bridgeIdentities, bridges, canReply, centrifugoUrl,
     changeProjectBridges, clearSessionAttention, client, closeNavigation, commandReadyIds, computerCount, confirmLive, confirmOpen, confirmTarget, confirming,
     connecting, connectionError, connectionStatus, connections, currentComputerIds, describeClosed, directlyReachableBridgeIds, dismissChildAttention,
     dismissSessionBlock, dismissReview, executeSecurity, focusOpenedSessionRef, handleCloneSession, handleCreateSession, handleCreateSessionOnBridge, handleHandoff,

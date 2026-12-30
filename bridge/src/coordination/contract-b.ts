@@ -7,6 +7,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AttentionAnswer, AttentionPrompt } from '../attention-prompt-protocol.js';
 import type { AttentionItem } from '../attention-events.js';
 import type { Session } from '../types.js';
+import type { NamedFiles } from '../worktree-contents.js';
 
 // ───────────────────────── B: parent-first attention ─────────────────────────
 
@@ -146,11 +147,14 @@ export interface WorktreeStatus {
   path: string; branch: string;
   base: string;             // what the branch was compared with: its base or, once that is gone, the default branch of origin
   exists: boolean;
-  dirty: boolean;           // uncommitted or untracked (excluding ignored) files
+  dirty: boolean;           // uncommitted or untracked (excluding ignored) files, whatever the person has set in git
   ahead: number;            // commits on branch not in base
   unpushed: number | null;  // commits not on the branch's upstream; null if it has none or that is gone
   mergedIntoBase: boolean;  // branch tip is ancestor of base
   notInBranch: number;      // commits checked out here that no branch or tag has; they would be lost with the folder
+  ignored: NamedFiles;      // files and folders that git ignores and that cannot plainly be built again
+  hidden: NamedFiles;       // files marked assume-unchanged or skip-worktree that are there: git says nothing about changes in them
+  unusedPatterns: string[]; // entries of the git setting ftown.rebuildable that are not used
 }
 
 export type WorktreeRetireDecision =
@@ -161,8 +165,10 @@ export type WorktreeRetireDecision =
 export interface WorktreeApi {
   create(req: WorktreeCreateRequest): Promise<SessionWorktree>; // throws WorktreeError
   status(wt: SessionWorktree): Promise<WorktreeStatus>;
-  /** pure: retire iff exists && !dirty && notInBranch === 0 && (mergedIntoBase || (unpushed === 0)); else retain with reason */
+  /** pure: retire iff exists && !dirty && notInBranch === 0 && no ignored or hidden files && (mergedIntoBase || (unpushed === 0)); else retain with reason */
   decide(status: WorktreeStatus): WorktreeRetireDecision;
+  /** What would be lost with the folder, in words; empty: nothing. Never throws: what cannot be looked at is named too. */
+  whatGoes(wt: SessionWorktree): Promise<string[]>;
   /** git worktree remove (no --force unless force) + optional `git branch -d` (never -D) */
   remove(wt: SessionWorktree, opts: { force: boolean; deleteBranch: boolean }): Promise<void>;
 }
@@ -183,9 +189,10 @@ export class WorktreeError extends Error {
  * List/prune:
  *   GET  /api/worktrees → { worktrees: Array<{ sessionId: string; sessionName: string; archived: boolean; worktree: SessionWorktree; status: WorktreeStatus | null; error?: string }> }  (status null + error when the git probe failed for that row)
  *   POST /api/worktrees/prune → { removed: string[]; retained: Array<{ path: string; reason: string }> }  (archived sessions only, same decide rule)
- *   CLI (bridge/src/worktrees-cli.ts, group `ftown worktrees`): `list [--json]`, `prune [--json]`.
+ *   POST /api/worktrees/remove { path, force?: true } → { path, removed: boolean, goes: string[] }  (exactly one worktree of an archived session, in use by nobody; without force nothing is changed)
+ *   CLI (bridge/src/worktrees-cli.ts, group `ftown worktrees`): `list [--json]`, `prune [--json]`, `remove <path> [--force] [--json]`.
  */
-export const WORKTREE_ROUTES = { list: '/api/worktrees', prune: '/api/worktrees/prune' } as const;
+export const WORKTREE_ROUTES = { list: '/api/worktrees', prune: '/api/worktrees/prune', remove: '/api/worktrees/remove' } as const;
 
 // ───────────────────────── Route module plumbing (avoid local-api-server.ts conflicts) ─────────────────────────
 
