@@ -8,7 +8,7 @@ import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { Terminal, type TerminalHandle } from "@/components/Terminal";
 import type { TerminalDataHandlers, TerminalTransportApi } from "@/lib/direct-transport/contract";
 import { FitAddon } from "@xterm/addon-fit";
-import { SCREEN_REDRAWN, SCREEN_RESET } from "@ftown/protocol/terminal-screen";
+import { runMark, SCREEN_REDRAWN, SCREEN_RESET } from "@ftown/protocol/terminal-screen";
 
 beforeAll(() => {
   window.matchMedia ??= ((q: string) => ({ matches: false, media: q, onchange: null, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent: () => false })) as unknown as typeof window.matchMedia;
@@ -64,6 +64,25 @@ it("opening a terminal sends its real size and no other", () => {
 it("a bridge that does not redraw its screen gets one change of size, for the first screen only", () => {
   const sizes = sizesOnOpening(`${SCREEN_RESET}text`), real = sizes.at(-1)!, [cols, rows] = real.split("x").map(Number);
   expect(sizes.filter(size => size !== real)).toEqual([`${cols - 1}x${rows}`]);
+});
+
+it.each([["a desktop", 126, 38], ["a phone", 45, 24]])("%s says its size once more when another run of the program begins, and only then", async (_name, cols, rows) => {
+  const p = page({ cols, rows }), focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  let count = 0;
+  const sizes = async (come: (text: string) => void) => { const text = `text${++count}`; p.wire.length = 0; come(text); await vi.waitFor(() => expect(p.handle.current!.getText()).toContain(text)); return [...p.wire]; };
+  const screen = (run: string) => (text: string) => p.handlers.onScreen(`${SCREEN_RESET}${SCREEN_REDRAWN}${runMark(run)}${text}`);
+  const output = (run: string) => (text: string) => p.handlers.onOutput(`${SCREEN_RESET}${runMark(run)}${text}`);
+  try {
+    expect(await sizes(screen("a1"))).toEqual([]); // it was said on opening
+    expect(await sizes(screen("a1"))).toEqual([]);
+    expect(await sizes(output("b2"))).toEqual([`${cols}x${rows}`]);
+    expect(await sizes(screen("b2"))).toEqual([]);
+    expect(await sizes(screen("c3"))).toEqual([`${cols}x${rows}`]);
+    focus.mockReturnValue(false); // somebody works on another page
+    expect(await sizes(output("d4"))).toEqual([]);
+    focus.mockReturnValue(true); p.layOut(null); // hidden
+    expect(await sizes(output("e5"))).toEqual([]);
+  } finally { p.end(); }
 });
 
 const hasTmux = (() => { try { execFileSync("tmux", ["-V"]); return true; } catch { return false; } })();

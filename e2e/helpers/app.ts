@@ -114,6 +114,7 @@ export async function openSession(page: Page, name: string): Promise<void> {
  */
 export async function runMarkerAfterRerun(page: Page, old: string, marker: string): Promise<void> {
   await expect(page.locator(".xterm-rows").first()).not.toContainText(old, { timeout: 30_000 });
+  await expect(page.locator("[data-takes-input]")).toHaveCount(1, { timeout: 30_000 }); // signed on to the new program
   await runMarkerInTerminal(page, marker);
 }
 
