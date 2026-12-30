@@ -6,7 +6,7 @@ import { InboxPanel } from "./InboxPanel";
 import { Menu, type MenuActions, type MenuProps } from "./Menu";
 
 afterEach(cleanup);
-const every = () => ({ openComputers: vi.fn(), openSkills: vi.fn(), openModels: vi.fn(), openSecurity: vi.fn(), connectComputer: vi.fn(), openStartDetails: vi.fn(), newProject: vi.fn(), showProject: vi.fn(), toggleWorkers: vi.fn(), toggleBoards: vi.fn(), toggleTalks: vi.fn(), openList: vi.fn(), leave: vi.fn() });
+const every = () => ({ openComputers: vi.fn(), openSkills: vi.fn(), openSecurity: vi.fn(), connectComputer: vi.fn(), newProject: vi.fn(), showProject: vi.fn(), toggleWorkers: vi.fn(), toggleBoards: vi.fn(), toggleTalks: vi.fn(), openList: vi.fn(), leave: vi.fn() });
 /** With the button that opens it, as on the map. */
 function Page({ onOpen, ...more }: Partial<MenuProps> & { actions: MenuActions; onOpen?: () => void }) {
   const [open, setOpen] = useState(false);
@@ -23,7 +23,7 @@ function openMenu(more: Partial<MenuProps> = {}) {
 const press = (name: string | RegExp) => fireEvent.click(screen.getByRole("button", { name }));
 
 describe("the menu of the map", () => {
-  it.each([["Computers", "openComputers"], ["Connect a computer", "connectComputer"], ["Skills", "openSkills"], ["Accounts and models", "openModels"], ["Security and devices", "openSecurity"], ["New project", "newProject"], ["Start details", "openStartDetails"], ["Classic view", "openList"], ["Disconnect", "leave"]] as const)("%s opens its window and closes the menu", (name, action) => {
+  it.each([["Computers", "openComputers"], ["Connect a computer", "connectComputer"], ["Skills", "openSkills"], ["Security and devices", "openSecurity"], ["New project", "newProject"], ["Classic view", "openList"], ["Disconnect", "leave"]] as const)("%s opens its window and closes the menu", (name, action) => {
     const actions = openMenu();
     press(new RegExp(`^${name}`));
     expect(actions[action]).toHaveBeenCalledOnce();

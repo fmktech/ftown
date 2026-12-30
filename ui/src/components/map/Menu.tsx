@@ -28,12 +28,10 @@ export function Panel({ name, icon, side, onClose, children }: { name: string; i
 export interface MenuActions {
   openComputers: () => void;
   openSkills?: () => void;
-  openModels?: () => void;
   openSecurity?: () => void;
   connectComputer?: () => void;
   /** Loads the page again. */
   reconnect?: () => void;
-  openStartDetails?: () => void;
   newProject?: () => void;
   showProject: (name: string) => void;
   toggleWorkers: () => void;
@@ -78,10 +76,8 @@ export function Menu({ computers, offline, updates, hiddenProjects, workers, boa
       <Entry icon="plus" name="Connect a computer" onClick={go(actions.connectComputer)} />
       <Entry icon="revive" name="Reconnect and refresh" text="Loads this page again" onClick={actions.reconnect} />
       <Entry icon="skills" name="Skills" text="Compare, share and choose versions" onClick={go(actions.openSkills)} />
-      <Entry icon="route" name="Accounts and models" text="Which model does which work" onClick={go(actions.openModels)} />
       <Entry icon="shield" name="Security and devices" text="Who may open your workspace" onClick={go(actions.openSecurity)} />
       <Entry icon="folder" name="New project" onClick={go(actions.newProject)} />
-      <Entry icon="doc" name="Start details" onClick={go(actions.openStartDetails)} />
     </ul>
     <h3>On the map</h3>
     <Switch name="Show all workers" text="Otherwise a manager is one tile" on={workers === "shown"} onClick={actions.toggleWorkers} />
