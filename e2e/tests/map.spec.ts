@@ -230,14 +230,12 @@ test("on a phone the map is a list, and the bar leads back to it", async ({ page
   });
 });
 
-test("the map is saved with the page, and is there without internet", async ({ page, context }) => {
+for (const face of ["map", "classic"] as const) test(`the map is saved with the page, and is there without internet, also for who starts with the other page: ${face}`, async ({ page, context }) => {
   test.setTimeout(120_000);
-  await loginWorkspace(page, { face: "classic", bridge: "writer" });
-  await mapOn(page);
+  await loginWorkspace(page, { face, bridge: "writer" });
   // As after "Save workspace page on this device".
   await page.evaluate(() => localStorage.setItem("ftown.workspace.shell.enabled", "1"));
   await page.reload();
-  await loginWorkspaceOnMap(page);
   const saved = () => page.evaluate(async () => {
     const files: string[] = [];
     for (const name of await caches.keys()) if (name.startsWith("ftown-workspace-shell-")) for (const { url } of await (await caches.open(name)).keys())
