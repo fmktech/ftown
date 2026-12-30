@@ -119,13 +119,14 @@ until the model answers. Claude reports such a turn through a hook that versions
 before 2.1.78 do not accept, so setup writes it only when every Claude it finds is
 newer. Run `ftown setup --repair` after installing an older Claude.
 Reasons are `usage_limit`, `rate_limit`, `auth`, `crashed`,
-and `exited`. `resetAt` is set when the screen names a reset time. The
+and `exited`. A program that could not be started at all is `crashed` too, with
+`start: could not start` in the mail and the cause when ftown knows it. `resetAt` is set when the screen names a reset time. The
 parent receives one waking escalation per transition (reason, reset time,
 last screen lines, worktree, linked PR, plan item). Repeating the same
 transition does not send another mail. Plain `ftown board` appends
 `blocked <reason>` and, when known, `resets HH:MM`. The dashboard session
 row and Overview show the same badge. A session with no parent raises a
-human attention item titled `Session blocked` instead.
+human attention item titled `Session blocked`, or `Could not start`, instead.
 
 ## Hand off a blocked session
 

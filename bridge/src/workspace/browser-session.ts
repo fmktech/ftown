@@ -14,11 +14,12 @@ import { issueUnlockReceipt, nonceDeadline, unlockNonce, validUnlockReceipt } fr
 import type { ByteCarrier } from './pq/carrier.js';
 import type { WorkspaceBundle, WorkspaceMember, WorkspaceSnapshot } from './pq/ledger-core.js';
 import {
-  ACCOUNT_UNLOCK_LABEL, DEVICE_AUTH_LABEL, EXPORTER_LENGTH, FrameDecoder, MAX_OFFERS_IN_FLIGHT, MAX_PAIR_IN_FLIGHT,
+  ACCOUNT_UNLOCK_LABEL, answerParts, DEVICE_AUTH_LABEL, encodeText, isAnswerPartsRequest, EXPORTER_LENGTH, FrameDecoder, MAX_OFFERS_IN_FLIGHT, MAX_PAIR_IN_FLIGHT,
   MAX_RPC_IN_FLIGHT, MAX_SOCKETS, MAX_UNLOCK_REFUSALS, MAX_WS_DATA_CHARS, SESSION_VERSION, TLS_PROFILE,
   accountUnlockChallenge, deviceAuthChallenge, encodeMessage, exporterContext, pairReceiptApproved, parseClientPair,
   parseClientSession, parseHello, parseServerSession, rosterChunks, type ClientApp, type ClientPair, type ClientSession, type HelloPair, type HelloSession, type RpcPath,
 } from './pq/session-protocol.js';
+import { LargeAnswers } from './large-answers.js';
 import { MAX_HELD_BYTES, ownStops, PROOF_MS, StopGate } from '../own-stop.js';
 import { isPlaceAnswer, SessionPlaces, SignOfLife, type PlaceHolder, type PlaceSeeker } from './session-places.js';
 
@@ -387,6 +388,19 @@ class ServerSession implements PlaceHolder {
   #refusals = 0;
   #rosterBusy = false;
   readonly #rpcs = new Map<number, AbortController>();
+  /** The page of a direct session has said that it can put parts of an answer together. An answer stays on the session that asked for it. */
+  #parts = false;
+  /** Questions about what the page has read. */
+  readonly #partsRead = new Map<string, () => void>();
+  readonly #answers = new LargeAnswers({
+    write: text => { this.#send(text); },
+    ask: answered => {
+      const id = 'part-' + randomBytes(9).toString('base64url');
+      this.#partsRead.set(id, answered);
+      this.#send({ t: 'ping', id });
+      return () => { this.#partsRead.delete(id); };
+    },
+  });
   readonly #sockets = new Map<string, { receive(data: string): void; close(): void }>();
   readonly #offers = new Set<string>();
   #pairInFlight = 0;
@@ -542,11 +556,11 @@ class ServerSession implements PlaceHolder {
     this.#queue = this.#queue.then(() => this.closed ? undefined : this.#handle(message)).catch(() => this.close());
   }
 
-  #send(message: object): boolean {
+  #send(message: object | string): boolean {
     const socket = this.#socket;
     if (this.closed || !socket) return false;
     try {
-      const bytes = encodeMessage(message);
+      const bytes = typeof message === 'string' ? encodeText(message) : encodeMessage(message);
       this.life.sent(bytes.length);
       socket.write(bytes);
     } catch { this.close(); return false; }
@@ -805,6 +819,10 @@ class ServerSession implements PlaceHolder {
     switch (message.t) {
       case 'rpc': {
         if (this.#rpcs.has(message.id) || this.#rpcs.size >= limits.rpcInFlight) return this.close();
+        if (message.path === 'envelope' && isAnswerPartsRequest(message.packet)) {
+          this.#parts = this.way === 'direct';
+          return void this.#send({ t: 'rpc', id: message.id, status: 200, body: { parts: this.#parts ? 1 : 0 } });
+        }
         const controller = new AbortController();
         this.#rpcs.set(message.id, controller);
         const id = message.id;
@@ -820,8 +838,10 @@ class ServerSession implements PlaceHolder {
           } catch { reply = { t: 'rpc', id, status: 500 }; }
           // A call that was cancelled by a lock or close already got its answer.
           if (this.#rpcs.get(id) !== controller) return;
-          this.#rpcs.delete(id);
-          this.#send(reply);
+          if (!this.#parts) { this.#rpcs.delete(id); this.#send(reply); return; }
+          const text = JSON.stringify(reply);
+          // Its id is free when the last part goes out: until then a lock has to tell the page that the rest does not come.
+          this.#answers.send(answerParts(id, text), () => { this.#rpcs.delete(id); });
         })();
         return;
       }
@@ -873,7 +893,7 @@ class ServerSession implements PlaceHolder {
         return;
       }
       case 'ping': return void this.#send({ t: 'pong', id: message.id });
-      case 'pong': return;
+      case 'pong': return this.#partsRead.get(message.id)?.();
     }
   }
 
@@ -889,6 +909,7 @@ class ServerSession implements PlaceHolder {
   windowEnded(notify: boolean) {
     if (this.closed || this.#phase !== 'open') return;
     for (const id of [...this.#sockets.keys()]) this.#closeSocket(id, true);
+    this.#answers.drop();
     for (const [id, controller] of [...this.#rpcs]) {
       this.#rpcs.delete(id);
       controller.abort();
@@ -914,6 +935,7 @@ class ServerSession implements PlaceHolder {
     this.#nonce = null;
     for (const controller of this.#rpcs.values()) controller.abort();
     this.#rpcs.clear();
+    this.#answers.close();
     for (const handle of this.#sockets.values()) { try { handle.close(); } catch { /* ignore */ } }
     this.#sockets.clear();
     this.#offers.clear();

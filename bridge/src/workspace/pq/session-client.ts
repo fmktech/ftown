@@ -6,7 +6,7 @@ import { equalBytes, toBase64Url } from './bytes.js';
 import type { ByteCarrier } from './carrier.js';
 import type { LedgerHooks } from './ledger-core.js';
 import {
-  ACCOUNT_UNLOCK_LABEL, DEVICE_AUTH_LABEL, EXPORTER_LENGTH, FrameDecoder, MAX_PAIR_IN_FLIGHT, MAX_RPC_IN_FLIGHT, MAX_SDP_BYTES,
+  ACCOUNT_UNLOCK_LABEL, ANSWER_PARTS_REQUEST, DEVICE_AUTH_LABEL, EXPORTER_LENGTH, FrameDecoder, MAX_MESSAGE_BYTES, MAX_PAIR_IN_FLIGHT, MAX_RPC_IN_FLIGHT, MAX_SDP_BYTES,
   MAX_SOCKETS, MAX_WS_DATA_CHARS, RosterAssembler, SESSION_VERSION, TLS_PROFILE, accountUnlockChallenge, deviceAuthChallenge,
   encodeMessage, exporterContext, isRpcPath, pairReceiptApproved, parseClientSession, parseServerOpening, parseServerPair,
   parseServerSession, receiptUsesLegacyLifetime, supportsCompatibleWorkspaceUnlock, supportsExtendedWorkspaceUnlock, supportsWorkspaceUnlock, isWorkspaceUnlockReceipt, type WorkspaceUnlockReceipt, type PairOp, type PasskeyAssertion, type RpcPath, type View,
@@ -271,6 +271,12 @@ export function connectBrowserSession(options: {
 
   const timer = setTimeout(() => channel.close(new Error('Session setup timed out')), options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   const violation = () => channel.close(new Error('Protocol violation'));
+  /** The one answer that comes in parts just now. */
+  let partial: { id: number; next: number; text: string } | null = null;
+  /** After every unlocking: a lock can have cut the question before. An older computer refuses the call; then every answer comes whole, as over the relay. */
+  const askForParts = () => {
+    if (carrier.kind === 'direct' && unlockState.unlocked) void session.rpc('envelope', ANSWER_PARTS_REQUEST).catch(() => undefined);
+  };
 
   function endSocket(id: string, entry: SocketEntry) {
     sockets.delete(id);
@@ -332,9 +338,22 @@ export function connectBrowserSession(options: {
         void channel.send({ t: 'ping', id: 'k' + nextPing++ }).catch(() => undefined);
       }, options.keepaliveMs ?? KEEPALIVE_MS);
       opened.resolve(session);
+      askForParts();
       return;
     }
-    const message = parseServerSession(raw);
+    let message = parseServerSession(raw);
+    if (message.t === 'rpc-part') {
+      if (!rpcs.has(message.id) || (partial ? partial.id !== message.id || partial.next !== message.seq : message.seq !== 0)) return violation();
+      partial ??= { id: message.id, next: 0, text: '' };
+      partial.next++;
+      partial.text += message.data;
+      if (partial.text.length > MAX_MESSAGE_BYTES) return violation();
+      if (!message.last) return;
+      const whole = parseServerSession(JSON.parse(partial.text));
+      if (whole.t !== 'rpc' || whole.id !== partial.id) return violation();
+      partial = null;
+      message = whole;
+    }
     switch (message.t) {
       case 'roster': {
         if (!roster) return violation();
@@ -356,6 +375,7 @@ export function connectBrowserSession(options: {
         unlockState = { unlocked: true, until: message.until, ...(receipt && { receipt }), ...(legacyReceipt && { legacyReceipt }) };
         unlockPending.resolve(unlockState);
         unlockPending = null;
+        askForParts();
         return;
       }
       case 'unlock-refused':
@@ -416,6 +436,7 @@ export function connectBrowserSession(options: {
         if (typeof message.id === 'number') {
           const call = rpcs.get(message.id);
           if (!call) return violation();
+          if (partial?.id === message.id) partial = null;
           rpcs.delete(message.id);
           call.done.reject(locked);
         } else if (typeof message.id === 'string') {
