@@ -100,6 +100,9 @@ export type SessionStatus = 'pending' | 'running' | 'completed' | 'error';
 
 export type BlockReason = 'usage_limit' | 'rate_limit' | 'auth' | 'crashed' | 'exited';
 
+/** Why a program could not be started, as far as ftown knows it. Codes only: what tmux or the system said can hold a command or a path. */
+export type StartFault = 'disk_full' | 'no_tmux' | 'no_permission' | 'folder_missing';
+
 /** Why a session can no longer make progress, plus the screen evidence. */
 export interface SessionBlock {
   reason: BlockReason;
@@ -107,6 +110,8 @@ export interface SessionBlock {
   resetAt?: string;
   screenTail: string;
   exitCode?: number;
+  /** There was no program at all. The reason stays `crashed`: pages before 0.30.160 drop a block with a reason that they do not know. */
+  start?: { failed: true; why?: StartFault };
   detectedAt: string;
   /** `${reason}|${resetAt ?? ''}|${status}` so one transition notifies once. */
   transitionKey: string;

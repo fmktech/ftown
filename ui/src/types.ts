@@ -6,11 +6,17 @@ export type SessionStatus = 'pending' | 'running' | 'completed' | 'error' | 'dis
 
 export type BlockReason = 'usage_limit' | 'rate_limit' | 'auth' | 'crashed' | 'exited';
 
+/** Why a program could not be started. The computer sends only these codes; the words are the page's. */
+export const START_FAULTS = ['disk_full', 'no_tmux', 'no_permission', 'folder_missing'] as const;
+export type StartFault = typeof START_FAULTS[number];
+
 export interface SessionBlock {
   reason: BlockReason;
   resetAt?: string;
   screenTail: string;
   exitCode?: number;
+  /** There was no program at all. A computer before 0.30.160 does not say so. */
+  start?: { failed: true; why?: StartFault };
   detectedAt: string;
   transitionKey: string;
   notifiedAt?: string;
@@ -33,6 +39,11 @@ export function parseSessionBlock(value: unknown): SessionBlock | undefined {
   };
   if (typeof row.resetAt === 'string' && row.resetAt) block.resetAt = row.resetAt;
   if (typeof row.exitCode === 'number' && Number.isFinite(row.exitCode)) block.exitCode = row.exitCode;
+  const start = row.start as { failed?: unknown; why?: unknown } | null | undefined;
+  if (start && typeof start === 'object' && start.failed === true) {
+    const why = START_FAULTS.find(fault => fault === start.why);
+    block.start = { failed: true, ...(why && { why }) };
+  }
   if (typeof row.notifiedAt === 'string' && row.notifiedAt) block.notifiedAt = row.notifiedAt;
   return block;
 }

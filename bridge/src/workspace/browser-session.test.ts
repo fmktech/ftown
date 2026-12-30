@@ -15,7 +15,7 @@ import {
 } from './pq/session-client.js';
 import { pageStreams } from './browser-relay.js';
 import { RelayStreamMux, relayCarrier } from './pq/relay-stream.js';
-import { encodeMessage, type PasskeyAssertion, type RpcPath } from './pq/session-protocol.js';
+import { ANSWER_PARTS_REQUEST, MAX_RPC_IN_FLIGHT, encodeMessage, FrameDecoder, type PasskeyAssertion, type RpcPath } from './pq/session-protocol.js';
 import { waitUntil } from '../wait-until.test.js';
 import { PeerConnection, cleanup, type DataChannel } from 'node-datachannel';
 import { AddressedListener, type AddressedDoor } from '../direct-transport/addressed-listener.js';
@@ -241,7 +241,193 @@ test('an unlocked browser detects a silent carrier after a bridge disappears', a
   assert.match(reason?.message ?? '', /heartbeat/i);
 });
 
-test('a long answer that comes down slowly keeps the connection, and each part of it counts as heard', async t => {
+/** What an older computer gets to hear: a question that it does not know. */
+const withoutParts = () => tamperingEngine(bytes => {
+  const message = decode(bytes);
+  return message.packet?.type === ANSWER_PARTS_REQUEST.type ? encodeMessage({ ...message, packet: { type: 'unknown' } }) : bytes;
+});
+
+/** Notes what the page receives, in the order of the line. */
+function listening(tls: TlsEngine, heard: Record<string, unknown>[]): TlsEngine {
+  return { tlsClient(pins) {
+    const inner = tls.tlsClient(pins), decoder = new FrameDecoder();
+    return new Proxy(inner, { get(target, key) {
+      if (key === 'read') return () => { const chunks = target.read(); for (const chunk of chunks) heard.push(...decoder.push(chunk)); return chunks; };
+      const value = Reflect.get(target, key);
+      return typeof value === 'function' ? value.bind(target) : value;
+    } }) as TlsClientEngine;
+  } };
+}
+
+const LARGE = 'é😀"\\'.repeat(20_000);
+for (const [what, kind, older] of [['between the parts of a large answer', 'direct', false], ['behind a large answer of an older computer', 'direct', true], ['behind a large answer over the relay', 'relay', false]] as const) {
+  test(`what a terminal prints goes ${what}`, async () => {
+    const f = fixture(), heard: Record<string, unknown>[] = [];
+    const { session } = await unlocked(f, { kind, tls: listening(older ? withoutParts() : lib, heard) });
+    const socket = await session.openSocket('one'), seen: string[] = []; socket.onMessage(data => seen.push(data));
+    await session.ping(); heard.length = 0;
+    const answer = session.rpc('events', { text: LARGE });
+    await waitUntil(() => f.calls.rpc.some(call => call.path === 'events')); // The computer has the question before the letter.
+    await socket.send('x');
+    assert.deepEqual(await answer, { status: 200, body: { echo: { text: LARGE } } });
+    await waitUntil(() => seen.length === 1);
+    const order = heard.map(message => message.t), letter = order.indexOf('ws');
+    if (what.startsWith('between')) assert.ok(letter < order.lastIndexOf('rpc-part') && letter > order.indexOf('rpc-part') && !order.includes('rpc'), order.join());
+    else assert.deepEqual(order, ['rpc', 'ws']);
+    heard.length = 0;
+    assert.deepEqual(await session.rpc('envelope', { small: 1 }), { status: 200, body: { echo: { small: 1 } } });
+    assert.ok(heard.some(message => message.t === 'rpc') && !heard.some(message => message.t === 'rpc-part'), 'a small answer is not cut');
+  });
+}
+
+/** Holds back what the page says about how far it has read, so that a large answer stays in its middle. */
+function reading() {
+  let held = true;
+  return { goOn() { held = false; }, tls: tamperingEngine(bytes => {
+    const message = decode(bytes);
+    return held && message.t === 'pong' && message.id.startsWith('part-') ? encodeMessage({ t: 'pong', id: 'later' }) : bytes;
+  }) };
+}
+const middle = async (f: Fixture, heard: Record<string, unknown>[]) => { await waitUntil(() => heard.some(message => message.t === 'rpc-part')); assert.ok(!heard.some(message => message.last)); };
+
+for (const lost of ['direct', 'relay'] as const) test(`the ${lost} session ends in the middle of large answers: each answer stays on the session that asked`, async () => {
+  const f = fixture(), heard: Record<string, unknown>[] = [], over: Record<string, unknown>[] = [];
+  const relay = await unlocked(f, { tls: listening(lib, over) }), direct = await connect(f, { kind: 'direct', tls: listening(reading().tls, heard) }).session;
+  await direct.ping();
+  const near = direct.rpc('events', { near: LARGE }); near.catch(() => {});
+  await middle(f, heard);
+  if (lost === 'direct') {
+    direct.close();
+    await assert.rejects(near, /closed/i);
+    assert.deepEqual(await relay.session.rpc('events', { far: LARGE }), { status: 200, body: { echo: { far: LARGE } } });
+  } else {
+    relay.session.close();
+    await assert.rejects(relay.session.rpc('events', {}), /closed/i);
+    await direct.ping(); // Its answer goes on where it is.
+  }
+  assert.ok(!over.some(message => message.t === 'rpc-part'));
+  assert.equal(f.calls.rpc.filter(call => (call.packet as { near?: string }).near).length, 1);
+});
+
+type Part = { t: 'rpc-part'; id: number; seq: number; last: boolean; data: string };
+/** Changes the parts that the page receives; every other message stays. */
+function wrongParts(change: (part: Part) => object[]): TlsEngine {
+  return { tlsClient(pins) {
+    const inner = lib.tlsClient(pins), decoder = new FrameDecoder();
+    return new Proxy(inner, { get(target, key) {
+      if (key === 'read') return () => target.read().flatMap(chunk => decoder.push(chunk)).flatMap(message => message.t === 'rpc-part' ? change(message as Part) : [message]).map(encodeMessage);
+      const value = Reflect.get(target, key);
+      return typeof value === 'function' ? value.bind(target) : value;
+    } }) as TlsClientEngine;
+  } };
+}
+const only = (seq: number, change: (part: Part) => object) => (part: Part) => [part.seq === seq ? change(part) : part];
+for (const [what, change] of [
+  ['one is missing', part => part.seq === 1 ? [] : [part]],
+  ['one comes twice', part => part.seq === 1 ? [part, part] : [part]],
+  ['the first is not the first', only(0, part => ({ ...part, seq: 1 }))],
+  ['one belongs to another call that waits', only(1, part => ({ ...part, id: part.id + 1 }))],
+  ['all belong to no call, and none is the last', part => [{ ...part, id: part.id + 9, last: false }]],
+  ['one is larger than a part can be', only(1, part => ({ ...part, data: 'x'.repeat(8_001) }))],
+  ['one is empty', only(1, part => ({ ...part, data: '' }))],
+  ['they never end', part => part.seq === 0 ? Array.from({ length: 40 }, (_, seq) => ({ ...part, seq, last: false, data: 'x'.repeat(8_000) })) : []],
+  ['together they are no message', only(0, part => ({ ...part, last: true }))],
+  ['together they answer another call', only(0, part => ({ ...part, last: true, data: JSON.stringify({ t: 'rpc', id: part.id + 1, status: 200 }) }))],
+  ['together they are not an answer', part => part.seq === 0 ? [{ ...part, last: true, data: JSON.stringify({ t: 'error', id: part.id, code: 'locked' }) }] : []],
+] as [string, (part: Part) => object[]][]) test(`parts of an answer where ${what} end the session, and nothing of them is given out`, async () => {
+  const f = fixture(), { session } = await unlocked(f, { kind: 'direct', tls: wrongParts(change) });
+  await session.ping();
+  const ended = closed(session), given: unknown[] = [];
+  // Even text: with a part too few or too many it would still be a message.
+  const calls = [session.rpc('events', { text: 'x'.repeat(100_000) }), session.rpc('events', { other: 1 })].map(call => call.then(value => given.push(value), () => {}));
+  await ended; await Promise.all(calls);
+  assert.deepEqual(given, []);
+});
+
+/** A page from before: it does not ask for parts. Here another call goes out in place of the question. */
+const olderPage = () => tamperingEngine(bytes => {
+  const message = decode(bytes);
+  return message.packet?.type === ANSWER_PARTS_REQUEST.type ? encodeMessage({ ...message, packet: 'a call of an older page' }) : bytes;
+});
+for (const kind of ['relay', 'direct'] as const) test(`an older page gets whole answers from this computer (${kind})`, async () => {
+  const f = fixture(), heard: Record<string, unknown>[] = [], { session } = await unlocked(f, { kind, tls: listening(olderPage(), heard) });
+  await session.ping(); heard.length = 0;
+  assert.deepEqual(await session.rpc('events', { text: LARGE }), { status: 200, body: { echo: { text: LARGE } } });
+  assert.deepEqual(heard.map(message => message.t), ['rpc']);
+});
+
+test('over the relay a page says and hears the same as before there were parts', async () => {
+  const f = fixture(), said: string[] = [], heard: Record<string, unknown>[] = [];
+  const { session } = await unlocked(f, { tls: listening(tamperingEngine(bytes => { said.push(decode(bytes).t); return bytes; }), heard) });
+  await session.rpc('events', { text: LARGE }); await session.rpc('events', { small: 1 });
+  assert.deepEqual(said, ['hello', 'unlock', 'rpc', 'rpc']);
+  assert.deepEqual(heard.map(message => message.t), ['welcome', 'unlocked', 'rpc', 'rpc']);
+});
+
+test('many answers one after another, small and large: none keeps its place among the open calls', async () => {
+  const f = fixture(), { session } = await unlocked(f, { kind: 'direct' });
+  await session.ping();
+  for (let n = 0; n <= 2 * MAX_RPC_IN_FLIGHT; n++) {
+    const body = { n, text: n % 2 ? 'x'.repeat(20_000) : '' };
+    assert.deepEqual(await session.rpc('events', body), { status: 200, body: { echo: body } });
+  }
+});
+
+test('a lock while the page asks for parts: it asks again after the next unlocking', async () => {
+  const f = fixture(), heard: Record<string, unknown>[] = []; let asked = 0;
+  // The first question never gets an answer.
+  const { session } = await unlocked(f, { kind: 'direct', tls: listening(tamperingEngine(bytes => {
+    return decode(bytes).packet?.type === ANSWER_PARTS_REQUEST.type && ++asked === 1 ? encodeMessage({ t: 'pong', id: 'lost' }) : bytes;
+  }), heard) });
+  await session.ping(); assert.equal(asked, 1);
+  f.clock.wall += 30 * 86_400_000 + 1; f.clock.mono += 30 * 86_400_000 + 1;
+  f.snap = { ...f.snap, leaseUntil: f.clock.wall + 86_400_000 };
+  await assert.rejects(session.rpc('events', 'too late'), /locked/);
+  await session.unlock(unlockWith(f.pk));
+  assert.deepEqual(await session.rpc('events', { text: LARGE }), { status: 200, body: { echo: { text: LARGE } } });
+  assert.ok(heard.some(message => message.t === 'rpc-part')); assert.equal(asked, 2);
+});
+
+test('several large answers at once: each arrives whole, one after the other, and what a terminal prints goes in between', async () => {
+  const f = fixture(), heard: Record<string, unknown>[] = [], { session } = await unlocked(f, { kind: 'direct', tls: listening(lib, heard) });
+  const socket = await session.openSocket('one'), seen: string[] = []; socket.onMessage(data => seen.push(data));
+  await session.ping(); heard.length = 0;
+  const answers = [1, 2, 3, 4].map(n => session.rpc('events', { n, text: LARGE }));
+  await waitUntil(() => f.calls.rpc.filter(call => call.path === 'events').length === 4);
+  await socket.send('x');
+  assert.deepEqual(await Promise.all(answers), [1, 2, 3, 4].map(n => ({ status: 200, body: { echo: { n, text: LARGE } } })));
+  const parts = heard.filter(message => message.t === 'rpc-part').map(message => message.id as number);
+  assert.deepEqual(parts, [...parts].sort((x, y) => x - y), 'the parts of two answers are never mixed');
+  assert.ok(heard.findIndex(message => message.t === 'ws') < heard.findIndex(message => message.last), 'before the end of the first one');
+  assert.deepEqual(seen, ['echo:x']);
+});
+
+test('a page that is no direct one gets whole answers, even if it asks for parts', async () => {
+  const f = fixture(), heard: Record<string, unknown>[] = [], { session } = await unlocked(f, { tls: listening(lib, heard) });
+  assert.deepEqual(await session.rpc('envelope', ANSWER_PARTS_REQUEST), { status: 200, body: { parts: 0 } });
+  assert.deepEqual(await session.rpc('events', { text: LARGE }), { status: 200, body: { echo: { text: LARGE } } });
+  assert.ok(!heard.some(message => message.t === 'rpc-part'));
+});
+
+test('a lock in the middle of a large answer: the page is told, and after the next unlocking all goes on', async () => {
+  const f = fixture(), heard: Record<string, unknown>[] = [], page = reading();
+  const { session } = await unlocked(f, { kind: 'direct', tls: listening(page.tls, heard) });
+  await session.ping();
+  const cut = session.rpc('events', { text: LARGE }), behind = session.rpc('events', { small: 1 }); behind.catch(() => {});
+  cut.catch(() => {});
+  await middle(f, heard);
+  f.clock.wall += 30 * 86_400_000 + 1; f.clock.mono += 30 * 86_400_000 + 1;
+  f.snap = { ...f.snap, leaseUntil: f.clock.wall + 86_400_000 };
+  await assert.rejects(session.rpc('events', 'too late'), /locked/); // The first call after the time locks the page.
+  await assert.rejects(cut, /locked/i); await assert.rejects(behind, /locked/i);
+  const parts = heard.filter(message => message.t === 'rpc-part').length;
+  page.goOn();
+  await session.unlock(unlockWith(f.pk)); await session.ping();
+  assert.equal(heard.filter(message => message.t === 'rpc-part').length, parts, 'nothing of the dropped answer comes later');
+  assert.deepEqual(await session.rpc('events', { text: LARGE }), { status: 200, body: { echo: { text: LARGE } } });
+});
+
+test('a long answer that comes down slowly from an older computer keeps the connection, and each part of it counts as heard', async t => {
   t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: Date.now() });
   const f = fixture(), [client, server] = carrierPair({}), waiting: Uint8Array[] = [];
   live.carriers.push(client, server);
@@ -250,7 +436,7 @@ test('a long answer that comes down slowly keeps the connection, and each part o
     if (key === 'onData') return (listener: (bytes: Uint8Array) => void) => { give = listener; target.onData(bytes => { if (slow) waiting.push(bytes); else listener(bytes); }); };
     const value = Reflect.get(target, key); return typeof value === 'function' ? value.bind(target) : value;
   } });
-  const { session } = await unlocked(f, { carrier: line, peer: server });
+  const { session } = await unlocked(f, { carrier: line, peer: server, tls: withoutParts() });
   let reason: Error | undefined; session.onClose(error => { reason = error; });
   slow = true;
   const answer = session.rpc('events', { news: 'n'.repeat(200_000) }); answer.catch(() => undefined);
@@ -709,6 +895,7 @@ async function page(f: Fixture, options: Parameters<typeof connect>[1] = {}) {
     onData: listener => near.onData(bytes => { if (state.gone) state.asked++; else listener(bytes); }),
   };
   const session = await connect(f, { ...options, carrier, peer: far }).session;
+  if (session.unlockState.unlocked) await session.ping(); // The answer about parts is in: what comes later is a question for the place.
   let ended = false; session.onClose(() => { ended = true; });
   return { session, state, end() { state.gone = true; }, get ended() { return ended; } };
 }
@@ -850,7 +1037,7 @@ test('four pages that each hold the relay and a direct connection all get in, a 
 /** Four unlocked pages of one device, each with both ways. */
 async function fourPages(f: Fixture) {
   const relay = [await page(f)], direct = [];
-  await relay[0].session.unlock(unlockWith(f.pk));
+  await relay[0].session.unlock(unlockWith(f.pk)); await relay[0].session.ping();
   for (let n = 0; n < 4; n++) { if (n) relay.push(await page(f)); direct.push(await page(f, { kind: 'direct' })); }
   return { relay, direct };
 }

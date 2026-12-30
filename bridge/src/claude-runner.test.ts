@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { IPty } from 'node-pty';
 import { spawn } from 'node-pty';
-import { StartFailed } from './program-state.js';
+import { NOT_SHOWN, StartFailed } from './program-state.js';
 import { ProcessRunner as RealRunner } from './claude-runner.js';
 
 /** No test here asks a real tmux for the name of a run. */
@@ -136,6 +139,95 @@ function controlledPty(pid: number) {
   } as unknown as IPty;
   return { process, writes, kills, exit: (code = 0) => exit({ exitCode: code }), data: (value: string) => data(value) };
 }
+
+describe('tmux clients that end at once', () => {
+  /** A program in tmux, and clients whose life the test decides, by a clock of its own. */
+  const bench = () => {
+    let clock = 0, there = true;
+    const clients: ReturnType<typeof controlledPty>[] = [], folders: unknown[] = [], waits: { run: () => void; ms: number }[] = [], told: string[] = [];
+    const runner = new ProcessRunner({ now: () => clock, later: (run, ms) => { waits.push({ run, ms }); }, takeTmuxEnd: () => undefined, isTmuxProgramOver: async () => false,
+      spawn: (_file, _args, options) => { const client = controlledPty(clients.length); clients.push(client); folders.push(options.cwd); return client.process; } });
+    runner.hasTmuxSession = () => there;
+    (runner as unknown as { killTmuxSessionLogged: () => void }).killTmuxSessionLogged = () => { there = false; };
+    runner.on('outOfReach', (_id, words) => told.push(words)); runner.on('error', (_id, error) => told.push(`error ${error.message}`)); runner.on('complete', () => told.push('complete'));
+    return { runner, clients, folders, waits, told, lasts: (ms: number) => { clock += ms; }, end: () => { clients.at(-1)!.exit(1); }, gone: () => { there = false; } };
+  };
+
+  it('are started again with growing pauses, and at last it is told', () => {
+    const b = bench(); b.runner.reattach('s', { workingDir: '/a/folder/that/is/gone' });
+    const pauses: number[] = [];
+    b.end(); assert.equal(b.clients.length, 2, 'the first time at once');
+    for (;;) { b.end(); const wait = b.waits.pop(); if (!wait) break; pauses.push(wait.ms); assert.equal(b.runner.mayHaveProgram('s'), true); wait.run(); }
+    assert.deepEqual(pauses, [250, 500, 1000, 2000, 4000]);
+    assert.deepEqual([b.told, b.clients.length, b.runner.canDetachForUpdate(new Set(['s']))], [[NOT_SHOWN], 7, true]);
+    assert.deepEqual([...new Set(b.folders)], ['/'], 'the client needs no folder of the project');
+  });
+
+  it('begin anew after one that stayed', () => {
+    const b = bench(); b.runner.reattach('s');
+    for (let i = 0; i < 20; i++) { b.end(); assert.equal(b.waits.length, 0); b.lasts(1000); b.end(); }
+    assert.deepEqual([b.told, b.clients.length], [[], 41]);
+  });
+
+  for (const how of ['stop', 'stopAll'] as const) it(`are not started any more after ${how}`, () => {
+    const b = bench(); b.runner.reattach('s'); b.end(); b.end();
+    assert.equal(b.waits.length, 1);
+    if (how === 'stop') assert.equal(b.runner.stop('s'), true); else b.runner.stopAll();
+    b.waits[0].run();
+    assert.deepEqual([b.clients.length, b.told, b.runner.mayHaveProgram('s')], [2, [], false]);
+  });
+
+  it('leave a program alone that was started again meanwhile', () => {
+    const b = bench(); b.runner.reattach('s'); b.end(); b.end();
+    b.runner.getPreferredRuntime = () => 'direct'; b.runner.run('s', 'new');
+    b.waits[0].run();
+    assert.deepEqual([b.clients.length, b.runner.isRunning('s')], [3, true]);
+  });
+});
+
+describe('a program whose folder cannot be used', () => {
+  const bench = (runtime: 'tmux' | 'direct', deps: ConstructorParameters<typeof ProcessRunner>[0] = {}) => {
+    const begun: string[] = [], told: unknown[] = [];
+    const runner = new ProcessRunner({ createTmuxSession: async ({ command }) => { begun.push(command); }, endRefusedStart: async () => { throw new Error('nothing was started'); },
+      spawn: () => { if (runtime === 'direct') begun.push('direct'); return controlledPty(1).process; }, ...deps });
+    runner.getPreferredRuntime = () => runtime;
+    (runner as unknown as { killTmuxSessionLogged: () => void }).killTmuxSessionLogged = () => {};
+    runner.on('outOfReach', (_id, words) => told.push(words)); runner.on('error', (_id, error) => told.push([error instanceof StartFailed, error.message, (error as StartFailed).why]));
+    return { runner, begun, told };
+  };
+  const turns = async () => { for (let i = 0; i < 5; i++) await new Promise(setImmediate); };
+
+  for (const runtime of ['tmux', 'direct'] as const) it(`is not started: ${runtime}`, async t => {
+    const root = mkdtempSync(join(tmpdir(), 'ftown-folder-')), gone = join(root, 'gone');
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const b = bench(runtime);
+    /** However it ends. */
+    const run = () => new Promise<void>(done => { for (const end of ['error', 'outOfReach', 'ready'] as const) b.runner.once(end, () => done()); b.runner.run('s', 'work', { workingDir: gone }); });
+    await run();
+    assert.deepEqual(b.told, [[true, `The program could not be started: the project folder is missing: ${gone}. As soon as it is back, Rerun works again.`, 'folder_missing']]);
+    assert.deepEqual([b.begun, b.runner.mayHaveProgram('s')], [[], false]);
+    mkdirSync(gone);
+    await run();
+    assert.deepEqual([b.begun.length, b.told.length], [1, 1]);
+  });
+
+  it('is not started any more after Stop during the look, and that is no fault', async () => {
+    let seen!: () => void;
+    const b = bench('tmux', { lookAtFolder: () => new Promise<void>(done => { seen = done; }) });
+    b.runner.run('s', 'work', { workingDir: '/slow' });
+    assert.equal(b.runner.stop('s'), true); assert.equal(b.runner.mayHaveProgram('s'), false, 'free at once: the folder may never answer');
+    seen(); await turns();
+    assert.deepEqual([b.begun, b.told, b.runner.mayHaveProgram('s'), b.runner.canDetachForUpdate(new Set())], [[], [], false, true]);
+  });
+
+  it('starts once when it is started again during the look, whatever the first look says', async () => {
+    const looks: { seen: () => void; fails: (fault: Error) => void }[] = [];
+    const b = bench('tmux', { lookAtFolder: () => new Promise<void>((seen, fails) => { looks.push({ seen, fails }); }) });
+    for (const command of ['one', 'two', 'three']) b.runner.run('s', command, { workingDir: '/slow' });
+    looks[2].seen(); await turns(); looks[0].seen(); looks[1].fails(new Error('late')); await turns();
+    assert.deepEqual([b.begun, b.told, b.runner.isRunning('s')], [['three'], [], true]);
+  });
+});
 
 describe('ProcessRunner starts', () => {
   it('counts a new terminal under the same id, not another attachment to the same one', () => {

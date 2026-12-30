@@ -10,6 +10,8 @@ import type { PlanItem, SessionPlan } from './coordination/contract-c.js';
 import { AccountSelectionError, type CreateFtownSessionInput } from './create-ftown-session.js';
 import { normalizeShellType, type ShellType } from './harness-registry.js';
 import { screenTail } from './session-block.js';
+import { lookAtFolder } from './project-folder.js';
+import { startWords } from './program-state.js';
 import type { Session } from './types.js';
 
 const execFileAsync = promisify(execFile);
@@ -42,6 +44,7 @@ export interface SessionHandoffDeps {
   loadSession(id: string): Promise<Session | null>;
   saveSession(session: Session): Promise<void>;
   checkHierarchy?: (session: Session) => Promise<void>;
+  lookAtFolder?: typeof lookAtFolder;
   publishSession(session: Session): Promise<void>;
   /** The queue of everything that changes this session. */
   withSession(id: string, task: () => Promise<void>): Promise<void>;
@@ -358,7 +361,7 @@ export function buildHandoffBrief(input: {
     '',
     'Block:',
     session.block
-      ? [`reason: ${session.block.reason}`, session.block.resetAt ? `resetAt: ${session.block.resetAt}` : '', session.lastError ? `lastError: ${session.lastError}` : ''].filter(Boolean).join('\n')
+      ? [`reason: ${session.block.reason}`, session.block.start ? `start: ${startWords(session.block.start)}` : '', session.block.resetAt ? `resetAt: ${session.block.resetAt}` : '', session.lastError ? `lastError: ${session.lastError}` : ''].filter(Boolean).join('\n')
       : '(none)',
     '',
     'Git:',
@@ -463,11 +466,16 @@ export async function handoffSession(deps: SessionHandoffDeps, sessionId: string
   const account = accountFor(session, target.shellType);
   await deps.checkAccount?.({ account, allowedAccounts: session.allowedAccounts, shellType: target.shellType,
     parentSessionId: session.parentSessionId, parentBridgeId: session.parentBridgeId });
+  // The new agent works in the same folder. Without it nothing can take over, and the old one goes on.
+  const dir = session.worktree?.path ?? session.workingDir;
+  if (dir) {
+    try { await (deps.lookAtFolder ?? lookAtFolder)(dir); }
+    catch (error) { throw new Error(`Nothing was handed off: ${error instanceof Error ? error.message : String(error)}`); }
+  }
   await deps.stopSession(session.id);
   const commit = await commitWork(session, deps, session.id);
   let screen = '';
   try { screen = await handoffScreen(deps.loadTerminalTail, sessionId); } catch { screen = ''; }
-  const dir = session.worktree?.path ?? session.workingDir;
   const run = deps.git ?? defaultGit;
   const base = session.worktree?.base;
   const logText = await gitText(run, dir, base ? ['log', '--oneline', `${base}..HEAD`] : ['log', '-n', '20', '--oneline']);

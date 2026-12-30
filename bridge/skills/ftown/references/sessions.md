@@ -119,13 +119,14 @@ until the model answers. Claude reports such a turn through a hook that versions
 before 2.1.78 do not accept, so setup writes it only when every Claude it finds is
 newer. Run `ftown setup --repair` after installing an older Claude.
 Reasons are `usage_limit`, `rate_limit`, `auth`, `crashed`,
-and `exited`. `resetAt` is set when the screen names a reset time. The
+and `exited`. A program that could not be started at all is `crashed` too, with
+`start: could not start` in the mail and the cause when ftown knows it. `resetAt` is set when the screen names a reset time. The
 parent receives one waking escalation per transition (reason, reset time,
 last screen lines, worktree, linked PR, plan item). Repeating the same
 transition does not send another mail. Plain `ftown board` appends
 `blocked <reason>` and, when known, `resets HH:MM`. The dashboard session
 row and Overview show the same badge. A session with no parent raises a
-human attention item titled `Session blocked` instead.
+human attention item titled `Session blocked`, or `Could not start`, instead.
 
 ## Hand off a blocked session
 
@@ -137,7 +138,8 @@ Handoff commits uncommitted changes as `wip: handoff from <id>` only in a
 bridge-created worktree, a linked git worktree, or a working directory that
 is itself the git toplevel and is not this checkout. Otherwise it records
 why it skipped the commit and still continues. It then creates a new
-session in that same directory. The brief carries the original prompt, the
+session in that same directory. If the directory is gone, handoff is refused
+and the old session goes on. The brief carries the original prompt, the
 block reason, about the last 300 screen lines, `git log` and `git diff
 --stat` against the worktree base, the linked PR, and the plan item. The
 plan item and PR link move to the new session. The old session is archived.
