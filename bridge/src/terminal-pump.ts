@@ -143,6 +143,13 @@ export class TerminalPump {
     // A new run in a terminal that has gone here with the one before: a page may still show that one's text, and has to begin anew too.
     if (namesRun(data) && !this.deps.terminalManager.has(sessionId)) data = SCREEN_RESET + data;
     this.deps.onOutput?.(sessionId, data);
+    this.take(sessionId, data);
+  }
+
+  /** Text of ftown itself. No program wrote it, so nobody may judge the program by it. */
+  say(sessionId: string, text: string): void { this.take(sessionId, text); }
+
+  private take(sessionId: string, data: string): void {
     this.deps.terminalManager.write(sessionId, data);
 
     let pending = this.pending.get(sessionId);
