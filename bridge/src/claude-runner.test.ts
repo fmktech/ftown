@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { IPty } from 'node-pty';
 import { spawn } from 'node-pty';
-import { StartFailed } from './program-state.js';
+import { NOT_SHOWN, StartFailed } from './program-state.js';
 import { ProcessRunner as RealRunner } from './claude-runner.js';
 
 /** No test here asks a real tmux for the name of a run. */
@@ -136,6 +136,51 @@ function controlledPty(pid: number) {
   } as unknown as IPty;
   return { process, writes, kills, exit: (code = 0) => exit({ exitCode: code }), data: (value: string) => data(value) };
 }
+
+describe('tmux clients that end at once', () => {
+  /** A program in tmux, and clients whose life the test decides, by a clock of its own. */
+  const bench = () => {
+    let clock = 0, there = true;
+    const clients: ReturnType<typeof controlledPty>[] = [], folders: unknown[] = [], waits: { run: () => void; ms: number }[] = [], told: string[] = [];
+    const runner = new ProcessRunner({ now: () => clock, later: (run, ms) => { waits.push({ run, ms }); }, takeTmuxEnd: () => undefined, isTmuxProgramOver: async () => false,
+      spawn: (_file, _args, options) => { const client = controlledPty(clients.length); clients.push(client); folders.push(options.cwd); return client.process; } });
+    runner.hasTmuxSession = () => there;
+    (runner as unknown as { killTmuxSessionLogged: () => void }).killTmuxSessionLogged = () => { there = false; };
+    runner.on('outOfReach', (_id, words) => told.push(words)); runner.on('error', (_id, error) => told.push(`error ${error.message}`)); runner.on('complete', () => told.push('complete'));
+    return { runner, clients, folders, waits, told, lasts: (ms: number) => { clock += ms; }, end: () => { clients.at(-1)!.exit(1); }, gone: () => { there = false; } };
+  };
+
+  it('are started again with growing pauses, and at last it is told', () => {
+    const b = bench(); b.runner.reattach('s', { workingDir: '/a/folder/that/is/gone' });
+    const pauses: number[] = [];
+    b.end(); assert.equal(b.clients.length, 2, 'the first time at once');
+    for (;;) { b.end(); const wait = b.waits.pop(); if (!wait) break; pauses.push(wait.ms); assert.equal(b.runner.mayHaveProgram('s'), true); wait.run(); }
+    assert.deepEqual(pauses, [250, 500, 1000, 2000, 4000]);
+    assert.deepEqual([b.told, b.clients.length, b.runner.canDetachForUpdate(new Set(['s']))], [[NOT_SHOWN], 7, true]);
+    assert.deepEqual([...new Set(b.folders)], ['/'], 'the client needs no folder of the project');
+  });
+
+  it('begin anew after one that stayed', () => {
+    const b = bench(); b.runner.reattach('s');
+    for (let i = 0; i < 20; i++) { b.end(); assert.equal(b.waits.length, 0); b.lasts(1000); b.end(); }
+    assert.deepEqual([b.told, b.clients.length], [[], 41]);
+  });
+
+  for (const how of ['stop', 'stopAll'] as const) it(`are not started any more after ${how}`, () => {
+    const b = bench(); b.runner.reattach('s'); b.end(); b.end();
+    assert.equal(b.waits.length, 1);
+    if (how === 'stop') assert.equal(b.runner.stop('s'), true); else b.runner.stopAll();
+    b.waits[0].run();
+    assert.deepEqual([b.clients.length, b.told, b.runner.mayHaveProgram('s')], [2, [], false]);
+  });
+
+  it('leave a program alone that was started again meanwhile', () => {
+    const b = bench(); b.runner.reattach('s'); b.end(); b.end();
+    b.runner.getPreferredRuntime = () => 'direct'; b.runner.run('s', 'new');
+    b.waits[0].run();
+    assert.deepEqual([b.clients.length, b.runner.isRunning('s')], [3, true]);
+  });
+});
 
 describe('ProcessRunner starts', () => {
   it('counts a new terminal under the same id, not another attachment to the same one', () => {

@@ -644,14 +644,20 @@ test.describe("session lifecycle", () => {
       await createShellSession(page, name);
       id = await waitForSessionId(name);
       await openSession(page, name);
-      await runMarkerInTerminal(page, `BEFOREFAILURE${Date.now()}`);
+      const old = `BEFOREFAILURE${Date.now()}`;
+      await runMarkerInTerminal(page, old);
       await page.keyboard.type("exit 17");
       await page.keyboard.press("Enter");
       await expect.poll(() => statusOf(id)).toBe("error");
 
       await page.getByTestId("terminal-header").getByRole("button", { name: "Retry", exact: true }).click();
       await expect.poll(() => statusOf(id)).toBe("running");
-      await runMarkerInTerminal(page, `RETRY${Date.now()}`);
+      await runMarkerAfterRerun(page, old, `RETRY${Date.now()}`);
+      // The new program has the size of this page: with more rows, tmux would draw its first ones out of the picture.
+      const rows = await page.locator(".xterm-rows").first().locator("> div").count();
+      await page.keyboard.type("echo ROWS$(stty size | sed 's/ .*//')END");
+      await page.keyboard.press("Enter");
+      await expect(page.locator(".xterm-rows").first()).toContainText(`ROWS${rows}END`, { timeout: 20_000 });
     } finally {
       if (id) await removeSessionQuietly(id);
     }
