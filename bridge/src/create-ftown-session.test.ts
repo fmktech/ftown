@@ -213,6 +213,7 @@ function fakeDeps(existingSessions: Session[] = []): {
           });
         },
       } as CreateFtownSessionDeps['runner'],
+      withSession: async (_id: string, task: () => Promise<void>) => task(),
       centrifugo: {
         publishSessionUpdate: async () => {},
       } as CreateFtownSessionDeps['centrifugo'],

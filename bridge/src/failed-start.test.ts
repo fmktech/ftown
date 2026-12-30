@@ -47,10 +47,12 @@ async function bench(t: TestContext) {
     withSessionWrite: (id, task) => pump.withSessionWrite(id, task), loadTerminalTail: (id, chars) => store.loadTerminalTail(id, chars), debounceMs: 3_600_000,
     acceptMail: async (_parent, body) => { mail.push(body.body); return { ok: true }; }, recordAttention: async (_id, input) => { notices.push(input.message); return true; } });
   pump.attach(runner);
-  const created: string[] = [];
+  const created: string[] = [], queued: string[] = [];
+  /** Somebody before it in the queue. */
+  let before = async (_id: string): Promise<void> => {};
   t.after(() => { for (const id of ['s', ...created]) pump.flush(id); });
   const factory = { store, runner, centrifugo: { publishSessionUpdate: async () => { await hook.published?.(); } }, userId: 'u', bridgeId: 'b', hookPort: 1, hookToken: 't',
-    wireTerminalInput: () => { if (fault.wire) throw new Error('no input'); }, writeTerminal: (id: string, text: string) => { created.push(id); pump.sayLast(id, text); } } as never;
+    withSession: async (id: string, task: () => Promise<void>) => { queued.push(id); await before(id); await pump.withSessionWrite(id, task); }, wireTerminalInput: () => { if (fault.wire) throw new Error('no input'); }, writeTerminal: (id: string, text: string) => { created.push(id); pump.sayLast(id, text); } } as never;
   const controller = new SessionController({ store, runner, publishSessionUpdate: async () => {}, removeSession: async () => null, sessionFactory: factory,
     withSessionWrite: (id, task) => pump.withSessionWrite(id, task), publishSyntheticStop: () => {}, onSessionEnding: async session => { told.push(session.status); }, unregisterSession: id => { told.push(id); },
     onRerun: id => monitor.newRun(id), programState: programStateOf({ runner, broughtBack: () => broughtBack, tmux: async () => { await hook.asked?.(); return says; } }) });
@@ -59,7 +61,7 @@ async function bench(t: TestContext) {
   return {
     /** The monitor looks a moment after output, and only then. */
     look: async () => { for (const id of heard) await monitor.flush(id); heard.clear(); },
-    shown, notices, mail, store, bringBack: (over: boolean) => { broughtBack = over; }, runner, pump, controller, factory, fault, hook, programs, told, stored, dir,
+    setBefore: (next: typeof before) => { before = next; }, queued, shown, notices, mail, store, bringBack: (over: boolean) => { broughtBack = over; }, runner, pump, controller, factory, fault, hook, programs, told, stored, dir,
     tmux: (state: ProgramState) => { says = state; }, later: (ms: number) => { clock += ms; },
     session: async (id = 's') => (await store.loadSession(id))!, sessions: () => store.listSessions(),
     log: async (id = 's') => { pump.flush(id); return store.loadTerminalTail(id, 1000); },
@@ -82,9 +84,20 @@ test('after a failed start the session is stopped, says why, and Rerun works at 
 
 test('the same for the first start', async t => {
   const b = await bench(t); b.fault.start = true;
+  b.setBefore(async id => { await b.store.saveSession({ ...(await b.store.loadSession(id))!, name: 'renamed meanwhile' }); });
   await assert.rejects(createFtownSession(b.factory, { name: 'new', projectName: 'P', command: 'zsh', shellType: 'shell', workingDir: b.dir }), /no terminal/);
   const [session] = await b.sessions();
   assert.deepEqual([session.status, session.lastError], ['error', 'The program could not be started: no terminal left']);
+  assert.deepEqual([b.queued, session.name], [[session.id], 'renamed meanwhile']);
+});
+
+test('a session removed before its failed first start is noted does not come back', async t => {
+  const b = await bench(t); b.fault.start = true;
+  let shownToPage = 0; b.hook.published = async () => { shownToPage++; };
+  b.setBefore(async id => { await b.store.deleteSession(id); shownToPage = 0; });
+  await assert.rejects(createFtownSession(b.factory, { name: 'new', projectName: 'P', command: 'zsh', shellType: 'shell', workingDir: b.dir }), /no terminal/);
+  assert.equal(b.queued.length, 1);
+  assert.deepEqual([await b.sessions(), shownToPage, b.shown], [[], 0, []]);
 });
 
 for (const parentSessionId of [undefined, 'p']) test(`a failed start is no second crash${parentSessionId ? ' for the manager' : ''}`, async t => {

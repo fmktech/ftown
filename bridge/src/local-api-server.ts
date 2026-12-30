@@ -1354,6 +1354,7 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
       },
       loadSession: (id) => store.loadSession(id),
       saveSession: (session) => store.saveSession(session),
+      withSession: (id, task) => this.getCoordination()?.withSession(id, task) ?? task(),
       publishSession: (session) => {
         if (this.centrifugo && this.userId) {
           void this.centrifugo.publishSessionUpdate(this.userId, session);

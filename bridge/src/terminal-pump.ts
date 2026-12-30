@@ -278,6 +278,12 @@ export class TerminalPump {
     }
   }
 
+  /**
+   * The one queue in which a session's record is read, changed and saved. Every saving writes the whole record, so whoever saves outside of it
+   * takes back what somebody else has just saved.
+   *
+   * Who holds a session's queue may wait for its manager's, never for a child's or its own: that would wait for ever.
+   */
   withSessionWrite(sessionId: string, task: () => Promise<void>): Promise<void> {
     const prev = this.sessionWrites.get(sessionId) ?? Promise.resolve();
     const run = prev.then(task);
