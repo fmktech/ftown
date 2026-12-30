@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -121,11 +121,21 @@ for (const there of [true, false]) test(`only the tmux server in the test's own 
   assert.equal(tmux.calls(), there ? `-S ${socketIn(tmux.folder)} kill-server` : '');
 });
 
-test('a tmux server is ended only by the helper, or by a socket path of its own', () => {
+test('a tmux server is ended only by the helper, or by a socket path of its own', t => {
   const root = fileURLToPath(new URL('../../', import.meta.url));
+  // A copy of the files alone has no history to ask. CI always has it.
+  if (process.env.CI !== 'true' && spawnSync('git', ['rev-parse', '--git-dir'], { cwd: root }).status !== 0) { t.skip('no git repository'); return; }
   const files = execFileSync('git', ['grep', '-l', 'kill-server', '--', '*.ts', '*.tsx', '*.mts', '*.mjs', '*.cjs', '*.js', '*.sh', '*.yml'], { cwd: root, encoding: 'utf8' }).trim().split('\n');
   // Each of these gives tmux the path of its own socket with -S. With `-L ftown` it can be the server of the person.
   assert.deepEqual(files.filter(file => file !== 'bridge/src/with-test.test.ts').sort(), [
     'bridge/src/terminal-clipboard-tmux.test.ts', 'e2e/helpers/ledger-bridge.ts', 'e2e/scripts/stop-services.sh', 'scripts/test-env/tmux-server.mjs', 'ui/src/components/Terminal.resize.test.tsx',
   ]);
+});
+
+test('the helper does not touch the default place of tmux, also under another name', { skip }, async t => {
+  const { endTmuxServer } = await import('../../scripts/test-env/tmux-server.mjs');
+  const tmux = noted(t), before = process.env.PATH, link = join(tmux.folder, 'link'); symlinkSync('/tmp', link);
+  process.env.PATH = tmux.path;
+  try { for (const folder of ['/tmp', link, '', undefined]) endTmuxServer(folder); } finally { process.env.PATH = before; }
+  assert.equal(tmux.calls(), '');
 });

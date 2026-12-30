@@ -93,7 +93,7 @@ exec /bin/sh -c "$command"
     Object.assign(process.env, { HOME: dir, PATH: `${dir}:${PATH}` });
     const output = join(dir, 'seen');
     await createTmuxSession({ sessionId: 'environment-test', command: `env > '${output}'`, cwd: dir, cols: 80, rows: 24,
-      env: { HOME: dir, PATH: process.env.PATH!, FROM_BRIDGE: '1' } });
+      env: { HOME: dir, PATH: process.env.PATH!, TMUX_TMPDIR: dir, FROM_BRIDGE: '1' } });
     const seen = readFileSync(output, 'utf8');
     assert.match(seen, /^FROM_SERVER=1$/m);
     assert.match(seen, /^FROM_BRIDGE=1$/m);
