@@ -1,4 +1,5 @@
 import type { Session } from '../types.js';
+import { prWords } from '../pull-request-checks.js';
 import type { RemoteBoardChild, SessionCard, TreeEvent, TreeEventKind, TreeEventLogApi } from './contract.js';
 
 /** Child changes landing within this window are coalesced into one parent mail. */
@@ -127,7 +128,7 @@ export function formatChildPart(name: string, events: readonly TreeEvent[], card
     bits.push([state, idle].filter(Boolean).join(', ') || 'working');
   }
   const pr = card?.derived.pr;
-  if (pr) bits.push(`(PR${prNumber(pr.url) ? ` ${prNumber(pr.url)}` : ''} ${pr.state})`);
+  if (pr) bits.push(`(PR${prNumber(pr.url) ? ` ${prNumber(pr.url)}` : ''} ${prWords(pr.state)})`);
   else {
     const prEvent = events.filter(event => event.kind === 'pr').at(-1);
     if (prEvent) bits.push(`(${clip(prEvent.summary.replace(/:\s*\S+$/, ''), 40)})`);

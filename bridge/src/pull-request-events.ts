@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { prWords } from './pull-request-checks.js';
 import { normalizePullRequestUrl } from './pull-request-url.js';
 import type { SessionStore } from './session-store.js';
 import type { Session } from './types.js';
@@ -58,12 +59,12 @@ export class PullRequestEventWatcher {
   private emitTreeEvent(session: Session, observation: PullRequestObservation): void {
     if (!this.treeEventEmitter) return;
     const state = observation.state;
-    if (state !== 'passed' && state !== 'failed' && state !== 'merged') return;
+    if (state !== 'passed' && state !== 'failed' && state !== 'cancelled' && state !== 'merged') return;
     const emit = this.treeEventEmitter;
     // Fire-and-forget: a broken sink must never fail the scan, the commit or the wake.
     // Promise.resolve().then(...) keeps a synchronously throwing sink from escaping this method.
     void Promise.resolve()
-      .then(() => emit(session, 'pr', `PR ${state}: ${observation.url}`, observation.url))
+      .then(() => emit(session, 'pr', `PR ${prWords(state)}: ${observation.url}`, observation.url))
       .catch(error => console.error(`[PR events] Tree event failed for session ${session.id}:`, error));
   }
   start(): void {
@@ -152,7 +153,7 @@ export class PullRequestEventWatcher {
     const observed = new Map(result.observations.map(item => [item.url.toLowerCase(), item]));
     for (const link of links) {
       const observation = observed.get(link.key);
-      if (!observation || observation.stale || observation.unsettled || observation.reason || !observation.checkedAt || !['in_progress', 'failed', 'passed', 'merged'].includes(observation.state)) continue;
+      if (!observation || observation.stale || observation.unsettled || observation.reason || !observation.checkedAt || !['in_progress', 'failed', 'cancelled', 'passed', 'merged'].includes(observation.state)) continue;
       let sessionForWake: Session | undefined;
       let attemptingCommit = false;
       try {

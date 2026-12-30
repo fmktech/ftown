@@ -392,9 +392,10 @@ the session as a direct message. See `references/sessions.md` for exit codes and
 Attach one GitHub pull request with `ftown sessions pr <URL>`; another URL
 replaces it and `--clear` removes it. This records a link without creating a PR.
 While the bridge runs, linked agent sessions receive durable inbox mail when GitHub's observed current-head rollup
-checks fail or pass, or the PR merges. Link association enables this automatically;
+checks fail, pass or stay cancelled, or the PR merges. Only the newest run of each check counts, so a cancelled
+run that a newer one replaced does not. Link association enables this automatically;
 clearing the link stops future observations. The bridge uses local `gh` authentication
-and polling (typically one minute for pending and five minutes for completed checks),
+and polling (typically once a minute for an open PR),
 so rate limits, authentication, offline periods and changes between polls can delay or
 miss transitions. Durable enqueue does not guarantee an agent reads or processes mail.
 Mail for already-stopped agents stays queued without starting them;

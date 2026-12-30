@@ -1,10 +1,17 @@
 import { spawn } from 'node:child_process';
 import { normalizePullRequestUrl } from './pull-request-url.js';
-import type { PullRequestState, PullRequestStatus, PullRequestStatusReason, PullRequestStatusesResponse } from './pull-request-status-protocol.js';
+import { checksState } from './pull-request-checks.js';
+import type { PullRequestState as PageState, PullRequestStatus as PageStatus, PullRequestStatusReason, PullRequestStatusesResponse } from './pull-request-status-protocol.js';
+
+/** `cancelled`: a check was cancelled and nothing replaced it. That is not green, but nothing has failed either. */
+export type PullRequestState = PageState | 'cancelled';
+export type PullRequestStatus = Omit<PageStatus, 'state' | 'checks'> & { state: PullRequestState };
+/** For a page, which may be older than this. */
+export const toPage = ({ state, ...status }: PullRequestStatus): PageStatus => state === 'cancelled' ? { ...status, state: 'unknown', checks: 'cancelled' } : { ...status, state };
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
-/** A check that stays away this long was removed, not repeated. */
+/** A check that stays away this long was removed, not repeated. A new head without its commit is no news any more either. */
 const GONE_FOR_GOOD = 10 * MINUTE;
 const CHECKS_PER_PAGE = 100;
 /** A result this young counts as fresh. */
@@ -27,7 +34,7 @@ export interface PullRequestObservation extends PullRequestStatus {
 }
 /** What earlier looks at the same head commit found. */
 interface History { headOid: string; checks: Set<string>; total: number; missingSince?: number; result?: { state: PullRequestState; since: number } }
-type Entry = { url: string; state: PullRequestState; checkedAt: number | null; reason?: PullRequestStatusReason; headOid?: string; unsettled?: boolean; history?: History; attempt: number; lastAttempt: number; nextAttempt: number; used: number; /** Until then the next look takes it first. */ wantedUntil?: number; /** The last look was made for a refused request. */ lookedForWanted?: boolean };
+type Entry = { url: string; state: PullRequestState; checkedAt: number | null; reason?: PullRequestStatusReason; headOid?: string; unsettled?: boolean; history?: History; /** GitHub names this head, but still gives the commit of the one before it. */ moved?: { headOid: string; since: number }; attempt: number; lastAttempt: number; nextAttempt: number; used: number; /** Until then the next look takes it first. */ wantedUntil?: number; /** The last look was made for a refused request. */ lookedForWanted?: boolean };
 
 /** Run a single bounded gh process; credentials stay in gh's environment. */
 export function runGh(input: string): Promise<RunnerResult> {
@@ -55,16 +62,18 @@ export function runGh(input: string): Promise<RunnerResult> {
   });
 }
 
-function ttl(state: PullRequestState): number {
-  if (state === 'merged') return Infinity;
-  if (state === 'closed') return HOUR;
-  if (state === 'passed' || state === 'failed') return 5 * MINUTE;
-  return MINUTE;
+/** When to look again: a push can come at any time, and then the result of the old head must not stay. */
+function lookAgain(state: PullRequestState): number {
+  return state === 'merged' ? Infinity : state === 'closed' ? HOUR : MINUTE;
+}
+/** How long a result counts as up to date. Longer than the time to the next look, because many pull requests take turns. */
+function goodFor(state: PullRequestState): number {
+  return state === 'passed' || state === 'failed' || state === 'cancelled' ? 5 * MINUTE : lookAgain(state);
 }
 function record(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 }
-type Reading = { state: PullRequestState; reason?: PullRequestStatusReason; headOid?: string; checks?: string[]; total?: number; onlyCancelled?: boolean };
+type Reading = { state: PullRequestState; reason?: PullRequestStatusReason; headOid?: string; checks?: string[]; total?: number; onlyCancelled?: boolean; /** The commit is not the one of this head. */ behind?: boolean };
 /** Checks can share a name, for example one workflow for pushes and pull requests. A repeated check keeps its suite. */
 function checkKeys(nodes: unknown): string[] {
   return (Array.isArray(nodes) ? nodes : []).map(node => {
@@ -79,7 +88,8 @@ function onlyCancelled(nodes: unknown, total: number): boolean {
     .filter(result => result && !['SUCCESS', 'NEUTRAL', 'SKIPPED', 'PENDING', 'EXPECTED'].includes(String(result)));
   return bad.length > 0 && bad.every(result => result === 'CANCELLED');
 }
-function stateOf(value: unknown): Reading {
+/** `runs`: GitHub told which run each check belongs to. */
+function stateOf(value: unknown, runs: boolean): Reading {
   const pr = record(value);
   if (!pr) return { state: 'unknown', reason: 'unavailable' };
   if (pr.merged === true || pr.state === 'MERGED') return pr.merged === true && pr.state === 'MERGED' ? { state: 'merged' } : { state: 'unknown', reason: 'unavailable' };
@@ -88,7 +98,8 @@ function stateOf(value: unknown): Reading {
   if (pr.state !== 'OPEN' || typeof pr.headRefOid !== 'string' || !pr.headRefOid) return { state: 'unknown', reason: 'unavailable' };
   const nodes = record(pr.commits)?.nodes;
   const commit = Array.isArray(nodes) ? record(record(nodes[0])?.commit) : undefined;
-  if (!commit || commit.oid !== pr.headRefOid) return { state: 'unknown', reason: 'unavailable' };
+  if (!commit) return { state: 'unknown', reason: 'unavailable' };
+  if (commit.oid !== pr.headRefOid) return { state: 'unknown', reason: 'unavailable', headOid: pr.headRefOid, behind: true };
   const rollup = record(commit.statusCheckRollup);
   if (!rollup) return { state: 'unknown', reason: 'no_checks' };
   const contexts = record(rollup.contexts), count = contexts?.totalCount;
@@ -96,7 +107,10 @@ function stateOf(value: unknown): Reading {
   if (count === 0) return { state: 'unknown', reason: 'no_checks' };
   const found = { headOid: pr.headRefOid, checks: checkKeys(contexts?.nodes), total: count };
   switch (rollup.state) {
-    case 'FAILURE': case 'ERROR': return { state: 'failed', ...found, onlyCancelled: onlyCancelled(contexts?.nodes, count) };
+    case 'FAILURE': case 'ERROR': {
+      const state = runs ? checksState(contexts?.nodes, count) : undefined;
+      return state ? { state, ...found } : { state: 'failed', ...found, onlyCancelled: onlyCancelled(contexts?.nodes, count) };
+    }
     case 'PENDING': case 'EXPECTED': return { state: 'in_progress', ...found };
     case 'SUCCESS': return { state: 'passed', ...found };
     default: return { state: 'unknown', reason: 'unavailable' };
@@ -104,8 +118,8 @@ function stateOf(value: unknown): Reading {
 }
 /**
  * While GitHub repeats a check, that check is cancelled first and then missing for a moment, and the rollup of the others says
- * SUCCESS. So `passed`, and `failed` because of nothing but cancelled checks, count only when no check that was there before is
- * missing and a second look says the same; until then the checks are in progress. Any other failure counts at once.
+ * SUCCESS. So `passed`, `cancelled`, and `failed` because of nothing but cancelled checks, count only when no check that was there
+ * before is missing and a second look says the same; until then the checks are in progress. Any other failure counts at once.
  */
 function settle(entry: Entry, { state, headOid, checks = [], total = 0, onlyCancelled }: Reading, now: number): { state: PullRequestState; unsettled?: boolean } {
   if (!headOid) { entry.history = undefined; return { state }; }
@@ -116,7 +130,7 @@ function settle(entry: Entry, { state, headOid, checks = [], total = 0, onlyCanc
   if (!missing || (history.missingSince !== undefined && now - history.missingSince >= GONE_FOR_GOOD)) {
     history.checks = new Set(checks); history.total = total; history.missingSince = undefined;
   } else history.missingSince ??= now;
-  if (state !== 'passed' && !onlyCancelled) { history.result = undefined; return { state }; }
+  if (state !== 'passed' && state !== 'cancelled' && !onlyCancelled) { history.result = undefined; return { state }; }
   if (history.missingSince !== undefined) { history.result = undefined; return { state: 'in_progress', unsettled: true }; }
   if (history.result?.state !== state) history.result = { state, since: now };
   return now - history.result.since >= MINUTE ? { state } : { state: 'in_progress', unsettled: true };
@@ -147,7 +161,7 @@ function futureReset(headers: string, body: Record<string, unknown> | undefined,
 function query(entries: Entry[]): string {
   const fields = entries.map((entry, index) => {
     const match = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)$/.exec(entry.url)!;
-    return `r${index}: repository(owner: ${JSON.stringify(match[1])}, name: ${JSON.stringify(match[2])}) { pullRequest(number: ${match[3]}) { state merged headRefOid commits(last: 1) { nodes { commit { oid statusCheckRollup { state contexts(first: ${CHECKS_PER_PAGE}) { totalCount nodes { ... on CheckRun { name conclusion checkSuite { databaseId } } ... on StatusContext { context state } } } } } } } } }`;
+    return `r${index}: repository(owner: ${JSON.stringify(match[1])}, name: ${JSON.stringify(match[2])}) { pullRequest(number: ${match[3]}) { state merged headRefOid commits(last: 1) { nodes { commit { oid statusCheckRollup { state contexts(first: ${CHECKS_PER_PAGE}) { totalCount nodes { ... on CheckRun { name status conclusion startedAt checkSuite { databaseId workflowRun { event runNumber workflow { databaseId } } } } ... on StatusContext { context state } } } } } } } } }`;
   });
   return JSON.stringify({ query: `query { ${fields.join(' ')} rateLimit { cost remaining resetAt } }` });
 }
@@ -205,7 +219,7 @@ export class PullRequestStatusService {
     this.evict();
   }
 
-  async get(urls: readonly string[]): Promise<Pick<PullRequestStatusesResponse, 'statuses' | 'nextRefreshAt'>> {
+  async get(urls: readonly string[]): Promise<Pick<PullRequestStatusesResponse, 'nextRefreshAt'> & { statuses: PullRequestStatus[] }> {
     const { observations, nextRefreshAt } = await this.read(urls, true);
     return { statuses: observations.map(publicStatus), nextRefreshAt };
   }
@@ -262,7 +276,7 @@ export class PullRequestStatusService {
     else {
       const now = this.now();
       const allowed = this.nextLook(now);
-      const due = (key: string) => { const e = this.cache.get(key); return !!e && e.state !== 'merged' && (forceFresh && keys.includes(key) ? true : now >= e.nextAttempt) && (forceFresh && keys.includes(key) ? e.checkedAt === null || now > e.checkedAt + 15_000 : e.checkedAt === null || now >= e.checkedAt + ttl(e.state)); };
+      const due = (key: string) => { const e = this.cache.get(key); return !!e && e.state !== 'merged' && (forceFresh && keys.includes(key) ? true : now >= e.nextAttempt) && (forceFresh && keys.includes(key) ? e.checkedAt === null || now > e.checkedAt + 15_000 : e.checkedAt === null || now >= e.checkedAt + lookAgain(e.state)); };
       const sort = (a: Entry, b: Entry) => a.lastAttempt - b.lastAttempt || a.used - b.used;
       const foregroundDue = (foreground ? keys : []).filter(due).map(key => this.cache.get(key)!).sort(sort);
       const backgroundDue = [...this.background].filter(due).map(key => this.cache.get(key)!).sort(sort);
@@ -280,8 +294,8 @@ export class PullRequestStatusService {
     }
     const now = this.now();
     const entries = keys.map(key => this.cache.get(key)).filter((entry): entry is Entry => !!entry);
-    const observations: PullRequestObservation[] = entries.map(entry => ({ url: entry.url, state: entry.state, checkedAt: entry.checkedAt === null ? null : new Date(entry.checkedAt).toISOString(), stale: entry.checkedAt === null || now >= entry.checkedAt + ttl(entry.state) || (entry.reason !== undefined && entry.reason !== 'no_checks'), ...(entry.reason ? { reason: entry.reason } : {}), ...(entry.headOid ? { headOid: entry.headOid } : {}), ...(entry.unsettled ? { unsettled: true } : {}), attempt: entry.attempt }));
-    const nextDue = entries.filter(entry => entry.state !== 'merged').map(entry => Math.max(entry.nextAttempt, entry.checkedAt === null ? 0 : entry.checkedAt + ttl(entry.state)));
+    const observations: PullRequestObservation[] = entries.map(entry => ({ url: entry.url, state: entry.state, checkedAt: entry.checkedAt === null ? null : new Date(entry.checkedAt).toISOString(), stale: entry.checkedAt === null || now >= entry.checkedAt + goodFor(entry.state) || (entry.reason !== undefined && entry.reason !== 'no_checks'), ...(entry.reason ? { reason: entry.reason } : {}), ...(entry.headOid ? { headOid: entry.headOid } : {}), ...(entry.unsettled ? { unsettled: true } : {}), attempt: entry.attempt }));
+    const nextDue = entries.filter(entry => entry.state !== 'merged').map(entry => Math.max(entry.nextAttempt, entry.checkedAt === null ? 0 : entry.checkedAt + lookAgain(entry.state)));
     const next = nextDue.length ? Math.max(now + MINUTE, this.cooldown, (this.launches.at(-1) ?? -Infinity) + MINUTE, Math.min(...nextDue), this.launches.length >= 60 ? this.launches[0] + HOUR : 0) : now + HOUR;
     return { observations, nextRefreshAt: new Date(next).toISOString() };
   }
@@ -290,6 +304,7 @@ export class PullRequestStatusService {
     const fail = (reason: PullRequestStatusReason, until: number) => {
       for (const entry of entries) { entry.reason = reason; entry.nextAttempt = until; }
     };
+    const seen = (entry: Entry) => { entry.checkedAt = now; entry.lookedForWanted = (entry.wantedUntil ?? 0) > now; entry.wantedUntil = undefined; };
     try {
       const result = await this.runner(query(entries));
       const { headers, body, status } = parseGh(result.stdout);
@@ -309,11 +324,14 @@ export class PullRequestStatusService {
       }
       const data = record(body.data)!;
       const failedAliases = new Set<string>();
+      const withoutRuns = new Set<string>();
       let unscopedError = false;
       for (const error of errors) {
         const path = record(error)?.path;
         if (!Array.isArray(path) || typeof path[0] !== 'string') { unscopedError = true; continue; }
         if (path[0] === 'rateLimit') continue;
+        // Not every token may read the runs of the workflows. The rest of the answer is as good as without them.
+        if (path.includes('workflowRun')) { withoutRuns.add(path[0]); continue; }
         if (/^r(?:0|[1-9]\d*)$/.test(path[0]) && Number(path[0].slice(1)) < entries.length) failedAliases.add(path[0]);
         else unscopedError = true;
       }
@@ -322,12 +340,19 @@ export class PullRequestStatusService {
           entry.reason = 'unavailable'; entry.nextAttempt = now + 5 * MINUTE; return;
         }
         const repository = record(data[`r${index}`]);
-        const mapped = stateOf(repository?.pullRequest);
-        if (mapped.reason === 'unavailable') {
+        const mapped = stateOf(repository?.pullRequest, !withoutRuns.has(`r${index}`));
+        if (mapped.behind && entry.headOid !== undefined && entry.headOid !== mapped.headOid) entry.moved = { headOid: mapped.headOid!, since: now };
+        else if (!mapped.behind || entry.moved?.headOid !== mapped.headOid) entry.moved = undefined;
+        if (entry.moved) {
+          // The result that was there belongs to the head before the push.
+          const waits = now - entry.moved.since < GONE_FOR_GOOD;
+          entry.state = waits ? 'in_progress' : 'unknown'; entry.unsettled = waits || undefined; entry.reason = waits ? undefined : 'unavailable';
+          entry.headOid = mapped.headOid; entry.history = undefined; seen(entry); entry.nextAttempt = now + (waits ? MINUTE : 5 * MINUTE);
+        } else if (mapped.reason === 'unavailable') {
           entry.reason = 'unavailable'; entry.nextAttempt = now + 5 * MINUTE;
         } else {
           const { state, unsettled } = settle(entry, mapped, now);
-          entry.state = state; entry.unsettled = unsettled; entry.reason = mapped.reason; entry.headOid = mapped.headOid; entry.checkedAt = now; entry.lookedForWanted = (entry.wantedUntil ?? 0) > now; entry.wantedUntil = undefined; entry.nextAttempt = now + ttl(state);
+          entry.state = state; entry.unsettled = unsettled; entry.reason = mapped.reason; entry.headOid = mapped.headOid; seen(entry); entry.nextAttempt = now + lookAgain(state);
         }
       });
     } catch {

@@ -7,6 +7,8 @@ export interface PullRequestStatus {
   checkedAt: string | null;
   stale: boolean;
   reason?: PullRequestStatusReason;
+  /** Beside `unknown`, because pages from before it do not take a state they do not know: a check was cancelled and nothing replaced it. */
+  checks?: 'cancelled';
 }
 export interface GetPullRequestStatusesPayload {
   bridgeId: string;

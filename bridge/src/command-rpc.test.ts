@@ -892,6 +892,15 @@ test('legacy automation retry preserves retirement code in RPC response', async 
     error: 'Recurring loops and factory automation have been removed', data: { code: 'automation_removed' } }]);
 });
 
+test('PR status RPC tells a page a cancelled check in words that an older page can read', async () => {
+  const responses: CommandResponse[] = [], url = 'https://github.com/a/b/pull/1', at = '2026-01-01T00:00:00.000Z';
+  const service = { get: async () => ({ statuses: [{ url, state: 'cancelled', checkedAt: at, stale: false }], nextRefreshAt: at }) } as unknown as import('./pull-request-status.js').PullRequestStatusService;
+  const handle = createCommandHandler({ bridgeId: 'owner', security: { revalidate: async () => {} } as unknown as BridgeSecurityService, sessionController: { get: async () => ({ bridgeId: 'owner', pullRequestUrl: url }) } as unknown as SessionController,
+    pullRequestStatuses: service, publishCommandResponse: async response => { responses.push(response); } });
+  await handle({ type: 'get_pull_request_statuses', requestId: 'one', payload: { bridgeId: 'owner', sessionIds: ['good'] } }, { principal: {} } as VerifiedApplication);
+  assert.deepEqual(responses[0].data, { bridgeId: 'owner', statuses: [{ url, state: 'unknown', checks: 'cancelled', checkedAt: at, stale: false }], nextRefreshAt: at });
+});
+
 test('PR status RPC requires verified security and targets only validated local session URLs', async () => {
   const responses: CommandResponse[] = []; let lookups = 0; let requested: readonly string[] = [];
   const security = { revalidate: async () => {} } as unknown as BridgeSecurityService;

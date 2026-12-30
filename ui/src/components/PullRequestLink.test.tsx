@@ -12,7 +12,7 @@ async function display(status?: Partial<PullRequestStatus>) {
   await act(async () => { await Promise.resolve(); await Promise.resolve(); });
 }
 it.each([
-  [undefined, null], [{ state: "unknown", checkedAt: null }, null], [{ state: "in_progress" }, "CI running"], [{ state: "failed" }, "CI failed"], [{ state: "passed" }, "CI passed"], [{ state: "merged" }, "Merged"], [{ state: "closed" }, "Closed"], [{ state: "unknown", reason: "no_checks" }, "No checks"], [{ state: "unknown", reason: "unavailable" }, "CI unavailable"],
+  [undefined, null], [{ state: "unknown", checkedAt: null }, null], [{ state: "in_progress" }, "CI running"], [{ state: "failed" }, "CI failed"], [{ state: "unknown", checks: "cancelled" }, "CI cancelled"], [{ state: "unknown", checks: "later word" as "cancelled" }, "CI unavailable"], [{ state: "passed" }, "CI passed"], [{ state: "merged" }, "Merged"], [{ state: "closed" }, "Closed"], [{ state: "unknown", reason: "no_checks" }, "No checks"], [{ state: "unknown", reason: "unavailable" }, "CI unavailable"],
 ] as [Partial<PullRequestStatus> | undefined, string | null][])("renders a compact icon and accessible status for %s", async (status, text) => {
   await display(status); const links = screen.getAllByRole("link");
   const placeholder = document.querySelector("[data-pull-request-placeholder]");

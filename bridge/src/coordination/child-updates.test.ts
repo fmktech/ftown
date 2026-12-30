@@ -80,6 +80,14 @@ function harness(shared: Shared = { log: [], cursors: new Map(), sent: [] }) {
 }
 
 describe('ChildUpdateNotifier', () => {
+  it('says that the checks were cancelled, not the pull request', async () => {
+    const h = harness();
+    h.card('api', { state: 'waiting_review', headline: 'ready', pr: { url: 'https://github.com/o/r/pull/5', state: 'cancelled', stale: false, checkedAt: null } });
+    await h.emit('api', 'pr', 'PR checks cancelled: https://github.com/o/r/pull/5');
+    await h.advance(CHILD_UPDATE_BATCH_MS);
+    assert.equal(h.sent[0].body.body, '[ftown] children: api: waiting_review (PR #5 checks cancelled) "ready"');
+  });
+
   it('coalesces changes within the batch window into one mail, one part per changed child', async () => {
     const h = harness();
     h.card('api', { state: 'done', headline: 'shipped', pr: { url: 'https://github.com/o/r/pull/12', state: 'merged', stale: false, checkedAt: null } });
