@@ -43,8 +43,8 @@ it('relay only: asks, dials beside after 3 s without a word, and leaves the old 
   expect(p.relay.pings).toBe(1);
   await pass(BESIDE_AFTER_MS - 1); expect(p.reconnect).not.toHaveBeenCalled();
   await pass(1); expect(p.reconnect).toHaveBeenCalledExactlyOnceWith('relay');
-  await pass(5_000); expect(p.events).toEqual([]); expect(await p.via()).toBe('relay');
-  await p.dials[0].stand();
+  await pass(5_000); expect(p.events).toEqual([]); expect(await p.via()).toBe('relay'); expect(p.transport.over).toBe(p.relay);
+  const next = await p.dials[0].stand(); expect(p.transport.over).toBe(next);
   // Never "Reconnecting": the computer stays in the lists.
   expect(p.events).toEqual(['terminals over the new one', 'relay closed', 'others']); expect(await p.via()).toBe('new relay');
   p.end();

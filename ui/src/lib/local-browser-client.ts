@@ -107,7 +107,8 @@ class LocalSubscription extends LocalSubscriptionEvents implements MessageSubscr
 }
 
 /** A workspace connection to one computer. `heardAt`: when something proven last came from this very computer, over any of its connections. */
-export interface ComputerLink { readonly open: boolean; readonly heardAt: number }
+/** `over`: the connection that carries what is asked now. */
+export interface ComputerLink { readonly open: boolean; readonly heardAt: number; readonly over?: unknown }
 /** Nothing at all from the computer for this long: it does not answer. */
 const SILENT_MS = 30_000;
 /** Only news are missing: the dashboard would show old states as if they were new. */
@@ -317,7 +318,7 @@ export class LocalBrowserClient implements MessageClient {
     }
   }
   private async poll(): Promise<void> {
-    let askedAnew = false;
+    let askedAnew = false, over: unknown;
     while (!this.abort.signal.aborted) {
       let endWatch = () => {};
       try {
@@ -334,6 +335,7 @@ export class LocalBrowserClient implements MessageClient {
         endWatch = this.watchNews();
         if (this.cursor === null) await this.beginning().done;
         if (this.abort.signal.aborted) return;
+        over = this.link?.over;
         const result = await this.securityRuntime!.request(this.boot.bridgeId, channel,
           { kind: 'http', requestId: crypto.randomUUID(), method: 'GET', path: `/api/browser/events?after=${this.cursor}` }, {},
           this.transmit(channel, '/api/security/events', this.link && { deadline: Date.now() + NEWS_MS }), this.link && NEWS_MS) as unknown as LocalEventPage;
@@ -346,8 +348,9 @@ export class LocalBrowserClient implements MessageClient {
         for (const event of result.events) this.deliver(event.channel, event.data);
         if (result.reset) for (const sub of this.subscriptions.values()) if (sub.state === 'subscribed') sub.emit('subscribed', UNRECOVERED_SUBSCRIBED_CONTEXT);
       } catch (error) {
-        // The connection it was asked on ended, or the page slept through the answer, and another connection stands: ask there. Once, until news arrive.
-        if (this.link?.open && this.online && !this.lostAuthority(error) && !askedAnew) { askedAnew = true; continue; }
+        // The connection it was asked on ended, or the page slept through the answer, and another connection stands: ask there. Once over the same one, until news arrive.
+        // Of two that went silent together the second ends a little later than the first, and by then a new one stands.
+        if (this.link?.open && this.online && !this.lostAuthority(error) && (!askedAnew || this.link.over !== over)) { askedAnew = true; continue; }
         askedAnew = false;
         this.handleError(error);
         if (this.abort.signal.aborted) return;

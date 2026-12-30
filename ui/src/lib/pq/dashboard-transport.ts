@@ -491,6 +491,8 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
     suspect() { setTimeout(ask, Math.random() * OTHERS_WITHIN_MS); },
     /** True while an authenticated session (direct or relayed) is open. */
     get open() { try { current(); return true; } catch { return false; } },
+    /** The session that carries what is asked now. */
+    get over() { return direct ?? relay?.session; },
     /** When something proven last came from this very computer, over either connection. */
     get heardAt() { return Math.max(direct?.heardAt ?? 0, relay?.session.heardAt ?? 0); },
     /** The bridge's current signed roster bundle, over the open session: no hosted request. */
