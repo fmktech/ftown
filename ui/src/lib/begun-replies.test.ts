@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { BEGUN_KEPT_MS, BegunReplies, sweepBegun, type Question } from "./begun-replies";
+import { clearAccount } from "./account-storage";
 import type { MessageClient } from "./message-client";
 import { queueSessionReply, unconfirmedReply } from "./session-reply";
 
@@ -45,6 +46,24 @@ it("keeps a text when the clock of the device is set back a little", () => {
 
 it("takes a time far in the future as old", () => {
   page().write(birch, reply("half")); vi.setSystemTime(new Date("2026-12-30T09:00:00Z")); expect(page().read(birch)).toBeNull();
+});
+
+it("a message to an agent has a store of its own, with the same rules", () => {
+  const session = { bridgeId: "birch", sessionId: "s" }, message = { text: "Look at the footer", sent: { id: "id-1", mode: "uncertain" as const } };
+  page().writeMessage(session, message); page().write(birch, reply("half"));
+  expect(page().readMessage(session)).toEqual(message); expect(page().read(birch)).toEqual(reply("half")); expect(page().questions()).toEqual([birch]);
+  for (const other of [{ ...session, bridgeId: "moss" }, { ...session, sessionId: "t" }]) expect(page().readMessage(other)).toBeNull();
+  // A page that only knows replies looks at its own prefix alone.
+  expect(Object.keys(localStorage).filter(key => key.startsWith("ftown:begun:v1:"))).toHaveLength(1);
+  page("other-owner").writeMessage(session, message); clearAccount("owner"); expect(localStorage).toHaveLength(1); expect(page("other-owner").readMessage(session)).toEqual(message);
+  page().writeMessage(session, message); at.key = "key-2"; expect(page().readMessage(session)).toBeNull(); page().questions(); expect(localStorage).toHaveLength(1);
+  vi.advanceTimersByTime(BEGUN_KEPT_MS); sweepBegun(); expect(localStorage).toHaveLength(0);
+});
+
+it("texts of both kinds count together, the oldest goes", () => {
+  page().writeMessage({ bridgeId: "birch", sessionId: "s" }, { text: "oldest", sent: null }); vi.advanceTimersByTime(1);
+  for (let n = 0; n < 50; n++) { page().write({ ...birch, eventId: `ask-${n}` }, reply(`${n}`)); vi.advanceTimersByTime(1); }
+  expect(localStorage).toHaveLength(50); expect(page().readMessage({ bridgeId: "birch", sessionId: "s" })).toBeNull(); expect(page().read({ ...birch, eventId: "ask-0" })).toEqual(reply("0"));
 });
 
 it("removes only what this page knows: another tab may have typed on", () => {

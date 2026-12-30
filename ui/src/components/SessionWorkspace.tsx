@@ -1,5 +1,6 @@
 "use client";
 
+import type { BegunReplies } from "@/lib/begun-replies";
 import { useOwnId } from "@/lib/own-id";
 import { nameComputer } from '@/lib/computer-name';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
@@ -29,6 +30,8 @@ export type WorkspaceTab = 'terminal' | 'overview' | 'preview' | 'review';
 
 interface Props {
   session: Session | null; client: MessageClient | null; userId: string; readable: boolean;
+  /** This browser's store for text that was begun. */
+  keptText?: BegunReplies;
   /** Set while the session's computer is offline; replaces the generic "Reconnect" preview message. */
   offlineNotice?: string | null;
   /** Whether the workspace is on screen (the inbox and mobile session list hide it). */
@@ -116,7 +119,7 @@ function focusIsIdle(workspace: HTMLElement | null): boolean {
   const active = document.activeElement;
   return !active || active === document.body || (!!workspace?.contains(active) && !!active.closest('[id$="session-overview-panel"]'));
 }
-export function SessionWorkspace({ session, computerName, client, userId, readable, offlineNotice, visible = true, onUsageVisibilityChange, sendCommand, subscribeAuthority, securityGeneration, open, onClose, isDesktop, mobileTab, onMobileTab, onRefit, children, sessions = [], activity, activityBySession, openAttentionBySession, idleSince, reviewOpen = false, reviewActivation = 0, onCloseReview = () => {}, sessionActivation = 0, attention, onHandoff, attentionEntries, describeClosed, openAttentionId = null, openAttentionFront = true, onOpenAttentionChange, onOpenAttentionFront, onOpenAttentionPane, onDismissAttention, onReplyAttention, onAnswerAttention, onOpenSessionById, half = false, previewActivation = 0, attentionActivation = 0, previewNew = false, onPreviewSeen, overviewClosed = false, overviewActivation = 0, onCloseOverview, onOverviewAway, onFocusTerminal }: Props) {
+export function SessionWorkspace({ session, computerName, client, userId, readable, keptText, offlineNotice, visible = true, onUsageVisibilityChange, sendCommand, subscribeAuthority, securityGeneration, open, onClose, isDesktop, mobileTab, onMobileTab, onRefit, children, sessions = [], activity, activityBySession, openAttentionBySession, idleSince, reviewOpen = false, reviewActivation = 0, onCloseReview = () => {}, sessionActivation = 0, attention, onHandoff, attentionEntries, describeClosed, openAttentionId = null, openAttentionFront = true, onOpenAttentionChange, onOpenAttentionFront, onOpenAttentionPane, onDismissAttention, onReplyAttention, onAnswerAttention, onOpenSessionById, half = false, previewActivation = 0, attentionActivation = 0, previewNew = false, onPreviewSeen, overviewClosed = false, overviewActivation = 0, onCloseOverview, onOverviewAway, onFocusTerminal }: Props) {
   const own = useOwnId();
   const mainRef = useRef<HTMLDivElement>(null);
   const previousView = useRef<{ showPreview: boolean; view: WorkspaceTab | 'sessions' }>({ showPreview: false, view: 'terminal' });
@@ -325,7 +328,7 @@ export function SessionWorkspace({ session, computerName, client, userId, readab
       if (previous && previous.isConnected) previous.focus();
     }
   }, []);
-  const conversation = usePreviewConversation({ client, userId, session, sessions: sessions.length ? sessions : session ? [session] : [], enabled: activeExpanded && conversationOpen && open, readable, sendCommand, subscribeAuthority });
+  const conversation = usePreviewConversation({ client, userId, kept: keptText, session, sessions: sessions.length ? sessions : session ? [session] : [], enabled: activeExpanded && conversationOpen && open, readable, sendCommand, subscribeAuthority });
   useEffect(() => {
     const node = mainRef.current; if (!node) return;
     const observer = new ResizeObserver(entries => setWidth(entries[0]?.contentRect.width ?? 0));
