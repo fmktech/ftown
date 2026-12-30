@@ -101,6 +101,8 @@ export interface SessionControllerDeps {
   unregisterSession?(sessionId: string): void;
   flushTerminalBuffer?(sessionId: string): void;
   destroyTerminal?(sessionId: string): void;
+  /** After a retry has started the program, still inside the session's write. */
+  onRerun?(sessionId: string): Promise<void>;
   /**
    * Live session, after a successful stop and immediately before archive/remove.
    * Must run before the store record is deleted: the exit handler cannot reload it.
@@ -315,6 +317,7 @@ export class SessionController {
 
     const factory = this.require(this.deps.sessionFactory, 'sessionFactory');
     await relaunchFtownSession(factory, existingSession, 'retry');
+    await this.deps.onRerun?.(sessionId);
     return { ok: true, session: existingSession };
     });
   }
