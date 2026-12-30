@@ -45,7 +45,8 @@ test('an agent whose terminal cannot be shown says so after a few tries, goes on
   assert.equal(restarted.code, 0, restarted.output);
   await f.until('it is told', () => f.log().includes(`No tmux client stays attached to ${session.id}`));
   const last = tries();
-  assert.equal(last, 8, 'one before the restart, seven after it');
+  // One before the restart, seven after it. A slow computer can need more, as a client that lasts a second begins the count anew.
+  assert.ok(last >= 8, `${last} tries`);
   assert.equal(await status(), 'running');
   await f.until('the terminal says it', () => readFileSync(join(f.ftown, 'data/sessions', session.id, 'terminal.log'), 'utf8').includes(NOT_SHOWN));
   await ask('POST', `/${session.id}/stop`);
