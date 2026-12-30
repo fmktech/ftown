@@ -242,6 +242,8 @@ const TURN_ERRORS: Record<string, LimitReason> = {
 
 export class SessionFailureMonitor {
   private readonly buffers = new Map<string, string>();
+  /** What a run begun by Rerun has written so far. The terminal log also holds the words of the runs before it. */
+  private readonly ofThisRun = new Map<string, string>();
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly silent = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly backoffUntil = new Map<string, number>();
@@ -262,6 +264,8 @@ export class SessionFailureMonitor {
     this.endSilence(sessionId);
     const next = (this.buffers.get(sessionId) ?? '') + chunk;
     this.buffers.set(sessionId, next.length > RING_CHARS ? next.slice(-RING_CHARS) : next);
+    const written = this.ofThisRun.get(sessionId);
+    if (written !== undefined) this.ofThisRun.set(sessionId, (written + chunk).slice(-RING_CHARS));
     const pending = this.timers.get(sessionId);
     if (pending) clearTimeout(pending);
     const timer = setTimeout(() => {
@@ -272,6 +276,21 @@ export class SessionFailureMonitor {
     }, this.debounceMs);
     timer.unref?.();
     this.timers.set(sessionId, timer);
+  }
+
+  /**
+   * Somebody started the program again. What the run before it left behind is settled: its last words, what was already reported, and
+   * the notice of its end. Called inside the session's write lock, before any output of the new run. The program runs already, so
+   * nothing here may fail.
+   */
+  async newRun(sessionId: string): Promise<void> {
+    for (const kept of [this.buffers, this.backoffUntil, this.reported]) kept.delete(sessionId);
+    this.ofThisRun.set(sessionId, '');
+    try {
+      await this.deps.closeBlockNotices?.(sessionId);
+    } catch (err) {
+      console.error(`[Bridge] Failed to close the notice of the run before, session ${sessionId}:`, err instanceof Error ? err.message : err);
+    }
   }
 
   /** The harness reported that a turn ended on an API error, with the text it showed. */
@@ -384,10 +403,11 @@ export class SessionFailureMonitor {
       if (event.current?.() === false) return;
       const session = await this.deps.loadSession(sessionId);
       if (!session) return;
-      let log = '';
+      const written = this.ofThisRun.get(sessionId);
+      let log = written ?? '';
       // This runs at every pause of every agent. New output is judged alone, so the log is read only for an end, or when nothing is new.
       const needsLog = event.kind !== 'output' || !(this.observed.has(sessionId) || this.buffers.get(sessionId));
-      if (needsLog && this.deps.loadTerminalTail) {
+      if (needsLog && written === undefined && this.deps.loadTerminalTail) {
         try { log = await this.deps.loadTerminalTail(sessionId, RING_CHARS); } catch { log = ''; }
       }
       const pending = this.buffers.get(sessionId) ?? '';
@@ -491,7 +511,9 @@ export class SessionFailureMonitor {
   }
 
   private async notify(session: Session, block: SessionBlock): Promise<boolean> {
-    if (!limitReason(block.reason) || block.resetAt) return this.report(session, block, block.transitionKey);
+    if (block.resetAt) return this.report(session, block, block.transitionKey);
+    // Each run that crashes is news, once: the time stays with the block when the same end is looked at again.
+    if (!limitReason(block.reason)) return this.report(session, block, `${block.transitionKey}|${block.detectedAt}`);
     const reported = this.reported.get(session.id) ?? new Map<string, number>(), now = this.now().getTime();
     if (now - (reported.get(block.transitionKey) ?? -Infinity) < SAME_INCIDENT_MS) return true;
     const sent = await this.report(session, block, `${block.transitionKey}|${block.detectedAt}`);
