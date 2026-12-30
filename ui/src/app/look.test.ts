@@ -57,6 +57,26 @@ describe("light and dark", () => {
     for (const ground of ["--m2-card", "--m2-paper"]) expect(contrast(values["--look-edge"], values[ground]), `edge on ${ground}`).toBeGreaterThanOrEqual(3);
     for (const name of Object.keys(values).filter(name => /^--(shell|harness)-/.test(name))) expect(contrast(values[name], values["--m2-card"]), name).toBeGreaterThanOrEqual(3);
   });
+  it("has no fixed colour elsewhere, but for these", () => {
+    const allowed: Record<string, string> = {
+      "app/look.css": "the values themselves",
+      "components/Terminal.tsx": "the terminal's own colours",
+      "app/layout.tsx": "the bar of the phone's browser, dark as the clock strip",
+      "app/workspace/connect/QrScanner.tsx": "white words on the picture of the camera",
+      "components/TodayHeader.tsx": "the sign of ftown",
+      "components/map/map.css": "the colours of the projects",
+      "components/map/stage.css": "on a project's colour, and around a terminal", "components/map/tiles.css": "on a project's colour", "components/map/glance.css": "the edge of a yellow paper", "components/map/surface.css": "the line to a yellow paper",
+    };
+    const colour = /#[0-9a-fA-F]{3,8}\b|\brgba?\(\s*\d|(?<![\w-])(?:text|bg|border(?:-[trbl])?)-(?:white|black|red|amber|yellow|green|emerald|blue|sky|zinc|gray|slate|neutral)(?:-\d+)?\b/g;
+    // Shadows and the veil behind a window are black in both looks. So are the lines of a terminal's glass.
+    const black = /^(#000[0-9a-f]?|rgba\(\s*0|bg-black)$/;
+    const found = files.filter(({ name }) => !(name in allowed) && !name.includes("/dev/")).flatMap(({ name, lines }) =>
+      lines.flatMap((line, at) => [...line.replace(/\/\*.*?\*\/|\{?\/\*.*|^\s*(\*|\/\/).*|&#\d+;/g, "").matchAll(colour)].filter(([word]) => !black.test(word)).map(([word]) => `${name}:${at + 1} ${word}`)));
+    expect(found).toEqual([]);
+  });
+  it("shows a page of an agent on white, whatever the look", () => {
+    expect(readFileSync(path.join(root, "app/globals.css"), "utf8")).toMatch(/\.session-preview-content iframe \{[^}]*background: white;/);
+  });
   it("is decided in one file", () => {
     expect(places(/prefers-color-scheme|data-look|--m2-(ink|card|paper):/).filter(place => !place.startsWith("app/look.css:"))).toEqual([]);
   });

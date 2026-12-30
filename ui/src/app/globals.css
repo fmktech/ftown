@@ -142,13 +142,6 @@ body {
   border-radius: inherit;
 }
 
-/* Glass surface */
-.glass {
-  background: rgba(15, 15, 20, 0.7);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-}
-
 /* Status dot */
 .status-dot {
   width: 6px;
@@ -356,6 +349,7 @@ body {
 .session-preview-auto { flex: none; width: 6px; height: 6px; margin: 0 5px; border-radius: 50%; background: var(--accent); }
 .session-attention-dot { display: inline-block; flex: none; width: 6px; height: 6px; margin-right: 6px; border-radius: 50%; background: var(--accent); vertical-align: middle; }
 .session-preview-content { position: relative; flex: 1; min-height: 0; min-width: 0; }
+/* White in every look, and no name of look.css: a page without a style of its own is see-through when ftown is light, and its text is black. */
 .session-preview-content iframe { display: block; width: 100%; height: 100%; border: 0; background: white; }
 .session-preview-message { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; color: var(--text-muted); font-size: 13px; }
 .session-preview-message button { min-width: 44px; min-height: 44px; }

@@ -277,7 +277,7 @@ function VarNameCombobox({ value, onChange, existingKeys }: ComboboxProps) {
         type="text"
         value={search}
         placeholder="Variable name..."
-        className="w-full bg-[var(--bg-base)] border border-[var(--border-muted)] rounded px-3 py-2 text-sm text-[var(--text-primary)] font-mono focus:outline-none focus:border-[var(--accent)] placeholder:text-[#555]"
+        className="w-full bg-[var(--bg-base)] border border-[var(--border-muted)] rounded px-3 py-2 text-sm text-[var(--text-primary)] font-mono focus:outline-none focus:border-[var(--accent)] placeholder:text-[var(--text-muted)]"
         onChange={(e) => {
           const v = e.target.value.toUpperCase().replace(/[^A-Z0-9_]/g, "");
           setSearch(v);
@@ -332,7 +332,7 @@ function VarNameCombobox({ value, onChange, existingKeys }: ComboboxProps) {
                     }}
                   >
                     <span className="font-mono text-xs text-[var(--text-primary)]">{v.name}</span>
-                    <span className="block text-xs text-[#555] truncate">{v.description}</span>
+                    <span className="block text-xs text-[var(--text-muted)] truncate">{v.description}</span>
                   </button>
                 );
               })}
@@ -485,7 +485,7 @@ export default function EnvVarsEditor({ value: controlledValue, onChange: contro
               value={newValue}
               onChange={(e) => setNewValue(e.target.value)}
               placeholder="Value..."
-              className="flex-1 min-w-0 bg-[var(--bg-base)] border border-[var(--border-muted)] rounded px-3 py-2 text-sm text-[var(--text-primary)] font-mono focus:outline-none focus:border-[var(--accent)] placeholder:text-[#555]"
+              className="flex-1 min-w-0 bg-[var(--bg-base)] border border-[var(--border-muted)] rounded px-3 py-2 text-sm text-[var(--text-primary)] font-mono focus:outline-none focus:border-[var(--accent)] placeholder:text-[var(--text-muted)]"
               onKeyDown={(e) => {
                 if (e.key === "Enter") handleAdd();
               }}
@@ -501,7 +501,7 @@ export default function EnvVarsEditor({ value: controlledValue, onChange: contro
           </div>
 
           {count === 0 && (
-            <p className="text-xs text-[#444] pt-1">
+            <p className="text-xs text-[var(--text-muted)] pt-1">
               No environment variables configured. Select or type a variable name above to get started.
             </p>
           )}

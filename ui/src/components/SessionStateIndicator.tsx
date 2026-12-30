@@ -62,7 +62,7 @@ export function SessionStateIndicator({
         role="img"
         aria-label={label}
         title={label}
-        className="inline-flex h-4 w-4 shrink-0 items-center justify-center text-amber-400"
+        className="inline-flex h-4 w-4 shrink-0 items-center justify-center text-[var(--status-pending)]"
       >
         <svg width="100%" height="100%" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <path d="M2.4 3.2h11.2v7.5H8l-3.2 2.2v-2.2H2.4V3.2Z" strokeWidth="1.4" />
@@ -79,7 +79,7 @@ export function SessionStateIndicator({
         role="status"
         aria-label={label}
         title={label}
-        className="inline-block h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-emerald-900 border-t-emerald-400"
+        className="inline-block h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-[var(--accent-dim)] border-t-[var(--accent)]"
       />
     );
   }
