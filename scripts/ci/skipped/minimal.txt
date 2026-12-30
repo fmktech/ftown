@@ -48,6 +48,7 @@ bridge/src/bridge-restart-process.test.ts | a restarted bridge listens on the sa
 bridge/src/bridge-restart-process.test.ts | a start finishes a setup that was stopped between the two names, and runs from the installed folder
 bridge/src/bridge-restart-process.test.ts | the cleanup of these tests also ends a bridge that is just restarting
 bridge/src/card-done-update-process.test.ts | an update does not wait for a card that waits for its pull request
+bridge/src/guard-tmux.test.ts | a tmux server that a test forgot ends with it
 bridge/src/last-words-tmux.test.ts | Ctrl-Z does not stop a program that is not in a shell with jobs, Ctrl-C ends it
 bridge/src/last-words-tmux.test.ts | a full-screen program that is killed leaves the screen that was seen
 bridge/src/last-words-tmux.test.ts | a history that is too long gives way to the last screen
