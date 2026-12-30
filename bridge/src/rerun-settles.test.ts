@@ -130,6 +130,9 @@ test('the old words count for no new run: neither kept ones nor those of the ter
   assert.doesNotMatch(`${block?.screenTail} ${lastError}`, /usage limit/);
   // What this run said is still there at its end, also when it was judged before.
   assert.match(block!.screenTail, /Welcome back[^]*command not found/);
+  // The same for each further run.
+  await b.rerun(); await b.crash(LIMIT); await b.rerun(); await b.crash('zsh: command not found: foo\r\n');
+  assert.equal((await b.session()).block?.reason, 'crashed');
 });
 
 test('a limit that the new run meets is told anew', async t => {
