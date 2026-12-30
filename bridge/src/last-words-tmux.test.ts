@@ -225,6 +225,17 @@ for (const [why, answers, answer, words, times] of [
   assert.equal(existsSync(join(tmpdir(), `ftown-env-${id}`)), false);
 });
 
+for (const file of ['/bin/sh', '/bin/bash']) test(`a program does not start without its own environment: ${file}`, { ...options, skip: options.skip || (existsSync(file) ? false : `${file} is not there`) }, async t => {
+  const own = await tmuxOfItsOwn(t), { root, id } = own, tmux = execFileSync('/bin/sh', ['-c', 'command -v tmux'], { encoding: 'utf8' }).trim();
+  __setSessionShellResolverForTest(() => ({ file, kind: 'bash' })); t.after(() => __resetSessionShellResolverForTest());
+  // As after a start that tmux refused although it had begun: the file with the environment is taken away before the program reads it.
+  await writeFile(join(root, 'tmux'), `#!/bin/sh\ncase "$*" in *new-session*) rm -- '${tmpdir()}/ftown-env-${id}' ;; esac\nexec '${tmux}' "$@"\n`, { mode: 0o755 });
+  const b = own.bridge({ createTmuxSession: o => createTmuxSession({ ...o, env: { ...o.env, PATH: `${root}:${o.env.PATH}` } }) });
+  b.run(`echo started >> '${root}/started'`);
+  assert.match((await b.ended())[0], /^Process exited with code [1-9]/);
+  assert.equal(existsSync(join(root, 'started')), false);
+});
+
 test('Ctrl-Z does not stop a program that is not in a shell with jobs, Ctrl-C ends it', options, async t => {
   const { bridge, id } = await tmuxOfItsOwn(t), b = bridge();
   b.run('echo READY; while read -r line; do echo "got $line."; done');

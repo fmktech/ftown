@@ -164,7 +164,8 @@ async function create(options: CreateTmuxSessionOptions): Promise<void> {
   const inner = [
     // buildEnv strips these, but the tmux server env may still carry them.
     shell.kind === 'fish' ? `set -e ${unwanted}` : `unset ${unwanted}`,
-    `. ${shellQuote(envFile)}`,
+    // Some shells go on when the file is gone, as after a refused start, and the program would run with the environment of the tmux server.
+    `. ${shellQuote(envFile)}${shell.kind === 'fish' ? '; or exit 1' : ' || exit 1'}`,
     `command rm -f ${shellQuote(envFile)}`,
     ...(shell.kind === 'fish' ? [] : [
       `__ftown_exit_file=${shellQuote(exitFilePath(options.sessionId))}`,
