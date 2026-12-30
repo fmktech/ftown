@@ -53,4 +53,15 @@ const sum = file => { try { return createHash("sha256").update(read(file)).diges
 const needed = [...new Set([...html.matchAll(/_next\/(static\/(?:chunks|css)\/[^"'?\\\s]+\.(?:js|css))/g)].map(found => found[1]).concat(map))];
 const missing = needed.filter(file => !listed.has(file)), other = [...listed].filter(([file, hash]) => sum(file) !== hash).map(([file]) => file);
 say(needed.length > map.length && !missing.length && !other.length, missing.length ? `the page's list of its files misses ${missing.join(", ")}` : other.length ? `the page's list has another SHA-256 than the file: ${other.join(", ")}` : `the page lists its ${listed.size} files with the right SHA-256`);
+/** A style file that comes late stops the whole page while it hangs, unless its loader puts it beside the page (src/lib/late-styles.ts). */
+const styled = Object.entries(JSON.parse(readFileSync(join(dir, "react-loadable-manifest.json"), "utf8"))).filter(([, part]) => part.files.some(file => file.endsWith(".css"))).map(([name]) => name);
+const holding = styled.filter(name => { try { return !readFileSync(new URL(`../src/${name.split(" -> ")[0]}`, import.meta.url), "utf8").includes("withStyles(() => import("); } catch { return true; } });
+say(styled.length > 0 && !holding.length, holding.length ? `a late style file would hold up the whole page: ${holding.join(", ")}` : `${styled.length} late part${styled.length === 1 ? "" : "s"} with styles, beside the page`);
+const asks = readdirSync(join(dir, "static/chunks")).some(file => /^webpack-.*\.js$/.test(file) && read(`static/chunks/${file}`).includes('"function"==typeof _N_E_STYLE_LOAD'));
+say(asks, asks ? "Next still asks for the function that late-styles.ts replaces" : "Next loads late styles in another way now: look at src/lib/late-styles.ts again");
+/** What the worker saves so that the map opens without internet: all that its import loads and nothing else. */
+const extra = (/<meta name="ftown-workspace-map" content="([^"]*)"/.exec(html)?.[1] ?? "").split(" ").filter(Boolean).map(name => `static/${name}`);
+const loadable = Object.entries(JSON.parse(readFileSync(join(dir, "react-loadable-manifest.json"), "utf8"))).filter(([name]) => name.endsWith(" -> @/components/map")).flatMap(([, part]) => part.files);
+const lost = [...new Set([...loadable, ...map])].filter(file => !extra.includes(file)), foreign = extra.filter(file => !loadable.includes(file)), unsummed = extra.filter(file => !listed.has(file));
+say(extra.length > 0 && !lost.length && !foreign.length && !unsummed.length, `the page names ${extra.length} files of the map to save${lost.length ? `, but not ${lost.join(", ")}` : ""}${foreign.length ? `, and wrongly ${foreign.join(", ")}` : ""}${unsummed.length ? `, without a SHA-256: ${unsummed.join(", ")}` : ""}`);
 process.exitCode = wrong ? 1 : 0;

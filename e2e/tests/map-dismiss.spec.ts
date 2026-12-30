@@ -24,13 +24,13 @@ async function asAnotherDevice(page: Page) {
 test("a review and a question on a card are put away for every device, and the next one comes", async ({ page }) => {
   test.setTimeout(240_000);
   const name = `Fig ${randomUUID().slice(0, 6)}`;
-  await loginWorkspace(page, { bridge: "writer" });
+  await loginWorkspace(page, { face: "classic", bridge: "writer" });
   await withShells([name], async () => {
     const id = await waitForSessionId(name);
     const say = async (card: object) => { const answer = await bridgeApiFetch("PUT", `/api/sessions/${id}/card`, { body: card }); expect(answer.status, JSON.stringify(answer.body)).toBeLessThan(300); };
     const review = (text: string) => page.getByRole("button", { name: `${name} for review: ${text}`, exact: true }), dismiss = (what: string) => page.getByRole("button", { name: `Dismiss the ${what} of ${name}`, exact: true });
     await page.getByRole("button", { name: "Open navigation menu" }).click();
-    await page.getByRole("button", { name: "Map view (new)" }).click();
+    await page.getByRole("button", { name: "Map view" }).click();
 
     await say({ state: "waiting_review", headline: "Three pages" });
     await expect(review("Three pages")).toBeVisible(LIVE);

@@ -52,6 +52,9 @@ export FTOWN_PUBLIC_URL="${E2E_PUBLIC_URL:-https://localhost:${E2E_TLS_PORT}}"
 export NEXT_PUBLIC_FTOWN_PUBLIC_URL="$FTOWN_PUBLIC_URL"
 export NEXT_PUBLIC_FTOWN_RP_ID="localhost"
 export UI_BASE_URL="$FTOWN_PUBLIC_URL"
+# The hosted page asks for each of its files with an ending, "?dpl=<deployment>", and the
+# saved page finds them only with it. Next adds it when this is set while it builds.
+export NEXT_DEPLOYMENT_ID="dpl_e2e"
 export E2E_SECOND_BRIDGE_HOME="${E2E_SECOND_BRIDGE_HOME:-${E2E_DIR}/.bridge-home-2}"
 # Only Playwright's browser child uses this HOME and its XDG descendants.
 # The trust setup/config reject relative paths or any location except this one.

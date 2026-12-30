@@ -71,12 +71,18 @@ async function enroll(page: Page, browserLabel: string, credential?: VirtualCred
   }
 }
 
-export type WorkspaceLoginOptions = { browserLabel?: string; bridge?: keyof typeof labels };
+/** Which page the test is about: today's page, or the map. "never chosen": a browser that has decided nothing, as a new person has it. */
+export type Face = "classic" | "map" | "never chosen";
+export type WorkspaceLoginOptions = { face: Face; browserLabel?: string; bridge?: keyof typeof labels };
+
+/** As if the person of this browser had chosen that page before. For a test that enrolls its browser itself: before it unlocks. */
+export const chooseFace = (page: Page, workspaceId: string, face: "classic" | "map") =>
+  page.evaluate(([key, word]) => localStorage.setItem(key, word), [`ftown:map2:${workspaceId}`, face === "map" ? "true" : "false"]);
 
 /** Enroll a fresh browser through the product UI, then open its real PQ bridge connections. */
 export async function loginWorkspace(
   page: Page,
-  options: WorkspaceLoginOptions = {},
+  options: Omit<WorkspaceLoginOptions, "face"> & { /** Left out by a page that is opened again: it keeps its own. */ face?: Face },
   { reusePage = false } = {},
 ): Promise<void> {
   await isolateClientSource(page.context());
@@ -89,6 +95,10 @@ export async function loginWorkspace(
 
   const entry = `${UI_BASE_URL}/workspace/connect`;
   if (!reusePage || page.url().split("?")[0] !== entry) await page.goto(entry);
+  if (options.face === "classic" || options.face === "map") {
+    const { workspaceId } = await ownerCommand<{ workspaceId: string }>("workspace", "status");
+    await chooseFace(page, workspaceId, options.face);
+  }
   if (!enrolled.has(page.context())) {
     await expect(page.getByRole("heading", { name: "Your workspaces", exact: true })).toBeVisible();
     await enroll(page, options.browserLabel ?? "E2E browser", fixtureCredential);
@@ -101,10 +111,13 @@ export async function loginWorkspace(
   }
 
   const first = options.bridge ?? "writer";
-  await unlockBridge(page, labels[first], button(page, "Computers"));
+  const map = page.getByRole("region", { name: /^(Map|List) of your agents$/ });
+  await unlockBridge(page, labels[first], button(page, "Computers").or(map));
   if (options.bridge) return;
 
-  await button(page, "Computers").click();
+  // The map's menu says beside the name how many of them are connected.
+  if (await map.isVisible()) { await button(page, "Menu").click(); await page.getByRole("dialog", { name: "Menu" }).getByRole("button", { name: /^Computers/ }).click(); }
+  else await button(page, "Computers").click();
   const member = page.getByRole("region", { name: labels.member, exact: true });
   await expect(member.getByText("Online", { exact: true })).toBeVisible({ timeout: 30_000 });
   await button(page, "Close computers").click();

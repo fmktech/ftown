@@ -23,7 +23,7 @@ for (const [lost, what] of [["answer", "new ticket"], ["request", "comment"]] as
     const sessionId = (created.body as { session: { id: string } }).session.id;
     const routers = await behindRouters(page);
     try {
-      await login(page);
+      await login(page, { face: "classic" });
       await waitForBridgeOnline(page);
       await page.getByRole("button", { name: "+ Create project", exact: true }).click();
       const dialog = page.getByRole("dialog");

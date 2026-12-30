@@ -23,10 +23,10 @@ for (const { what, typedBefore, requestsLost, offered } of [
     const id = randomUUID().slice(0, 8), name = `Still ${id}`, file = join(E2E_DIR, `.bridge-home/ran-${id}`);
     const routers = await behindRouters(page);
     try {
-      await loginWorkspace(page, { bridge: "writer" });
+      await loginWorkspace(page, { face: "classic", bridge: "writer" });
       await withShells([name], async () => {
         await page.getByRole("button", { name: /^Account: / }).click();
-        await page.getByRole("button", { name: "Map view (new)" }).click();
+        await page.getByRole("button", { name: "Map view" }).click();
         await page.getByRole("button", { name: new RegExp(`^${name}, `) }).click();
         await terminalRoundTrip(page);
         const bar = page.getByTestId("terminal-header"), way = (text: string) => bar.getByRole("button", { name: `E2E Writer, ${text}` });

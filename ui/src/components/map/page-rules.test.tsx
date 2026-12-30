@@ -61,8 +61,8 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); Reflect.deleteProperty(navigator, "serviceWorker"); });
 
-function page(account: string | null = null, computers?: never[]) {
-  localStorage.setItem(`ftown:map2:${account ?? "user"}`, "true");
+function page(account: string | null = null, computers?: never[], word: string | null = "true") {
+  if (word === null) localStorage.removeItem(`ftown:map2:${account ?? "user"}`); else localStorage.setItem(`ftown:map2:${account ?? "user"}`, word);
   const client = { securityRuntime: { ownerId: "00000000-0000-4000-8000-000000000001", state: (bridgeId: string) => ({ bridgeId, status: "ready", endpoint: null }), snapshot: () => [], onChange: () => () => {}, bridge: () => ({ permissions: ["read", "control"] }), identity: { endpoint: { id: "browser" } } } } as unknown as MessageClient;
   const at = () => <Dashboard client={client} connectionStatus="connected" connectionError={null} userId="user" token="test" centrifugoUrl="ws://localhost" transport={null} onDisconnect={() => {}} localMode={false} accountId={account} workspaceComputers={computers} />;
   const view = render(at());
@@ -147,7 +147,7 @@ describe("an error inside the map", () => {
   /** Today's page, with the reason, and the same again after a reload: no map. */
   const isToday = () => {
     expect(screen.getByText(SAID)).toBeTruthy(); expect(screen.getByRole("button", { name: "Create a new session" })).toBeTruthy();
-    expect(document.querySelector(".m2")).toBeNull(); expect(localStorage.getItem("ftown:map2:user")).toBeNull(); expect(window.history.state).toBeNull();
+    expect(document.querySelector(".m2")).toBeNull(); expect(localStorage.getItem("ftown:map2:user")).toMatch(/^failed:/); expect(window.history.state).toBeNull();
   };
   it("switches it off at the start", async () => {
     state.broken = "Surface"; page();
@@ -167,4 +167,33 @@ describe("an error inside the map", () => {
     await screen.findByText(SAID); isToday();
     expect(terminal()).toBe(before); expect(before.textContent).toBe("boss"); expect(covered()).toBe(false);
   });
+});
+
+describe("the line about the first page", () => {
+  const FIRST = /^This is your map of all agents\./, LEFT = "ftown now opens with the map.", told = () => localStorage.getItem("ftown:mapTold");
+  const start = (word: string | null) => page(null, undefined, word);
+  it("stands on the map once for who never chose, takes no keyboard, and can be closed", async () => {
+    start(null); await onMap(BOSS); expect(screen.getByText(FIRST).getAttribute("role")).toBe("status"); expect(document.activeElement).toBe(document.body); expect(told()).toBe("1");
+    fireEvent.click(within(screen.getByText(FIRST).parentElement!).getByRole("button", { name: "Close" })); expect(screen.queryByText(FIRST)).toBeNull();
+    cleanup(); start("default"); await onMap(BOSS); expect(screen.queryByText(FIRST)).toBeNull();
+  });
+  it("waits while an agent is open, and counts only on the map", async () => {
+    window.history.replaceState({ ftownMap: { at: "boss" } }, "", "/dashboard"); start(null);
+    await waitFor(() => { expect(document.querySelector(".m2")).not.toBeNull(); expect(covered()).toBe(false); }, { timeout: 10_000 });
+    expect(screen.queryByText(FIRST)).toBeNull(); expect(told()).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Back to the map" })); expect(await screen.findByText(FIRST)).toBeTruthy(); expect(told()).toBe("1");
+  });
+  it("counts only when the page can be seen", async () => {
+    let hidden = true; vi.spyOn(document, "hidden", "get").mockImplementation(() => hidden); start(null); await onMap(BOSS); expect(told()).toBeNull();
+    hidden = false; act(() => { document.dispatchEvent(new Event("visibilitychange")); }); expect(told()).toBe("1");
+  });
+  it("is not there for who chose the map", async () => { start("true"); await onMap(BOSS); expect(screen.queryByText(FIRST)).toBeNull(); expect(told()).toBeNull(); });
+  it("on today's page tells who left the map before, once, and not beside a terminal", async () => {
+    localStorage.setItem("ftown:map2:user:digests", "{}"); start(null);
+    expect(screen.getByText(LEFT)).toBeTruthy(); expect(told()).toBe("1"); expect(document.querySelector(".m2")).toBeNull();
+    fireEvent.click(screen.getAllByRole("button", { name: /Boss/ })[0]); expect(terminal().textContent).toBe("boss"); expect(screen.queryByText(LEFT)).toBeNull();
+    cleanup(); start(null); expect(screen.queryByText(LEFT)).toBeNull();
+    cleanup(); localStorage.removeItem("ftown:mapTold"); start(null); fireEvent.click(within(screen.getByText(LEFT).parentElement!).getByRole("button", { name: "Map view" })); await onMap(BOSS); expect(localStorage.getItem("ftown:map2:user")).toBe("true");
+  });
+  it("on today's page says nothing to who chose it", () => { localStorage.setItem("ftown:map2:user:digests", "{}"); start("false"); expect(screen.queryByText(LEFT)).toBeNull(); expect(told()).toBeNull(); });
 });

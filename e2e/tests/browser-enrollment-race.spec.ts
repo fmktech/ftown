@@ -10,9 +10,9 @@ test("a second workspace installation opens a terminal as soon as its enrollment
   const second = await browser.newContext();
   try {
     await withShells([name], async () => {
-      await loginWorkspace(page, { browserLabel: "Race browser A", bridge: "writer" });
+      await loginWorkspace(page, { face: "classic", browserLabel: "Race browser A", bridge: "writer" });
       const late = await second.newPage();
-      await loginWorkspace(late, { browserLabel: "Race browser B", bridge: "writer" });
+      await loginWorkspace(late, { face: "classic", browserLabel: "Race browser B", bridge: "writer" });
       await openSession(late, name);
       await terminalRoundTrip(late);
     });

@@ -159,7 +159,7 @@ for (const viewport of [
     await context.route("https://github.com/**", route => route.fulfill({
       status: 200, contentType: "text/html", body: "<!doctype html><title>PR destination intercepted</title>",
     }));
-    await login(page);
+    await login(page, { face: "classic" });
     await waitForBridgeOnline(page);
 
     const suffix = `${testInfo.workerIndex}-${Date.now().toString(36)}`;

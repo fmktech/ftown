@@ -62,7 +62,7 @@ export function Dashboard(props: DashboardProps) {
       </div>}
       {notice}
       <AppUpdateNotice quiet={map} />
-      <MapNotice view={view} />
+      <MapNotice view={view} account={accountId ?? userId} quiet={c.selectedSessionId !== null} />
 
       <ConnectComputerBar c={c} onClose={map ? () => c.setShowToken(false) : undefined} />
 

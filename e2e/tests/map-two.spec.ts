@@ -29,7 +29,7 @@ const names = (...words: string[]) => words.map(word => `${word} ${randomUUID().
 
 async function mapOn(page: Page) {
   await page.getByRole("button", { name: /^Account: / }).click();
-  await page.getByRole("button", { name: "Map view (new)" }).click();
+  await page.getByRole("button", { name: "Map view" }).click();
   await expect(page.getByRole("region", { name: "Map of your agents" })).toBeVisible();
 }
 async function beside(page: Page, name: string) {
@@ -50,7 +50,7 @@ async function pair(page: Page, left: string, right: string) {
 test("two terminals: letters in turn, a click in the middle of a word, back and forth over the map", async ({ page }) => {
   test.setTimeout(180_000);
   const [fig, plum, pear] = names("Fig", "Plum", "Pear");
-  await loginWorkspace(page, { bridge: "writer" });
+  await loginWorkspace(page, { face: "classic", bridge: "writer" });
   await withShells([fig, plum, pear], async () => {
     await pair(page, fig, plum);
     for (const name of [fig, plum]) await side(page, name).locator(".xterm").evaluate(element => element.setAttribute("data-made", "once"));
@@ -82,7 +82,7 @@ test("two terminals: letters in turn, a click in the middle of a word, back and 
 test("a reload brings both back, and what is typed while the right one opens reaches nobody else", async ({ page }) => {
   test.setTimeout(180_000);
   const [fig, plum] = names("Fig", "Plum");
-  await loginWorkspace(page, { bridge: "writer" });
+  await loginWorkspace(page, { face: "classic", bridge: "writer" });
   await withShells([fig, plum], async () => {
     await mapOn(page);
     await tile(page, fig).click();
@@ -119,7 +119,7 @@ test("after Rerun the keyboard is in the new terminal of that side, on the map a
   const [fig, plum] = names("Fig", "Plum");
   /** The new program has its prompt there, and the page has signed on to it. */
   const runs = async (name: string) => { await newPrompt(page, name); await expect(side(page, name).locator("[data-takes-input]")).toHaveCount(1, { timeout: 45_000 }); await hasKeyboard(page, name); };
-  await loginWorkspace(page, { bridge: "writer" });
+  await loginWorkspace(page, { face: "classic", bridge: "writer" });
   await withShells([fig, plum], async () => {
     await page.getByText(fig, { exact: true }).filter({ visible: true }).first().click();
     await prompt(page, fig); await into(page, fig);
@@ -137,7 +137,7 @@ test("after Rerun the keyboard is in the new terminal of that side, on the map a
 test("typed after Rerun before the page has signed on to the new program: it waits on its side and goes once, with Send", async ({ page }) => {
   test.setTimeout(240_000);
   const [fig, plum] = names("Fig", "Plum"), line = await holdIncoming(page);
-  await loginWorkspace(page, { bridge: "writer" });
+  await loginWorkspace(page, { face: "classic", bridge: "writer" });
   await withShells([fig, plum], async () => {
     await pair(page, fig, plum); await exit(page, plum);
     const id = await waitForSessionId(plum), screen = async () => ((await bridgeApiFetch("GET", `/api/sessions/${id}/screen`)).body as { lines: string[] }).lines.join("").trim();
@@ -157,7 +157,7 @@ test("typed after Rerun before the page has signed on to the new program: it wai
 test("without a line: each letter waits for its own agent, and closing asks first", async ({ page }) => {
   test.setTimeout(240_000);
   const broker = await controlBroker(page), direct = await controlDirect(page), [fig, plum] = names("Fig", "Plum");
-  await loginWorkspace(page, { bridge: "writer" });
+  await loginWorkspace(page, { face: "classic", bridge: "writer" });
   await withShells([fig, plum], async () => {
     await pair(page, fig, plum);
     await direct.disconnect(); await broker.disconnect();
@@ -179,7 +179,7 @@ test("a page in one half: the bar stays, and a click into the page moves the sig
     const id = await fixture.create(fig);
     await atomicHtml(join(fixture.directory, "paper.html"), previewSimpleHtml("Winter market", 1));
     await fixture.register(id, "paper.html");
-    await loginWorkspace(page, { bridge: "writer" });
+    await loginWorkspace(page, { face: "classic", bridge: "writer" });
     await withShells([plum], async () => {
       await mapOn(page);
       await tile(page, fig).click();
@@ -209,7 +209,7 @@ test("as in Safari on a Mac, where a clicked button gets no focus: the bar's but
     const frame = button.parentElement?.closest<HTMLElement>("[tabindex]");
     if (frame) frame.focus(); else (document.activeElement as HTMLElement | null)?.blur();
   }));
-  await loginWorkspace(page, { bridge: "writer" });
+  await loginWorkspace(page, { face: "classic", bridge: "writer" });
   await withShells([fig, plum, pear], async () => {
     await promisify(execFile)(process.execPath, [join(E2E_DIR, "../bridge/dist/ftown-cli.js"), "sessions", "attention", "--title", "Paper", "--message", "Which size?", "--option", "A4", "--option", "A5"],
       { env: isolatedEnv(BRIDGE_HOME, { FTOWN_SESSION_ID: await waitForSessionId(pear) }), timeout: 30_000 });
@@ -234,7 +234,7 @@ test.describe("with a finger", () => {
   test("scrolling the other terminal does not take the keyboard there, a tap does", async ({ page, browserName }) => {
     test.setTimeout(180_000);
     const [fig, plum] = names("Fig", "Plum");
-    await loginWorkspace(page, { bridge: "writer" });
+    await loginWorkspace(page, { face: "classic", bridge: "writer" });
     await withShells([fig, plum], async () => {
       await pair(page, fig, plum);
       await page.keyboard.type("one");

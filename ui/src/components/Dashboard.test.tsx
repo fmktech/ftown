@@ -117,7 +117,7 @@ beforeEach(() => {
     disconnect() {}
   }
   vi.stubGlobal("ResizeObserver", TestResizeObserver);
-  localStorage.clear();
+  localStorage.clear(); for (const account of ["user", "owner", "account", "paired-account"]) localStorage.setItem(`ftown:map2:${account}`, "false"); // These are the tests of today's page.
   Object.defineProperty(HTMLDialogElement.prototype, "showModal", { configurable: true, value: function(this: HTMLDialogElement) { this.open = true; } });
   Object.defineProperty(HTMLDialogElement.prototype, "close", { configurable: true, value: function(this: HTMLDialogElement) { this.open = false; } });
   vi.clearAllMocks();
@@ -911,7 +911,7 @@ describe("coordinator attention", () => {
     });
 
     it("works without a storage", () => {
-      const set = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("full"); }), get = vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => { throw new Error("blocked"); });
+      const set = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("full"); }), get = vi.spyOn(Storage.prototype, "getItem").mockImplementation(key => { if (key === "ftown:map2:user") return "false"; throw new Error("blocked"); });
       try { mountDashboard(); enter(/Boss/); expect(overview()).toBeTruthy(); close(); full(); fireEvent.click(offer()!); expect(overview()).toBeTruthy(); } finally { set.mockRestore(); get.mockRestore(); }
     });
 
@@ -2869,7 +2869,7 @@ describe("the map as the page", () => {
     expect(screen.getByTestId("terminal")).toBe(terminal);
     expect(terminal.textContent).toBe("boss");
     fireEvent.click(screen.getByRole("button", { name: "Menu" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Back to the list view" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Classic view" }));
     expect(screen.getByRole("button", { name: "Create a new session" })).toBeTruthy();
     expect(screen.getByTestId("terminal")).toBe(terminal);
     expect(terminal.textContent).toBe("boss");
@@ -2893,7 +2893,7 @@ describe("the map as the page", () => {
     await screen.findByRole("button", { name: /^One, / }, { timeout: 10_000 });
     await waitFor(() => expect(document.title).toBe("(1) ftown"));
     fireEvent.click(screen.getByRole("button", { name: "Menu" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Back to the list view" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Classic view" }));
     await waitFor(() => expect(document.title).toBe("ftown"));
   });
   it("has the notification settings once, also while the inbox is open on the map", async () => {
@@ -2938,7 +2938,7 @@ describe("the map as the page", () => {
     await waitFor(() => expect(terminal.closest("main")!.className).toMatch(/(^| )hidden( |$)/));
     expect(screen.getByTestId("terminal")).toBe(terminal);
     fireEvent.click(screen.getByRole("button", { name: "Menu" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Back to the list view" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Classic view" }));
     expect(screen.queryByTestId("terminal-header")).toBeNull();
   });
   it.each(["wide", "mobile"] as const)("%s: a question stands once, in one line below the terminal, and today's pane returns with today's page", async layout => {
@@ -2952,7 +2952,7 @@ describe("the map as the page", () => {
     expect(document.getElementById("session-terminal-panel")!.hidden).toBe(false);
     fireEvent.click(within(screen.getByTestId("terminal-header")).getByRole("button", { name: "Back to the map" }));
     fireEvent.click(await screen.findByRole("button", { name: "Menu" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Back to the list view" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Classic view" }));
     expect(screen.queryByRole("region", { name: "Open message" })).toBeNull();
     if (layout === "wide") expect(pane()).not.toBeNull();
   });
@@ -3040,7 +3040,7 @@ describe("the map as the page", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Boss/ }));
     const terminal = screen.getByTestId("terminal");
     fireEvent.click(screen.getByRole("button", { name: "Account: user" }));
-    fireEvent.click(screen.getAllByRole("button", { name: "Map view (new)" }).at(-1)!);
+    fireEvent.click(screen.getAllByRole("button", { name: "Map view" }).at(-1)!);
     await screen.findByRole("region", { name: "Map of your agents" });
     expect(screen.getByTestId("terminal")).toBe(terminal);
     expect(terminal.textContent).toBe("boss");
@@ -3211,13 +3211,13 @@ describe("the map as the page: nobody loses the way", () => {
       useLayout("wide"); ask(); hide(); dashboard(); await mapThere();
       const field = async () => { fireEvent.click(screen.getByRole("button", { name: /^Inbox, / })); const panel = await screen.findByRole("dialog", { name: "Inbox" }), reply = within(panel).queryByRole("button", { name: "Reply" }); if (reply) fireEvent.click(reply); return within(panel).getByRole<HTMLTextAreaElement>("textbox"); };
       fireEvent.change(await field(), { target: { value: "half a sen" } }); fireEvent.click(within(screen.getByRole("dialog", { name: "Inbox" })).getByRole("button", { name: /^Close/ }));
-      fireEvent.click(screen.getByRole("button", { name: "Menu" })); fireEvent.click(await screen.findByRole("button", { name: "Back to the list view" }));
+      fireEvent.click(screen.getByRole("button", { name: "Menu" })); fireEvent.click(await screen.findByRole("button", { name: "Classic view" }));
       expect(screen.queryByText("Which port?")).toBeNull();
-      fireEvent.click(screen.getByRole("button", { name: "Account: user" })); fireEvent.click(screen.getAllByRole("button", { name: "Map view (new)" }).at(-1)!); await mapThere();
+      fireEvent.click(screen.getByRole("button", { name: "Account: user" })); fireEvent.click(screen.getAllByRole("button", { name: "Map view" }).at(-1)!); await mapThere();
       expect((await field()).value).toBe("half a sen");
     });
     it("today's page is as before: hiding closes the open agent, and its question is not counted", async () => {
-      useLayout("wide"); localStorage.removeItem(ON); document.title = "ftown"; ask(); hide(); localStorage.removeItem("ftown:hiddenProjects"); dashboard();
+      useLayout("wide"); localStorage.setItem(ON, "false"); document.title = "ftown"; ask(); hide(); localStorage.removeItem("ftown:hiddenProjects"); dashboard();
       fireEvent.click((await screen.findAllByRole("button", { name: /Boss/ }))[0]);
       expect(screen.getByTestId("terminal").textContent).toBe("boss"); await waitFor(() => expect(document.title).toBe("(1) ftown"));
       fireEvent.click(screen.getByRole("button", { name: "More actions for Lantern" })); fireEvent.click(await screen.findByRole("menuitem", { name: "Hide project" }));

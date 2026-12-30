@@ -7,7 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { belongsTo, clearAccount, clearShared } from "./account-storage";
 import { DashboardEventPositions } from "./dashboard-event-feed";
 import { forgetDevice, rememberDevice } from "./local-browser-client";
-import { storeMapOn } from "./map-loader";
+import { chooseMap } from "./map-loader";
 import { queueSessionReply } from "./session-reply";
 import { usePersistentState } from "./use-persistent-state";
 
@@ -70,6 +70,7 @@ const WRITERS: Array<[place: string, kind: "account" | "shared" | "stays", key: 
   ["components/TodaySidebar.tsx | \"ftown:sidebarWidth\"", "stays", "ftown:sidebarWidth"],
   ["components/pr-review/FilesView.tsx | PR_REVIEW_STORAGE.layout", "stays", "ftown.prReview.layout.v1"],
   ["hooks/useSessionClipboard.ts | \"ftown:terminalCopy\"", "stays", "ftown:terminalCopy"],
+  ["lib/map-loader.ts | TOLD", "stays", "ftown:mapTold"],
   ["lib/workspace-offline.ts | enabledKey", "stays", "ftown.workspace.shell.enabled"],
   ["app/workspace/connect/WorkspaceConnect.tsx | key", "stays", "ftown.workspace.pair.v1.browser"],
   ["app/workspace/connect/WorkspaceConnect.tsx | pairStorageKey()", "stays", "ftown.workspace.pair.v1.browser"],
@@ -143,7 +144,7 @@ it("on the page of this computer: the lists of all computers there go, the saved
 
 it("covers what the page really writes for two accounts", async () => {
   for (const account of [A, B]) {
-    storeMapOn(account, true);
+    chooseMap(account, true);
     new DashboardEventPositions(account).save("computer", { epoch: "e", cursor: 1 });
     const order = renderHook(() => usePersistentState(`ftown:projects:${account}:order`, ["a"])); act(() => order.result.current[1](["b"])); order.unmount();
     const entry = { session: { bridgeId: "computer", id: "session" }, notice: { receivedAt: 1 } };

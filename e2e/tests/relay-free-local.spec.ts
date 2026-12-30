@@ -11,7 +11,7 @@ test("a connected workspace reads fresh sessions and accepts commands during a b
   const broker = await controlBroker(page);
   const name = "Broker outage " + randomUUID();
   await withShells([name], async () => {
-    await loginWorkspace(page, { bridge: "writer" });
+    await loginWorkspace(page, { face: "classic", bridge: "writer" });
     await openSession(page, name);
     await expectTerminalPath(page, "Direct connection");
 

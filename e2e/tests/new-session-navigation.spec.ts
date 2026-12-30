@@ -1,12 +1,12 @@
 import { expect } from "@playwright/test";
 import { test } from "../helpers/fixtures";
-import { createShellSession, login, runMarkerInTerminal, waitForBridgeOnline } from "../helpers/app";
+import { backToAgents, createShellSession, login, openSession, runMarkerInTerminal, waitForBridgeOnline } from "../helpers/app";
 import { bridgeApiFetch } from "../helpers/bridge-api";
 
 interface SessionRow { id: string; name: string; status: string }
 
-for (const mobile of [false, true]) {
-  test(`successful + creation opens its terminal immediately (${mobile ? "mobile" : "desktop"})`, async ({ page }, testInfo) => {
+for (const face of ["classic", "map"] as const) for (const mobile of [false, true]) {
+  test(`successful + creation opens its terminal immediately (${mobile ? "mobile" : "desktop"}, ${face})`, async ({ page }, testInfo) => {
     await page.setViewportSize(mobile ? { width: 390, height: 844 } : { width: 1280, height: 900 });
     const prefix = `navigate-${mobile ? "mobile" : "desktop"}-${Date.now()}`;
     const priorName = `${prefix}-existing`;
@@ -22,11 +22,11 @@ for (const mobile of [false, true]) {
       expect(prior.status).toBe(201);
       const priorId = (prior.body as { session: SessionRow }).session.id;
       owned.add(priorId);
-      await login(page);
+      await login(page, { face });
       await waitForBridgeOnline(page);
-      await page.getByRole("button", { name: new RegExp(priorName) }).click();
+      await openSession(page, priorName);
       await expect(page.locator("main").getByText(priorName, { exact: true })).toBeVisible();
-      if (mobile) await page.getByRole("tab", { name: "Workspace", exact: true }).click();
+      if (mobile || face === "map") await backToAgents(page, face);
       const pagesBefore = page.context().pages();
       const urlBefore = page.url();
       await createShellSession(page, createdName);
@@ -34,7 +34,7 @@ for (const mobile of [false, true]) {
       // Deliberately never open/click the newly created sidebar row.
       await expect(page.locator("main").getByText(createdName, { exact: true })).toBeVisible();
       await expect(page.locator("main .xterm")).toBeVisible();
-      if (mobile) await expect(page.getByRole("tab", { name: "Terminal", exact: true })).toHaveClass(/mobile-tab-active/);
+      if (mobile && face === "classic") await expect(page.getByRole("tab", { name: "Terminal", exact: true })).toHaveClass(/mobile-tab-active/);
       await runMarkerInTerminal(page, `AUTOSELECT${Date.now()}`);
       const inventory = await rows();
       const created = inventory.find(session => session.name === createdName);

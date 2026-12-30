@@ -18,7 +18,7 @@ const toMap = (page: Page) => page.getByRole("button", { name: /^Back to the map
 test("a project is hidden, shown again with Undo and from the menu, and two terminals of it come back after a reload", async ({ page }) => {
   test.setTimeout(180_000);
   const [fig, plum, pear] = ["Fig", "Plum", "Pear"].map(word => `${word} ${randomUUID().slice(0, 6)}`), project = `Orchard ${randomUUID().slice(0, 6)}`;
-  await loginWorkspace(page, { bridge: "writer" });
+  await loginWorkspace(page, { face: "classic", bridge: "writer" });
   // Pear is in the project of the helper and stays on the map.
   await withShells([pear], async () => {
     const ids: string[] = [];
@@ -29,7 +29,7 @@ test("a project is hidden, shown again with Undo and from the menu, and two term
         ids.push((created.body as { session: { id: string } }).session.id);
       }
       await page.getByRole("button", { name: /^Account: / }).click();
-      await page.getByRole("button", { name: "Map view (new)" }).click();
+      await page.getByRole("button", { name: "Map view" }).click();
       const more = page.getByRole("button", { name: `More about ${project}` }), hide = page.getByRole("menuitem", { name: "Hide project" });
 
       // Escape gives the keyboard back to the button.

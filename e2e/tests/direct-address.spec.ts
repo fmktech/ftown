@@ -9,7 +9,7 @@ test("the same workspace terminal upgrades from encrypted relay to authenticated
   const network = await controlDirect(page, true);
   const name = "Direct upgrade " + randomUUID();
   await withShells([name], async () => {
-    await loginWorkspace(page, { bridge: "writer" });
+    await loginWorkspace(page, { face: "classic", bridge: "writer" });
     await openSession(page, name);
     await expectTerminalPath(page, "Encrypted relay");
     await terminalRoundTrip(page);

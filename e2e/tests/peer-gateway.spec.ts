@@ -40,7 +40,7 @@ test("a project board is read over the member's own connection while the writer 
       }
       return route.fallback();
     });
-    await loginWorkspace(page, { bridge: "member" });
+    await loginWorkspace(page, { face: "classic", bridge: "member" });
     await page.getByRole("button", { name: "Computers", exact: true }).click();
     const computers = page.getByRole("dialog", { name: "Computers" });
     const member = computers.getByRole("region", { name: "E2E Member", exact: true });

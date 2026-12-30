@@ -35,8 +35,8 @@ for (const map of [false, true]) {
     const open = () => map ? page.getByRole("button", { name: new RegExp(`^${boss}, `) }).click() : page.locator("#dashboard-sidebar button[data-session-select]").filter({ has: page.getByText(boss, { exact: true }) }).click();
     try {
       const parent = await create(boss), child = await create(worker, { parentSessionId: parent });
-      await loginWorkspace(page, { bridge: "writer" });
-      if (map) { await page.getByRole("button", { name: /^Account: / }).click(); await page.getByRole("button", { name: "Map view (new)" }).click(); }
+      await loginWorkspace(page, { face: "classic", bridge: "writer" });
+      if (map) { await page.getByRole("button", { name: /^Account: / }).click(); await page.getByRole("button", { name: "Map view" }).click(); }
       await open();
       await expect(overview).toBeVisible({ timeout: 45_000 }); await terminalRoundTrip(page);
       const narrow = await width(), high = async () => (await bar(page).boundingBox())!.height, asBefore = await high();

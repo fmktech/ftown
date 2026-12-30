@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { mkdir, symlink, unlink, writeFile } from "node:fs/promises";
 import { expect, type CDPSession, type Locator, type Page, type TestInfo } from "@playwright/test";
 import { test } from "../helpers/fixtures";
-import { login, reconnectDashboard, waitForBridgeOnline, runMarkerInTerminal } from "../helpers/app";
+import { login, openSession, reconnectDashboard, waitForBridgeOnline, runMarkerInTerminal } from "../helpers/app";
 import { bridgeApiFetch } from "../helpers/bridge-api";
 import { UI_BASE_URL } from "../helpers/config";
 import { controlBroker, expectTerminalPath } from "../helpers/pq-transport";
@@ -137,7 +137,7 @@ test("real CLI preview is encrypted, interactive, revision-consistent and isolat
     await atomicHtml(otherPath, previewHtml(`OTHER_${suffix}`, 1));
     const target = await fixture.create(targetName);
     const other = await fixture.create(otherName);
-    await login(page);
+    await login(page, { face: "classic" });
     await waitForBridgeOnline(page);
     await selectSession(page, targetName);
     await expect(separator(page)).toHaveCount(0);
@@ -493,7 +493,7 @@ test("multi-file preview with markdown selector and cross-file links", async ({ 
     await atomicHtml(cPath, previewSimpleHtml(`${marker} C`, 1));
 
     const sessionId = await fixture.create(name);
-    await login(page);
+    await login(page, { face: "classic" });
     await waitForBridgeOnline(page);
     await selectSession(page, name);
 
@@ -587,7 +587,7 @@ test("a site directory renders local assets, refreshes edited scripts and links 
       writeFile(join(assets, "icon.png"), Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgLpEDAAETAJZBI38+AAAAAElFTkSuQmCC", "base64")),
     ]);
     const sessionId = await fixture.create(name);
-    await login(page);
+    await login(page, { face: "classic" });
     await waitForBridgeOnline(page);
     await selectSession(page, name);
     const registration = await fixture.cli(sessionId, ["preview", "./dist"]);
@@ -624,7 +624,7 @@ test("a small page comes by itself, a large one asks and is loaded on a press", 
     await writeFile(small, "<h1>Small</h1>");
     await writeFile(join(fixture.directory, "large.html"), large("Large"));
     const sessionId = await fixture.create(name);
-    await login(page);
+    await login(page, { face: "classic" });
     await waitForBridgeOnline(page);
     await selectSession(page, name);
     const registration = await fixture.cli(sessionId, ["preview", "./small.html", "./large.html"]);
@@ -685,7 +685,7 @@ test("six or more files use a native select to switch the preview", async ({ pag
     }
     await atomicHtml(join(fixture.directory, mdName), previewMarkdown(marker));
     const sessionId = await fixture.create(name);
-    await login(page);
+    await login(page, { face: "classic" });
     await waitForBridgeOnline(page);
     await selectSession(page, name);
 
@@ -742,7 +742,7 @@ test("a deleted sibling shows a named error while the other file still renders",
     await atomicHtml(aPath, previewSimpleHtml(marker, 1));
     await atomicHtml(mdPath, previewMarkdown(marker));
     const sessionId = await fixture.create(name);
-    await login(page);
+    await login(page, { face: "classic" });
     await waitForBridgeOnline(page);
     await selectSession(page, name);
 
@@ -799,7 +799,7 @@ test("a file name containing '<' registers and cross-file links still switch", a
     await atomicHtml(aPath, previewSimpleHtml(marker, 1));
     await atomicHtml(weirdPath, previewMarkdown(marker));
     const sessionId = await fixture.create(name);
-    await login(page);
+    await login(page, { face: "classic" });
     await waitForBridgeOnline(page);
     await selectSession(page, name);
 
@@ -845,7 +845,7 @@ test.describe("mobile preview", () => {
     try {
       await atomicHtml(join(fixture.directory, fileName), previewHtml(`MOBILE_${suffix}`, 1));
       const session = await fixture.create(name);
-      await login(page);
+      await login(page, { face: "classic" });
       await waitForBridgeOnline(page);
       await selectSession(page, name);
       await page.locator(".xterm").evaluate((element, value) => element.setAttribute("data-preview-fixture-terminal", value), suffix);
@@ -901,6 +901,32 @@ test.describe("mobile preview", () => {
       await fixture.cleanup();
     }
   });
+  test("on the map: a new page is offered in the bar, opens, and the terminal behind it is the same one", async ({ page }) => {
+    test.setTimeout(150_000);
+    await page.setViewportSize({ width: 390, height: 844 });
+    const fixture = await createPreviewFixture(), mark = randomBytes(4).toString("hex"), name = `Map preview ${mark}`, fileName = "paper.html";
+    try {
+      await atomicHtml(join(fixture.directory, fileName), previewSimpleHtml(`Paper ${mark}`, 1));
+      const session = await fixture.create(name);
+      await login(page, { face: "map" });
+      await waitForBridgeOnline(page);
+      await openSession(page, name);
+      await page.locator(".xterm").evaluate((element, value) => element.setAttribute("data-made", value), mark);
+      await fixture.register(session, fileName);
+      const bar = page.getByTestId("terminal-header"), document = documentFrame(page, fileName).getByRole("heading", { name: `Paper ${mark}` }).first();
+      const offered = bar.getByRole("button", { name: "Preview, new", exact: true });
+      await expect(offered).toBeVisible({ timeout: 30_000 });
+      await expect(page.locator(".xterm")).toBeVisible();
+      await offered.tap();
+      await expect(document).toBeVisible({ timeout: 30_000 });
+      await noHorizontalOverflow(page);
+      await page.getByRole("tab", { name: "Terminal", exact: true }).tap();
+      await expect(page.locator(`.xterm[data-made="${mark}"]`)).toBeVisible();
+      await expect(document).toBeHidden();
+    } finally {
+      await fixture.cleanup();
+    }
+  });
   test("pinching magnifies only the preview", async ({ page, browserName }, info) => {
     test.skip(browserName !== "chromium", "Two fingers can be played only through Chromium's own protocol (CDP).");
     test.setTimeout(150_000);
@@ -909,7 +935,7 @@ test.describe("mobile preview", () => {
     try {
       await atomicHtml(join(fixture.directory, fileName), previewHtml(`PINCH_${suffix}`, 1));
       const session = await fixture.create(name);
-      await login(page);
+      await login(page, { face: "classic" });
       await waitForBridgeOnline(page);
       await selectSession(page, name);
       await fixture.register(session, fileName);

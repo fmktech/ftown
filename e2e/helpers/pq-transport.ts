@@ -94,8 +94,14 @@ export async function holdIncoming(page: Page) {
   };
 }
 
-export async function expectTerminalPath(page: Page, name: "Direct connection" | "Encrypted relay") {
-  await expect(page.getByTestId("terminal-header").getByText(name, { exact: true })).toBeVisible({ timeout: 45_000 });
+type Way = "Direct connection" | "Encrypted relay";
+/** Today's bar says it in words, the bar of the map in the name of the computer's button. */
+export function terminalPath(page: Page, name: Way) {
+  const header = page.getByTestId("terminal-header");
+  return header.getByText(name, { exact: true }).or(header.getByRole("button", { name: new RegExp(`, ${name}$`) })).filter({ visible: true }).first();
+}
+export async function expectTerminalPath(page: Page, name: Way) {
+  await expect(terminalPath(page, name)).toBeVisible({ timeout: 45_000 });
 }
 
 /** Split the marker so the shell's echo of the command cannot pass the check. */

@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ComponentType, type ReactNode } from "react";
 import { acts, onAct } from "@/lib/person";
-import { loadMap, mapIsOn, storeMapOn } from "@/lib/map-loader";
+import { chooseMap, loadMap, mapComes, mapFailed, mapKnown, mapStart } from "@/lib/map-loader";
 import type { SessionInboxPage } from "@/components/SessionInbox";
 import type { TerminalNow } from "@/components/Terminal";
 import type { DashboardController } from "./useDashboardController";
 
-/* The map as the page, switched on for each device. Nothing of the map itself is imported here: today's page must not load it. */
+/* The map as the first page, unless the person chose today's page on this device. Nothing of the map itself is imported here: today's page must not load it. */
 
 export interface MapFaceProps { c: DashboardController; view: MapView; /** A terminal covers the map. */ hidden: boolean; /** Today's Inbox page, for the panel of the map. */ inbox: Omit<ComponentProps<typeof SessionInboxPage>, "open"> }
 type Face = ComponentType<MapFaceProps>;
@@ -31,7 +31,8 @@ export function keptMark(): Record<string, Mark> | null {
   return mark && { [KEY]: mark };
 }
 
-export type MapProblem = "slow" | "failed" | "stopped" | "ready";
+/** "missed": the map did not load for somebody who has never seen it. */
+export type MapProblem = "slow" | "failed" | "missed" | "stopped" | "ready";
 export interface MapView {
   /** The map's code, once the map is the page. `null` on today's page. */
   Face: Face | null;
@@ -69,9 +70,9 @@ export interface MapView {
 }
 
 export function useMapView(account: string): MapView {
-  const [on, setOn] = useState(false), [Face, setFace] = useState<Face | null>(null), [problem, setProblem] = useState<MapProblem | null>(null);
-  const [waiting, setWaiting] = useState(() => typeof window !== "undefined" && mapIsOn(account)), [at, setAt] = useState<string | null>(null), [wanted, setWanted] = useState<string | null>(null), [wantedPair, setWantedPair] = useState<Pair | null>(null), [offer, setOffer] = useState<string | null>(null), [count, setCount] = useState<number | null>(null), [frame, setFrame] = useState<TerminalFrame | undefined>();
-  const live = useRef({ on: false, at: null as string | null, asked: 0, loading: false, early: null as string | null, /** `history.back()` works only a moment later. */ leaving: false, pair: null as Pair | null });
+  const [on, setOn] = useState(false), [Face, setFace] = useState<Face | null>(null), [problem, setProblem] = useState<MapProblem | null>(() => typeof window !== "undefined" && mapStart(account) === "failed" ? "stopped" : null);
+  const [waiting, setWaiting] = useState(() => typeof window !== "undefined" && mapStart(account) === "map"), [at, setAt] = useState<string | null>(null), [wanted, setWanted] = useState<string | null>(null), [wantedPair, setWantedPair] = useState<Pair | null>(null), [offer, setOffer] = useState<string | null>(null), [count, setCount] = useState<number | null>(null), [frame, setFrame] = useState<TerminalFrame | undefined>();
+  const live = useRef({ on: false, at: null as string | null, asked: 0, loading: false, early: null as string | null, /** `history.back()` works only a moment later. */ leaving: false, pair: null as Pair | null, /** This load has its page. Only the person changes it from now on. */ settled: false });
   const place = useCallback((next: string | null) => { live.current.at = next; setAt(next); }, []);
 
   const opened = useCallback((sessionId: string) => {
@@ -94,6 +95,7 @@ export function useMapView(account: string): MapView {
     place(sessionId);
   }, [place]);
 
+  /** `giveUp`: the page starts with the map, nobody has pressed for it. */
   const start = useCallback((giveUp: boolean) => {
     const turn = ++live.current.asked, asked = acts();
     live.current.loading = true; live.current.early = null;
@@ -101,23 +103,31 @@ export function useMapView(account: string): MapView {
     // Too late is too late: the page does not jump to the map while somebody already works in today's page.
     const end = (problem: MapProblem | null, face?: Face) => {
       if (turn !== live.current.asked) return;
-      live.current.asked++; live.current.loading = false;
+      live.current.asked++; live.current.loading = false; live.current.settled = true;
       window.clearTimeout(timer);
       setWaiting(false);
       const late = !!face && !giveUp && acts() !== asked;
       setProblem(late ? "ready" : problem);
       if (!face || late) return;
+      // Before the map is drawn for the first time, and writes entries of its own.
+      if (giveUp) mapComes(account); else chooseMap(account, true);
       const mark = readMark();
       if (!mark) window.history.replaceState({ [KEY]: { at: null } }, "");
       live.current.on = true; setOn(true); setFace(() => face);
       place(mark?.at ?? null); setWanted(mark?.at ?? null); setWantedPair(mark?.pair ?? null);
-      storeMapOn(account, true);
       if (live.current.early) opened(live.current.early);
     };
-    const timer = giveUp ? window.setTimeout(() => end("slow"), GIVE_UP_MS) : 0;
-    loadMap().then(face => end(null, face), () => end("failed"));
+    // Who has pressed for it goes on waiting, and is told after the same time. Who has never seen the map hears nothing of its being late: today's page is whole, and the next load tries again.
+    const stranger = giveUp && !mapKnown(account);
+    const timer = window.setTimeout(() => { if (giveUp) end(stranger ? null : "slow"); else if (turn === live.current.asked) setProblem("slow"); }, GIVE_UP_MS);
+    loadMap().then(face => end(null, face), () => end(stranger ? "missed" : "failed"));
   }, [account, place, opened]);
-  useEffect(() => { if (mapIsOn(account)) start(true); return () => { live.current.asked++; live.current.loading = false; }; }, [account, start]);
+  useEffect(() => {
+    // Another account in an open page changes nothing to be seen, and the map goes on under the new name.
+    if (live.current.on) mapComes(account);
+    else if (!live.current.settled) { if (mapStart(account) === "map") start(true); else { live.current.settled = true; setWaiting(false); } }
+    return () => { live.current.asked++; live.current.loading = false; };
+  }, [account, start]);
 
   useEffect(() => {
     if (!on) return;
@@ -156,8 +166,8 @@ export function useMapView(account: string): MapView {
     return () => { window.clearTimeout(timer); quiet(); };
   }, [wanted, toMap]);
   const turnOff = useCallback((problem: MapProblem | null = null) => {
-    storeMapOn(account, false);
-    live.current.asked++; live.current.on = live.current.loading = live.current.leaving = false;
+    if (problem) mapFailed(account); else chooseMap(account, false);
+    live.current.asked++; live.current.settled = true; live.current.on = live.current.loading = live.current.leaving = false;
     setOn(false); setFace(null); setWaiting(false); setProblem(problem); setWanted(null); setOffer(null); setCount(null); place(null);
     window.history.replaceState(null, "");
   }, [account, place]);

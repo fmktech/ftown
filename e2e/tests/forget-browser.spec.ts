@@ -11,7 +11,7 @@ const saved = (page: Page, workspace: string) => page.evaluate(id => {
 
 test("leaving a workspace also clears its saved boards and lists", async ({ page }) => {
   const project = `Board ${randomUUID()}`;
-  await login(page);
+  await login(page, { face: "classic" });
   await waitForBridgeOnline(page);
   await page.getByRole("button", { name: "+ Create project", exact: true }).click();
   const dialog = page.getByRole("dialog");

@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { LocalDashboard } from './LocalDashboard';
 import { readDevice, rememberDevice } from '@/lib/local-browser-client';
 import { SecurityError } from '@security/crypto';
+
+// The map is the first page: its code is asked for as soon as the page is there.
+beforeAll(async () => { await import('@/components/map'); }, 60_000);
 
 const lostAccess = vi.hoisted(() => ({ now: () => {} }));
 vi.mock('@/lib/local-browser-client', async importOriginal => {

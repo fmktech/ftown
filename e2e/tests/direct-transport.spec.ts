@@ -24,7 +24,7 @@ test("switching terminal views preserves the running shell on the direct PQ conn
   const first = "Preserved shell " + suffix;
   const second = "Other shell " + suffix;
   await withShells([first, second], async () => {
-    await loginWorkspace(page, { bridge: "writer" });
+    await loginWorkspace(page, { face: "classic", bridge: "writer" });
     await openSession(page, first);
     await expectTerminalPath(page, "Direct connection");
     await terminalRoundTrip(page);
@@ -72,7 +72,7 @@ test("text typed while the terminal is disconnected for long waits for the perso
     await expect(action("Send")).toBeEnabled({ timeout: 30_000 });
   };
   await withShells([name], async () => {
-    await loginWorkspace(page, { bridge: "writer" });
+    await loginWorkspace(page, { face: "classic", bridge: "writer" });
     await openSession(page, name);
     await expectTerminalPath(page, "Encrypted relay");
     await terminalRoundTrip(page);
@@ -117,7 +117,7 @@ test("text typed during a short gap is sent once by itself, but only to the scre
     await terminalInput(page, `printf "${label}%s\\n" "\${E2E_COUNT:-0}"`);
   };
   await withShells([name], async () => {
-    await loginWorkspace(page, { bridge: "writer" });
+    await loginWorkspace(page, { face: "classic", bridge: "writer" });
     await openSession(page, name);
     await expectTerminalPath(page, "Encrypted relay");
     await terminalRoundTrip(page);
@@ -151,7 +151,7 @@ test("input typed while the computer stands still waits for the person, and does
   const name = "Frozen shell " + randomUUID().slice(0, 8);
   const bridge = Number(readFileSync(join(E2E_DIR, ".bridge.pid"), "utf8"));
   await withShells([name], async () => {
-    await loginWorkspace(page, { bridge: "writer" });
+    await loginWorkspace(page, { face: "classic", bridge: "writer" });
     await openSession(page, name);
     await expectTerminalPath(page, "Encrypted relay");
     await terminalRoundTrip(page);
@@ -191,7 +191,7 @@ test("text typed while a direct connection replaces a slow relay arrives complet
   await slowRelay(page, 250);
   const name = "Changed path " + randomUUID().slice(0, 8);
   await withShells([name], async () => {
-    await loginWorkspace(page, { bridge: "writer" });
+    await loginWorkspace(page, { face: "classic", bridge: "writer" });
     await openSession(page, name);
     await expectTerminalPath(page, "Encrypted relay");
     await terminalRoundTrip(page);

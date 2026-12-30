@@ -6,7 +6,7 @@ import { InboxPanel } from "./InboxPanel";
 import { Menu, type MenuActions, type MenuProps } from "./Menu";
 
 afterEach(cleanup);
-const every = () => ({ openComputers: vi.fn(), openSkills: vi.fn(), openModels: vi.fn(), openSecurity: vi.fn(), connectComputer: vi.fn(), openStartDetails: vi.fn(), newProject: vi.fn(), showProject: vi.fn(), toggleWorkers: vi.fn(), toggleBoards: vi.fn(), toggleTalks: vi.fn(), openList: vi.fn(), leave: vi.fn() });
+const every = () => ({ openComputers: vi.fn(), openSkills: vi.fn(), openSecurity: vi.fn(), connectComputer: vi.fn(), newProject: vi.fn(), showProject: vi.fn(), toggleWorkers: vi.fn(), toggleBoards: vi.fn(), toggleTalks: vi.fn(), openList: vi.fn(), leave: vi.fn() });
 /** With the button that opens it, as on the map. */
 function Page({ onOpen, ...more }: Partial<MenuProps> & { actions: MenuActions; onOpen?: () => void }) {
   const [open, setOpen] = useState(false);
@@ -23,7 +23,7 @@ function openMenu(more: Partial<MenuProps> = {}) {
 const press = (name: string | RegExp) => fireEvent.click(screen.getByRole("button", { name }));
 
 describe("the menu of the map", () => {
-  it.each([["Computers", "openComputers"], ["Connect a computer", "connectComputer"], ["Skills", "openSkills"], ["Accounts and models", "openModels"], ["Security and devices", "openSecurity"], ["New project", "newProject"], ["Start details", "openStartDetails"], ["Back to the list view", "openList"], ["Disconnect", "leave"]] as const)("%s opens its window and closes the menu", (name, action) => {
+  it.each([["Computers", "openComputers"], ["Connect a computer", "connectComputer"], ["Skills", "openSkills"], ["Security and devices", "openSecurity"], ["New project", "newProject"], ["Classic view", "openList"], ["Disconnect", "leave"]] as const)("%s opens its window and closes the menu", (name, action) => {
     const actions = openMenu();
     press(new RegExp(`^${name}`));
     expect(actions[action]).toHaveBeenCalledOnce();
@@ -33,7 +33,7 @@ describe("the menu of the map", () => {
 
   it("leaves out what this page cannot do", () => {
     openMenu({ actions: { openComputers: vi.fn(), showProject: vi.fn(), toggleWorkers: vi.fn(), toggleBoards: vi.fn(), toggleTalks: vi.fn(), openList: vi.fn() } });
-    expect(screen.getAllByRole("button").map(b => b.textContent?.slice(0, 9)).filter(Boolean)).toEqual(["opener", "Computers", "Back to t"]);
+    expect(screen.getAllByRole("button").map(b => b.textContent?.slice(0, 9)).filter(Boolean)).toEqual(["opener", "Computers", "Classic v"]);
   });
 
   it("has words for hidden agents without a project", () => {
@@ -93,4 +93,22 @@ it("turns boards and discussions on and off, and stays open", () => {
   expect(named(/^Show boards/).getAttribute("aria-checked")).toBe("true"); expect(named(/^Show discussions/).getAttribute("aria-checked")).toBe("false");
   fireEvent.click(named(/^Show boards/)); fireEvent.click(named(/^Show discussions/));
   expect(actions.toggleBoards).toHaveBeenCalledOnce(); expect(actions.toggleTalks).toHaveBeenCalledOnce(); expect(screen.getByRole("dialog", { name: "Menu" })).toBeTruthy();
+});
+
+describe("the inbox of the map", () => {
+  const never = async (): Promise<never> => { throw new Error("not asked for here"); };
+  function Bar() {
+    const [open, setOpen] = useState(false);
+    return <><button onClick={() => setOpen(true)}>Inbox, 1 waiting</button><div className="xterm"><textarea aria-label="terminal" onKeyDown={() => setOpen(true)} /></div>
+      {open && <InboxPanel entries={[]} onClose={() => setOpen(false)} onOpenSession={never} onDismiss={never} onReply={never} onAnswer={never} />}</>;
+  }
+  it("gives the focus back to its button, although its heading took it first", () => {
+    render(<Bar />); const button = screen.getByText("Inbox, 1 waiting"); button.focus(); fireEvent.click(button);
+    const inbox = screen.getByRole("dialog", { name: "Inbox" }); expect(inbox.contains(document.activeElement)).toBe(true);
+    press("Close inbox"); expect(document.activeElement).toBe(button);
+  });
+  it("leaves it to the page to give the focus to a terminal: on a phone that opens the keys", () => {
+    render(<Bar />); const terminal = screen.getByLabelText("terminal"); terminal.focus(); fireEvent.keyDown(terminal, { key: "q" });
+    press("Close inbox"); expect(document.activeElement).toBe(document.body);
+  });
 });

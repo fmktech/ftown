@@ -39,7 +39,7 @@ for (const viewport of [{ name: "desktop", width: 1280, height: 900 }, { name: "
     test(`shows the blocked badge and hands the session off on ${viewport.name}`, async ({ page }) => {
       test.setTimeout(180_000);
       await page.setViewportSize({ width: viewport.width, height: viewport.height });
-      await login(page);
+      await login(page, { face: "classic" });
       await waitForBridgeOnline(page);
       // Handoff checks every paired bridge for remote children before it stops the original.
       const peerHome = process.env.E2E_SECOND_BRIDGE_HOME ?? join(E2E_DIR, ".bridge-home-2");

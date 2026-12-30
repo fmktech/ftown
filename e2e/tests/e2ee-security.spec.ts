@@ -17,7 +17,7 @@ test("workspace terminal contents stay encrypted on the relay", async ({ page })
 
   const name = "Encrypted shell " + randomUUID();
   await withShells([name], async () => {
-    await loginWorkspace(page, { bridge: "writer" });
+    await loginWorkspace(page, { face: "classic", bridge: "writer" });
     await openSession(page, name);
     await expectTerminalPath(page, "Encrypted relay");
     frames.length = 0;
@@ -51,9 +51,9 @@ test("two installations sharing a workspace passkey retain independent device ke
   const other = await browser.newContext();
   try {
     await withShells([name], async () => {
-      await loginWorkspace(page, { browserLabel: firstLabel, bridge: "writer" });
+      await loginWorkspace(page, { face: "classic", browserLabel: firstLabel, bridge: "writer" });
       const second = await other.newPage();
-      await loginWorkspace(second, { browserLabel: secondLabel, bridge: "writer" });
+      await loginWorkspace(second, { face: "classic", browserLabel: secondLabel, bridge: "writer" });
       const snapshot = () => ownerCommand<WorkspaceStatus>("workspace", "status");
       const { members, workspaceId, writerId } = await snapshot();
       const first = members.find(member => member.role === "pq-browser" && member.label === firstLabel);
@@ -89,7 +89,7 @@ test("two installations sharing a workspace passkey retain independent device ke
       await expect(denied.getByRole("alert")).toBeVisible({ timeout: 30_000 });
       await expect(denied.getByRole("button", { name: "Unlock with passkey" })).toBeHidden();
 
-      await loginWorkspace(second, { bridge: "writer" });
+      await loginWorkspace(second, { face: "classic", bridge: "writer" });
       await openSession(second, name);
       await terminalRoundTrip(second);
     });

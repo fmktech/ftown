@@ -30,7 +30,7 @@ async function belowBar(page: Page) {
 }
 async function mapOn(page: Page) {
   await page.getByRole("button", { name: /^Account: / }).click();
-  await page.getByRole("button", { name: "Map view (new)" }).click();
+  await page.getByRole("button", { name: "Map view" }).click();
   await expect(page.getByRole("region", { name: "Map of your agents" })).toBeVisible();
 }
 /** The installed command, as an agent calls it. */
@@ -42,7 +42,7 @@ async function ask(id: string, title: string) {
 test("map to terminal and back, text not sent, switched off and on, and a reload", async ({ page }) => {
   test.setTimeout(180_000);
   const one = `One ${randomUUID().slice(0, 6)}`, two = `Two ${randomUUID().slice(0, 6)}`;
-  await loginWorkspace(page, { bridge: "writer" });
+  await loginWorkspace(page, { face: "classic", bridge: "writer" });
   await withShells([one, two], async () => {
     await mapOn(page);
     await tile(page, one).click();
@@ -64,7 +64,7 @@ test("map to terminal and back, text not sent, switched off and on, and a reload
     await expect(page.locator(".xterm").first()).toBeHidden();
     // A letter on the map is a key of the map and not of the terminal behind it.
     await page.keyboard.press("m");
-    await expect(page.getByRole("button", { name: "Back to the list view" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Classic view" })).toBeVisible();
     await page.keyboard.press("Escape");
     // Opened with Enter: that Enter must not send the waiting line.
     await tile(page, one).focus();
@@ -77,7 +77,7 @@ test("map to terminal and back, text not sent, switched off and on, and a reload
     // Off and on again in the middle.
     await toMap(page);
     await page.getByRole("button", { name: "Menu", exact: true }).click();
-    await page.getByRole("button", { name: "Back to the list view" }).click();
+    await page.getByRole("button", { name: "Classic view" }).click();
     await expect(page.getByRole("button", { name: "Create a new session", exact: true })).toBeVisible();
     await expect(rows(page)).toContainText("not-sent-yet");
     await sameTerminal(page);
@@ -112,7 +112,7 @@ async function loginWorkspaceOnMap(page: Page) {
 test("the connection changes under an open terminal, and the network goes and comes back", async ({ page }) => {
   test.setTimeout(180_000);
   const broker = await controlBroker(page), direct = await controlDirect(page), name = `Way ${randomUUID().slice(0, 6)}`;
-  await loginWorkspace(page, { bridge: "writer" });
+  await loginWorkspace(page, { face: "classic", bridge: "writer" });
   await withShells([name], async () => {
     await mapOn(page);
     await tile(page, name).click();
@@ -140,7 +140,7 @@ test("the connection changes under an open terminal, and the network goes and co
 test("a question on the map, and below its terminal: half an answer stays, and it is answered once", async ({ page }) => {
   test.setTimeout(180_000);
   const asks = `Asks ${randomUUID().slice(0, 6)}`, works = `Works ${randomUUID().slice(0, 6)}`, title = "Which paper width should receipts use?";
-  await loginWorkspace(page, { bridge: "writer" });
+  await loginWorkspace(page, { face: "classic", bridge: "writer" });
   await withShells([asks, works], async () => {
     await ask(await waitForSessionId(asks), title);
     await mapOn(page);
@@ -183,7 +183,7 @@ test("a question on the map, and below its terminal: half an answer stays, and i
 test("a computer that goes away is said in words on the map and over its terminal, and it comes back", async ({ page }) => {
   test.setTimeout(240_000);
   const name = `Away ${randomUUID().slice(0, 6)}`, pid = Number(readFileSync(join(E2E_DIR, ".bridge-2.pid"), "utf8"));
-  await loginWorkspace(page);
+  await loginWorkspace(page, { face: "classic" });
   const created = await bridgeApiFetch("POST", "/api/sessions", { bridgeHome: memberHome, body: { projectName: "E2E", name, shellType: "shell", command: "exec /bin/bash --norc -i" } });
   expect(created.status).toBe(201);
   const id = (created.body as { session: { id: string } }).session.id;
@@ -211,7 +211,7 @@ test("a computer that goes away is said in words on the map and over its termina
 test("on a phone the map is a list, and the bar leads back to it", async ({ page }) => {
   test.setTimeout(180_000);
   const asks = `Asks ${randomUUID().slice(0, 6)}`, works = `Works ${randomUUID().slice(0, 6)}`;
-  await loginWorkspace(page, { bridge: "writer" });
+  await loginWorkspace(page, { face: "classic", bridge: "writer" });
   await withShells([asks, works], async () => {
     await ask(await waitForSessionId(asks), "Which paper width should receipts use?");
     await mapOn(page);
@@ -230,21 +230,19 @@ test("on a phone the map is a list, and the bar leads back to it", async ({ page
   });
 });
 
-test("the map is saved with the page, and is there without internet", async ({ page, context }) => {
+for (const face of ["map", "classic"] as const) test(`the map is saved with the page, and is there without internet, also for who starts with the other page: ${face}`, async ({ page, context }) => {
   test.setTimeout(120_000);
-  await loginWorkspace(page, { bridge: "writer" });
-  await mapOn(page);
+  await loginWorkspace(page, { face, bridge: "writer" });
   // As after "Save workspace page on this device".
   await page.evaluate(() => localStorage.setItem("ftown.workspace.shell.enabled", "1"));
   await page.reload();
-  await loginWorkspaceOnMap(page);
   const saved = () => page.evaluate(async () => {
     const files: string[] = [];
     for (const name of await caches.keys()) if (name.startsWith("ftown-workspace-shell-")) for (const { url } of await (await caches.open(name)).keys())
-      if (/\.(js|css)$/.test(url) && (await (await caches.match(url))!.text()).includes("m2-tile")) files.push(url);
+      if (/\.(js|css)$/.test(new URL(url).pathname) && (await (await caches.match(url))!.text()).includes("m2-tile")) files.push(url);
     return files;
   });
-  await expect.poll(async () => (await saved()).map(url => url.split(".").at(-1)).sort(), { timeout: 45_000 }).toEqual(["css", "js"]);
+  await expect.poll(async () => (await saved()).map(url => new URL(url).pathname.split(".").at(-1)).sort(), { timeout: 45_000 }).toEqual(["css", "js"]);
   const files = await saved();
   await context.setOffline(true);
   await page.goto("/workspace/connect");
@@ -256,7 +254,7 @@ test("the map is saved with the page, and is there without internet", async ({ p
 test("a newer question takes nothing from somebody who types: no letter goes to the terminal or to the map", async ({ page }) => {
   test.setTimeout(180_000);
   const asks = `Asks ${randomUUID().slice(0, 6)}`;
-  await loginWorkspace(page, { bridge: "writer" });
+  await loginWorkspace(page, { face: "classic", bridge: "writer" });
   await withShells([asks], async () => {
     const id = await waitForSessionId(asks);
     await ask(id, "Which paper width should receipts use?");
