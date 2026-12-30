@@ -41,6 +41,7 @@ const WRITERS: Array<[place: string, kind: "account" | "shared" | "stays", key: 
   ["lib/dashboard-event-feed.ts | this.key(owner)", "account", `ftown:dashboard-events:${JSON.stringify([A, "computer"])}`],
   ["lib/map-loader.ts | PREFIX + account", "account", `ftown:map2:${A}`],
   ["lib/pq/typed-notes.ts | key", "account", `ftown:typed-note:v1:${A}:writer`],
+  ["lib/begun-replies.ts | key", "account", `ftown:begun:v1:${A}:${JSON.stringify(["endpoint", "computer", "key", "session", "question"])}`],
   ["lib/session-reply.ts | key", "account", `ftown:session-reply:${A}:0b1c`],
   ["components/EnvVarsEditor.tsx | STORAGE_KEY", "shared", "ftown:envVars"],
   ["components/NewSessionModal.tsx | AUTO_COMPACT_WINDOW_KEY", "shared", "ftown:autoCompactWindow"],

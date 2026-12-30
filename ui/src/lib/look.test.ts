@@ -14,6 +14,13 @@ describe("the look of the page", () => {
     page.rerender({ classic: false }); expect(look()).toBeUndefined();
     page.rerender({ classic: true }); expect(look()).toBe("dark");
   });
+  it("says at the root that the small menus of today's page belong to it, and takes the word back", () => {
+    const view = () => document.documentElement.dataset.view;
+    const page = renderHook(({ classic }) => useLook(classic), { initialProps: { classic: true } });
+    expect(view()).toBe("classic");
+    page.rerender({ classic: false }); expect(view()).toBeUndefined();
+    page.rerender({ classic: true }); page.unmount(); expect(view()).toBeUndefined();
+  });
   it("is that of a start again after locking, and not that of the page before", () => {
     // One account has the map: the page where one is chosen follows the device, also after the other account's dark page.
     localStorage.setItem(`${WORD}a`, "false"); localStorage.setItem(`${WORD}b`, "true");

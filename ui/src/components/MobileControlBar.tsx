@@ -1,6 +1,7 @@
 "use client";
 
 import { useRef, useState, useCallback, useEffect, forwardRef, useImperativeHandle, type ReactNode } from "react";
+import { isTerminalKey } from "@/lib/terminal-key";
 
 export interface MobileControlBarHandle {
   focusInput: () => void;
@@ -9,6 +10,8 @@ export interface MobileControlBarHandle {
 interface MobileControlBarProps {
   /** Typed input and key-button bytes. */
   onSendInput: (data: string) => void;
+  /** A key of a real keyboard that types no character. True: the terminal took it. */
+  onKey?: (event: KeyboardEvent) => boolean;
   /** Client clipboard text to paste into the terminal (caller uses TerminalHandle.paste). */
   onPaste: (text: string) => void;
   /** Open the copy sheet (caller snapshots the terminal text). */
@@ -71,7 +74,7 @@ const keyButtonStyle: React.CSSProperties = {
 const wordKeyStyle = (word: string) => ({ ...keyButtonStyle, "--letters": word.length }) as React.CSSProperties;
 
 export const MobileControlBar = forwardRef<MobileControlBarHandle, MobileControlBarProps>(
-  function MobileControlBar({ onSendInput, onPaste, onSelectText, onHostPaste, first }, ref) {
+  function MobileControlBar({ onSendInput, onKey, onPaste, onSelectText, onHostPaste, first }, ref) {
     const inputRef = useRef<HTMLInputElement>(null);
     const pasteAreaRef = useRef<HTMLTextAreaElement>(null);
     const [pasteError, setPasteError] = useState("");
@@ -89,6 +92,20 @@ export const MobileControlBar = forwardRef<MobileControlBarHandle, MobileControl
         }
       },
     }), []);
+
+    // On the field itself: React listens on the document here, as the menus do, and could not keep Esc from closing one as well.
+    useEffect(() => {
+      const field = inputRef.current;
+      if (!field || !onKey) return;
+      const press = (event: KeyboardEvent) => {
+        if (!isTerminalKey(event)) return;
+        // What was typed goes first, and by itself: a key that stops something must not be a part of a text.
+        if (field.value) { onSendInput(field.value); field.value = ""; }
+        if (onKey(event)) { event.preventDefault(); event.stopPropagation(); }
+      };
+      field.addEventListener("keydown", press);
+      return () => field.removeEventListener("keydown", press);
+    }, [onKey, onSendInput]);
 
     const handleKeyDown = useCallback((e: React.KeyboardEvent<HTMLInputElement>) => {
       const input = e.currentTarget;

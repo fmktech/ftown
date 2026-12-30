@@ -14,6 +14,7 @@ import { isTypedInput } from "@/lib/direct-transport/input-confirmation";
 import { terminalBufferText } from "@/lib/terminal-text";
 import { findTerminalLinks } from "@/lib/terminal-links";
 import { copyText } from "@/lib/copy-text";
+import { isCtrlV, pressInXterm } from "@/lib/terminal-key";
 import { CLAUDE_CODE_SHELLS, isApplePlatform, parseOsc52, pasteEventContent, readLocalClipboard, type PasteChoice } from "@/lib/terminal-clipboard";
 import type { SessionClipboard } from "@/hooks/useSessionClipboard";
 import { TerminalClipboardNotices, type CopyNotice } from "./TerminalClipboardNotices";
@@ -36,6 +37,8 @@ export interface TerminalHandle {
   /** Paste client text like xterm's own paste: normalises newlines, adds bracketed-paste markers when
    *  the app enabled them, and reaches the PTY through the normal onData path. Empty string: no-op. */
   paste: (text: string) => void;
+  /** A key pressed in another field than xterm's own. True: it went to the terminal. */
+  pressKey: (event: KeyboardEvent) => boolean;
 }
 
 /** What only the terminal knows about its connection, in words for the bar above it. */
@@ -484,6 +487,10 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
       lastUseRef.current = Date.now();
       term.paste(text);
     },
+    pressKey(event) {
+      const field = containerRef.current?.querySelector("textarea");
+      return !!field && pressInXterm(field, event);
+    },
   }), []);
 
   useEffect(() => { onMobileTapRef.current = onMobileTap; }, [onMobileTap]);
@@ -622,10 +629,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
     container.addEventListener("keydown", onUse, { capture: true });
     container.addEventListener("paste", onPaste, { capture: true });
     term.attachCustomKeyEventHandler((event) => {
-      // The letter decides. The key's position counts only on layouts without Latin letters: on Dvorak it types K.
-      const ctrlV = event.type === "keydown" && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey
-        && (event.key.toLowerCase() === "v" || (event.code === "KeyV" && !/^[a-z]$/i.test(event.key)));
-      if (!ctrlV || !ctrlVPastesHereRef.current()) return true;
+      if (event.type !== "keydown" || !isCtrlV(event) || !ctrlVPastesHereRef.current()) return true;
       // Elsewhere Ctrl+V is the browser's paste key, and its paste event follows.
       if (isApplePlatform()) {
         event.preventDefault();
