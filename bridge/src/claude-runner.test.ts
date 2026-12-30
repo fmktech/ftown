@@ -200,13 +200,14 @@ describe('a program whose folder cannot be used', () => {
   for (const runtime of ['tmux', 'direct'] as const) it(`is not started: ${runtime}`, async t => {
     const root = mkdtempSync(join(tmpdir(), 'ftown-folder-')), gone = join(root, 'gone');
     t.after(() => rmSync(root, { recursive: true, force: true }));
-    const b = bench(runtime), over = new Promise(done => b.runner.on('error', done));
-    b.runner.run('s', 'work', { workingDir: gone }); await over;
+    const b = bench(runtime);
+    /** However it ends. */
+    const run = () => new Promise<void>(done => { for (const end of ['error', 'outOfReach', 'ready'] as const) b.runner.once(end, () => done()); b.runner.run('s', 'work', { workingDir: gone }); });
+    await run();
     assert.deepEqual(b.told, [[true, `The program could not be started: the project folder is missing: ${gone}. As soon as it is back, Rerun works again.`, 'folder_missing']]);
     assert.deepEqual([b.begun, b.runner.mayHaveProgram('s')], [[], false]);
     mkdirSync(gone);
-    const started = new Promise(done => b.runner.on('ready', done));
-    b.runner.run('s', 'work', { workingDir: gone }); await started;
+    await run();
     assert.deepEqual([b.begun.length, b.told.length], [1, 1]);
   });
 
