@@ -215,8 +215,9 @@ describe('a program whose folder cannot be used', () => {
     let seen!: () => void;
     const b = bench('tmux', { lookAtFolder: () => new Promise<void>(done => { seen = done; }) });
     b.runner.run('s', 'work', { workingDir: '/slow' });
-    assert.equal(b.runner.stop('s'), true); seen(); await turns();
-    assert.deepEqual([b.begun, b.told, b.runner.mayHaveProgram('s')], [[], [], false]);
+    assert.equal(b.runner.stop('s'), true); assert.equal(b.runner.mayHaveProgram('s'), false, 'free at once: the folder may never answer');
+    seen(); await turns();
+    assert.deepEqual([b.begun, b.told, b.runner.mayHaveProgram('s'), b.runner.canDetachForUpdate(new Set())], [[], [], false, true]);
   });
 
   it('starts once when it is started again during the look, whatever the first look says', async () => {

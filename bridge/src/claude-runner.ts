@@ -75,6 +75,8 @@ interface TmuxAttachParams {
 interface ProcessGeneration {
   stopping: boolean;
   detachOnly: boolean;
+  /** Its folder is being looked at. Nothing was started yet. */
+  looking?: boolean;
   /** How many tmux clients in a row ended at once. */
   shortClients?: number;
   /** PTY removed from activeProcesses by its stop timeout but awaiting exit. */
@@ -284,6 +286,8 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
     if (isTmux) {
       if (generation) generation.stopping = true;
       this.killTmuxSessionLogged(sessionId);
+      // A folder that does not answer must not hold the agent.
+      if (generation?.looking) { this.generations.delete(sessionId); this.runtimes.delete(sessionId); }
     }
 
     if (!proc) {
@@ -470,15 +474,11 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
   ): Promise<void> {
     try {
       if (folder) {
+        generation.looking = true;
         await (this.dependencies.lookAtFolder ?? lookAtFolder)(folder);
+        generation.looking = false;
         // Meanwhile it can have been stopped, or started once more.
         if (this.generations.get(sessionId) !== generation) return;
-        if (generation.stopping) {
-          this.generations.delete(sessionId);
-          this.runtimes.delete(sessionId);
-          this.lastSizes.delete(sessionId);
-          return;
-        }
       }
       await (this.dependencies.createTmuxSession ?? createTmuxSession)({
         sessionId,
