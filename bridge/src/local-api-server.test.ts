@@ -2197,6 +2197,7 @@ describe('LocalApiServer coordination routes and attention tree events (via disp
     let started!: () => void, failed!: (error: Error) => void;
     const runner = new ProcessRunner({
       createTmuxSession: () => new Promise<void>((resolve, reject) => { started = resolve; failed = reject; }),
+      endRefusedStart: async () => true,
       spawn: () => ({ pid: 1, onData: () => ({ dispose() {} }), onExit: () => ({ dispose() {} }), write() {}, kill() {} }) as never,
     });
     runner.getPreferredRuntime = () => 'tmux';

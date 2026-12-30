@@ -201,7 +201,6 @@ async function tmuxThatAnswers(t: TestContext, answers: number, answer: (id: str
   const lines = (file: string) => { try { return readFileSync(join(root, file), 'utf8').trim().split('\n').length; } catch { return 0; } };
   await writeFile(join(root, 'tmux'), `#!/bin/sh\ncase "$*" in *new-session*) echo asked >> '${root}/asked'; [ "$(wc -l < '${root}/asked')" -gt ${answers} ] || { ${answer(own.id)}; exit 1; } ;; esac\nexec '${tmux}' "$@"\n`, { mode: 0o755 });
   const b = own.bridge({ createTmuxSession: o => createTmuxSession({ ...o, env: { ...o.env, PATH: `${root}:${o.env.PATH}` } }) });
-  t.after(() => rm(join(tmpdir(), `ftown-env-${own.id}`), { force: true })); // Stays when no program was started.
   b.run(`echo started >> '${root}/started'; echo the last sentence; exit 3`); await b.ended();
   return { ...own, b, asked: () => lines('asked'), started: () => lines('started') };
 }
@@ -219,8 +218,9 @@ for (const [why, answers, answer, words, times] of [
   ['an end when its program may have begun', 1, (id: string) => `rm -- '${tmpdir()}/ftown-env-${id}'; echo 'server exited unexpectedly' >&2`, /server exited unexpectedly/, 1],
   ['an end that comes every time', 100, () => "echo 'server exited unexpectedly' >&2", /server exited unexpectedly/, 5],
 ] as const) test(`a session is not started again for ever or by mistake: ${why}`, options, async t => {
-  const { b, asked, started } = await tmuxThatAnswers(t, answers, answer);
+  const { b, id, asked, started } = await tmuxThatAnswers(t, answers, answer);
   assert.equal(b.ends.length, 1); assert.match(b.ends[0], words); assert.deepEqual([asked(), started()], [times, 0]);
+  assert.equal(existsSync(join(tmpdir(), `ftown-env-${id}`)), false);
 });
 
 test('Ctrl-Z does not stop a program that is not in a shell with jobs, Ctrl-C ends it', options, async t => {

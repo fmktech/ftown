@@ -181,7 +181,10 @@ export async function createTmuxSession(options: CreateTmuxSessionOptions): Prom
       // The server ends with its last session, which may be the one that was replaced above, and this call can still meet it. The next one starts a
       // new server. A session takes its environment away first, so while that is there no program has begun.
       const { stderr } = error as { stderr?: unknown };
-      if (tries === START_TRIES || !/^server exited( unexpectedly)?$/m.test(String(stderr)) || !existsSync(envFile)) throw error;
+      if (tries === START_TRIES || !/^server exited( unexpectedly)?$/m.test(String(stderr)) || !existsSync(envFile)) {
+        for (const file of [envFile, exitFilePath(options.sessionId)]) rmSync(file, { force: true });
+        throw error;
+      }
     }
   }
   invalidateTmuxSessionCache(options.sessionId);
@@ -462,6 +465,21 @@ export function listFtownTmuxSessions(): string[] {
   } catch {
     return [];
   }
+}
+
+/** What tmux itself said, or its code. */
+export function tmuxRefusal(error: unknown): string {
+  const { stderr, code } = (error ?? {}) as { stderr?: unknown; code?: unknown };
+  return String(stderr ?? '').trim() || `tmux gave no reason${code === undefined || code === null ? '' : ` (${String(code)})`}`;
+}
+
+/**
+ * After a start that tmux has refused. It can have refused only a part of it, and the program runs. So whatever is there is ended. True only if
+ * it is certain that there is no program.
+ */
+export async function endRefusedStart(sessionId: string, state: (sessionId: string) => Promise<ProgramState> = tmuxProgramState): Promise<boolean> {
+  await killTmuxSession(sessionId);
+  return await state(sessionId) === 'gone';
 }
 
 export async function killTmuxSession(sessionId: string): Promise<boolean> {

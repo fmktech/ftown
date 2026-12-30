@@ -1,4 +1,4 @@
-import { sanitizeAttentionText } from './attention-events.js';
+import { couldNotStart } from './program-state.js';
 import { resolveSessionParent, type RemoteParentLookup, type SessionHierarchyWrites } from './session-parent.js';
 import { findProject, projectDirectory } from './session-project.js';
 import { assertSessionCanLaunch } from './retired-automation.js';
@@ -477,7 +477,7 @@ export type RelaunchMode = 'retry' | 'resume';
 /** The session was stored as running already. It must not stay so without a program, or neither Rerun nor Stop would do anything. */
 async function noteFailedStart(deps: CreateFtownSessionDeps, session: Session, error: unknown): Promise<void> {
   if (deps.runner.mayHaveProgram?.(session.id)) return;
-  const words = `The program could not be started: ${sanitizeAttentionText(error instanceof Error ? error.message : String(error), 300) || 'unknown fault'}`;
+  const words = couldNotStart(error instanceof Error ? error.message : String(error));
   try {
     Object.assign(session, { status: 'error', errorReason: words, lastError: words, updatedAt: new Date().toISOString() });
     await deps.store.saveSession(session);

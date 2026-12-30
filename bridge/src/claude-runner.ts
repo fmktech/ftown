@@ -9,6 +9,8 @@ import { isTerminalSize } from './terminal-size.js';
 import {
   TMUX_SOCKET_NAME,
   createTmuxSession,
+  endRefusedStart,
+  tmuxRefusal,
   hasTmuxSession,
   isTmuxAvailable,
   isTmuxProgramOver,
@@ -18,6 +20,7 @@ import {
   tmuxRunName,
   tmuxSessionName,
 } from './tmux.js';
+import { couldNotStart, mayHaveStarted, StartFailed } from './program-state.js';
 import { runMark } from './protocol/terminal-screen.js';
 import { shellEnvironment } from './update-options.js';
 import { applyTerminalColorEnv } from './xterm-theme.js';
@@ -129,6 +132,7 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
   constructor(private readonly dependencies: {
     spawn?: typeof pty.spawn;
     createTmuxSession?: typeof createTmuxSession;
+    endRefusedStart?: typeof endRefusedStart;
     tmuxRunName?: typeof tmuxRunName;
     isTmuxProgramOver?: typeof isTmuxProgramOver;
     takeTmuxEnd?: typeof takeTmuxEnd;
@@ -460,14 +464,16 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
       });
     } catch (err) {
       if (this.generations.get(sessionId) !== generation) return;
+      const said = tmuxRefusal(err), gone = await (this.dependencies.endRefusedStart ?? endRefusedStart)(sessionId).catch(() => false);
+      if (this.generations.get(sessionId) !== generation) return;
       const wasStopping = generation.stopping;
       this.startsBegun.delete(sessionId);
       this.generations.delete(sessionId);
       this.runtimes.delete(sessionId);
       this.lastSizes.delete(sessionId);
-      console.error(`[ProcessRunner] Failed to create tmux session:`, err);
+      console.error(`[ProcessRunner] Failed to create tmux session: ${said}`);
       if (!wasStopping) {
-        this.emit('error', sessionId, err instanceof Error ? err : new Error(String(err)));
+        this.emit('error', sessionId, new StartFailed(gone ? couldNotStart(said) : mayHaveStarted(said)));
       }
       return;
     }
@@ -624,7 +630,7 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
       this.generations.delete(sessionId);
       this.runtimes.delete(sessionId);
       console.error(`[ProcessRunner] Failed to spawn process:`, err);
-      this.emit('error', sessionId, err instanceof Error ? err : new Error(String(err)));
+      this.emit('error', sessionId, new StartFailed(couldNotStart(err instanceof Error ? err.message : String(err))));
       return;
     }
 

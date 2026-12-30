@@ -36,6 +36,8 @@ export function clearSessionBlock(session: Session): void {
 export interface FailureLifecycle {
   kind: 'output' | 'completed' | 'error';
   message?: string;
+  /** There was no program at all. */
+  startFailed?: boolean;
   /** For an end: no other run of the program has begun since. */
   current?: () => boolean;
 }
@@ -176,6 +178,7 @@ export function classifyFailure(input: {
   now: Date;
   /** Found by other means than the screen. */
   hit?: LimitHit;
+  startFailed?: boolean;
 }): ClassifiedFailure {
   const { session } = input;
   if (retirement(input.message, session.errorReason)) return { action: 'ignore', notify: false };
@@ -203,7 +206,7 @@ export function classifyFailure(input: {
   if (existing?.transitionKey === key && existing.notifiedAt) return { action: 'ignore', notify: false };
 
   const tail = sanitizeAttentionText(screenTail(input.screen), SCREEN_CHARS);
-  const storedTail = tail || existing?.screenTail || '';
+  const storedTail = tail || (input.startFailed ? undefined : existing?.screenTail) || '';
   const lastError = describeLastError({
     reason,
     line: hit?.line,
@@ -371,7 +374,7 @@ export class SessionFailureMonitor {
   }
 
   /** Classify after the terminal status write has been released. */
-  async settle(sessionId: string, event: { kind: 'completed' | 'error'; message?: string; current?: () => boolean }): Promise<void> {
+  async settle(sessionId: string, event: { kind: 'completed' | 'error'; message?: string; startFailed?: boolean; current?: () => boolean }): Promise<void> {
     this.endSilence(sessionId);
     const pending = this.timers.get(sessionId);
     if (pending) clearTimeout(pending);
@@ -413,7 +416,8 @@ export class SessionFailureMonitor {
       const pending = this.buffers.get(sessionId) ?? '';
       // Once classified, old terminal history cannot classify a recovered or
       // dismissed incident again. Each subsequent output batch is fresh.
-      const screen = event.kind === 'output' && (this.observed.has(sessionId) || pending)
+      // A program that never began has shown nothing: what is there is of the run before.
+      const screen = event.kind !== 'output' && event.startFailed ? '' : event.kind === 'output' && (this.observed.has(sessionId) || pending)
         ? pending : combineScreen(log, pending);
       if (event.kind === 'output' && pending) {
         this.observed.add(sessionId);
@@ -451,7 +455,7 @@ export class SessionFailureMonitor {
         await this.clear(session);
         return;
       }
-      await this.apply(session, classifyFailure({ session, screen, message, hasResult, now: this.now() }));
+      await this.apply(session, classifyFailure({ session, screen, message, hasResult, now: this.now(), startFailed: event.startFailed }));
     });
   }
 

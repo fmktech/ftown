@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { ftownTmuxServers, inContainer, isTmuxAvailable, lookForTmuxPrograms, lookUntilSure, serversInPs, tmuxProgramState } from './tmux.js';
+import { endRefusedStart, ftownTmuxServers, inContainer, isTmuxAvailable, lookForTmuxPrograms, lookUntilSure, serversInPs, tmuxProgramState } from './tmux.js';
 import { endTmuxServer } from '../../scripts/test-env/tmux-server.mjs';
 
 const uid = process.getuid?.() ?? 0, windows = process.platform === 'win32' ? 'POSIX only' : false;
@@ -82,6 +82,12 @@ test('real tmux: there, gone, a server without its socket, and a second one besi
   assert.equal(await now('one'), 'there');
   assert.equal(await now('two'), 'gone');
   assert.ok((await ftownTmuxServers()).includes(pids[0]), 'the server is known by its process');
+  // tmux has refused a part of a start only, and the program runs.
+  start('refused');
+  assert.equal(await endRefusedStart('refused', async () => 'unknown'), false);
+  start('refused');
+  assert.equal(await endRefusedStart('refused', now), true);
+  assert.deepEqual([await now('refused'), await now('one')], ['gone', 'there']);
   // A clean-up of /tmp.
   const folder = join(root, `tmux-${uid}`), socket = join(folder, 'ftown');
   renameSync(socket, join(folder, 'away'));
@@ -90,6 +96,7 @@ test('real tmux: there, gone, a server without its socket, and a second one besi
   assert.equal(pids.length, 2);
   assert.equal(await now('one'), 'unknown', 'only the second server answers');
   endTmuxServer(root);
+  assert.throws(() => tmux('list-sessions'), 'the second server has ended');
   assert.equal(await now('one'), 'unknown', 'the second has ended, the first lives');
   // The first one's socket is back, but at the place of another ftown.
   if (process.platform === 'linux') {

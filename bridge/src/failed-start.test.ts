@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { test as plainTest, type TestContext } from 'node:test';
 import { ProcessRunner } from './claude-runner.js';
 import { createFtownSession } from './create-ftown-session.js';
-import { programStateOf, STARTING, UNREACHABLE } from './program-state.js';
+import { programStateOf, StartFailed, STARTING, UNREACHABLE } from './program-state.js';
 import { SessionFailureMonitor } from './session-block.js';
 import { SessionController } from './session-controller.js';
 import { SessionStore } from './session-store.js';
@@ -238,4 +238,51 @@ test('a program that tmux has not begun yet counts, until it has failed', async 
   assert.equal(runner.mayHaveProgram('s'), true);
   fail(new Error('no server')); await failed;
   assert.equal(runner.mayHaveProgram('s'), false);
+});
+
+/** What execFile says about a tmux that refuses. */
+const refused = (stderr: string, code: number | string = 1) => Object.assign(new Error(`Command failed: tmux -L ftown new-session …\n${stderr}`), { stderr, code });
+
+for (const [name, error, gone, words] of [
+  ['says why', refused('no space for a terminal\n'), true, 'The program could not be started: no space for a terminal'],
+  ['says nothing', refused('', 'ENOENT'), true, 'The program could not be started: tmux gave no reason (ENOENT)'],
+  ['may have started it', refused('invalid option: @ftown_run'), false, `${UNREACHABLE} The start was refused: invalid option: @ftown_run`],
+] as const) test(`a start that tmux refuses later is told in the terminal and in the record: tmux ${name}`, async t => {
+  const b = await bench(t), asked: string[] = [];
+  await b.stored('error'); await b.store.appendTerminalData('s', "Claude usage limit reached. Your limit will reset at 9pm\r\n");
+  const runner = new ProcessRunner({ createTmuxSession: async () => { throw error; }, endRefusedStart: async id => { asked.push(id); assert.equal(runner.mayHaveProgram(id), true, 'nothing else may start meanwhile'); return gone; }, now: () => 0 });
+  runner.getPreferredRuntime = () => 'tmux';
+  b.pump.attach(runner);
+  // A Claude agent whose run before ended at its limit: the screen and the notice of that are still there.
+  await b.store.saveSession({ ...await b.session(), status: 'running', shellType: 'claude', block: { reason: 'usage_limit', screenTail: 'an old screen', detectedAt: '2026-01-01T00:00:00.000Z', transitionKey: 'usage_limit||running' } });
+  b.shown.length = 0; b.notices.length = 0;
+  const save = b.store.saveSession.bind(b.store), reasons: unknown[] = [];
+  b.store.saveSession = async next => { reasons.push(next.errorReason); await save(next); };
+  const failed = new Promise(resolve => runner.on('error', resolve));
+  runner.run('s', 'claude'); await failed; await b.quiet();
+  const after = await b.session();
+  assert.deepEqual([after.status, after.errorReason, after.lastError, asked], ['error', words, words, ['s']], 'its own words, nothing of the run before');
+  assert.deepEqual([after.block?.reason, after.block?.screenTail], ['crashed', '']);
+  assert.deepEqual([...new Set(reasons)], [words]);
+  assert.equal(b.shown.join(''), `\r\n${words}\r\n`);
+  assert.doesNotMatch(JSON.stringify(after) + b.notices.join() + b.shown.join(), /Command failed/);
+  assert.equal(b.notices.length, 1);
+});
+
+test('Stop while tmux refuses the start stays silent', async () => {
+  let refuse!: () => void;
+  const runner = new ProcessRunner({ createTmuxSession: () => new Promise<void>((_, reject) => { refuse = () => reject(refused('no space')); }), endRefusedStart: async () => { looked(); return true; }, now: () => 0 });
+  let looked!: () => void; const seen = new Promise<void>(resolve => { looked = resolve; }), told: unknown[] = [];
+  runner.getPreferredRuntime = () => 'tmux'; runner.on('error', (_id, error) => told.push(error));
+  runner.run('s', 'zsh'); runner.stop('s'); refuse(); await seen; await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual([told, runner.mayHaveProgram('s')], [[], false]);
+});
+
+test('a direct program that cannot be started says it the same way', async () => {
+  const runner = new ProcessRunner({ spawn: (() => { throw new Error('File not found: /bin/nothing'); }) as never });
+  runner.getPreferredRuntime = () => 'direct';
+  const failed = new Promise<Error>(resolve => runner.on('error', (_id, error) => resolve(error)));
+  runner.run('s', 'zsh');
+  const error = await failed;
+  assert.deepEqual([error instanceof StartFailed, error.message], [true, 'The program could not be started: File not found: /bin/nothing']);
 });
