@@ -13,7 +13,7 @@ const failureCooldown = 300_000;
 const maxTimerDelay = 2_147_483_647;
 function expiresAt(status: PullRequestStatus): number {
   if (!status.checkedAt || status.state === "merged") return Infinity;
-  const ttl = status.state === "closed" ? 3_600_000 : status.state === "passed" || status.state === "failed" ? 300_000 : 60_000;
+  const ttl = status.state === "closed" ? 3_600_000 : status.state === "passed" || status.state === "failed" || status.checks === "cancelled" ? 300_000 : 60_000;
   return Date.parse(status.checkedAt) + ttl;
 }
 const states = new Set(["in_progress", "failed", "passed", "merged", "closed", "unknown"]);
@@ -43,7 +43,7 @@ function parseStatus(value: unknown, allowed: Set<string>): PullRequestStatus | 
   if (!url || !allowed.has(url) || typeof value.state !== "string" || !states.has(value.state) || typeof value.stale !== "boolean"
     || !(value.checkedAt === null || typeof value.checkedAt === "string" && Number.isFinite(Date.parse(value.checkedAt)))
     || !(value.reason === undefined || typeof value.reason === "string" && reasons.has(value.reason))) return null;
-  return { url, state: value.state as PullRequestStatus["state"], checkedAt: value.checkedAt as string | null, stale: value.stale, ...(value.reason ? { reason: value.reason as PullRequestStatus["reason"] } : {}) };
+  return { url, state: value.state as PullRequestStatus["state"], checkedAt: value.checkedAt as string | null, stale: value.stale, ...(value.reason ? { reason: value.reason as PullRequestStatus["reason"] } : {}), /* A word that is not known here is left out; the state beside it stands. */ ...(value.checks === "cancelled" ? { checks: "cancelled" as const } : {}) };
 }
 
 /** One scheduler per dashboard; per-bridge requests are coalesced and fenced on input changes. */

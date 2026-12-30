@@ -4,7 +4,7 @@
  * Implementers must not modify this file. Changes go through the orchestrator.
  */
 import type { Activity } from '../attention-events.js';
-import type { PullRequestState } from '../pull-request-status-protocol.js';
+import type { PullRequestState } from '../pull-request-status.js';
 import type { PlanView } from './contract-c.js';
 import type { MailMessage, Session, SessionBlock, SessionStatus } from '../types.js';
 

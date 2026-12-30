@@ -40,7 +40,7 @@ export function createNudgeToken(nowMs: number = Date.now()): string {
   return `${new Date(nowMs).toISOString()}#${randomBytes(3).toString('hex')}`;
 }
 
-type PrCheckpoint = { _ftown: 'pr-event-checkpoint'; version: 1; linkId: string; headOid?: string; state: 'in_progress' | 'failed' | 'passed' | 'merged'; ordinal: number };
+type PrCheckpoint = { _ftown: 'pr-event-checkpoint'; version: 1; linkId: string; headOid?: string; state: 'in_progress' | 'failed' | 'passed' | 'merged'; /** With `failed`: a check was only cancelled. A state of its own would make an older version refuse the whole mailbox. */ cancelled?: true; ordinal: number };
 type ReplyReceipt = { _ftown: 'reply-receipt'; id: string; digest: string };
 /** Remembers a compacted message that had an idempotency key, so a late retry from another bridge is still recognized. */
 type MailReceipt = { _ftown: 'mail-receipt'; id: string; ts: string };
@@ -200,20 +200,20 @@ export class MailStore {
 
   /** Caller fences the link under the session mutation lock; never creates its directory. */
   async commitPullRequestObservation(sessionId: string, linkId: string, observation: PullRequestObservation): Promise<{ enqueued: boolean; messageId?: string }> {
-    if (observation.stale || !observation.checkedAt || observation.reason || !['in_progress', 'failed', 'passed', 'merged'].includes(observation.state) || (observation.state !== 'merged' && !observation.headOid)) return { enqueued: false };
+    if (observation.stale || !observation.checkedAt || observation.reason || !['in_progress', 'failed', 'cancelled', 'passed', 'merged'].includes(observation.state) || (observation.state !== 'merged' && !observation.headOid)) return { enqueued: false };
     return this.withLock(sessionId, async () => {
       const current = await this.readInbox(sessionId);
       const inbox: Inbox = { ...current, messages: [...current.messages] };
       const old = inbox.checkpoint?.linkId === linkId ? inbox.checkpoint : undefined;
-      if (old?.state === 'merged' || (old && old.state === observation.state && old.headOid === observation.headOid)) return { enqueued: false };
+      const cancelled = observation.state === 'cancelled', state = (cancelled ? 'failed' : observation.state) as PrCheckpoint['state'];
+      if (old?.state === 'merged' || (old && old.state === state && !!old.cancelled === cancelled && old.headOid === observation.headOid)) return { enqueued: false };
       const ordinal = (old?.ordinal ?? 0) + 1;
-      const state = observation.state as PrCheckpoint['state'];
-      inbox.checkpoint = { _ftown: 'pr-event-checkpoint', version: 1, linkId, state, ordinal, ...(observation.headOid ? { headOid: observation.headOid } : {}) };
+      inbox.checkpoint = { _ftown: 'pr-event-checkpoint', version: 1, linkId, state, ...(cancelled ? { cancelled } : {}), ordinal, ...(observation.headOid ? { headOid: observation.headOid } : {}) };
       let messageId: string | undefined;
       if (state !== 'in_progress') {
-        messageId = `pr-${createHash('sha256').update(JSON.stringify([linkId, ordinal, state, observation.headOid ?? 'merged'])).digest('hex')}`;
-        const heading = state === 'merged' ? 'Pull request merged.' : state === 'failed' ? 'GitHub rollup checks failed.' : 'GitHub rollup checks passed.';
-        const advice = state === 'failed' ? 'Inspect the checks and reproduce failures before fixing them within your existing task authorization.' : 'Follow your existing task and user instructions; this notification does not authorize merging or other actions.';
+        messageId = `pr-${createHash('sha256').update(JSON.stringify([linkId, ordinal, observation.state, observation.headOid ?? 'merged'])).digest('hex')}`;
+        const heading = state === 'merged' ? 'Pull request merged.' : cancelled ? 'A check was cancelled and has not run again.' : state === 'failed' ? 'GitHub rollup checks failed.' : 'GitHub rollup checks passed.';
+        const advice = cancelled ? 'If a newer layer or push took its place, nothing is to be done; otherwise run it again.' : state === 'failed' ? 'Inspect the checks and reproduce failures before fixing them within your existing task authorization.' : 'Follow your existing task and user instructions; this notification does not authorize merging or other actions.';
         inbox.messages.push({ id: messageId, ts: new Date().toISOString(), from: 'external', fromName: 'FTown PR updates', to: sessionId, type: state === 'passed' ? 'fyi' : 'message', body: `${heading}\nPR: ${observation.url}\nChecks: ${observation.url}/checks\n${observation.headOid ? `Observed head: ${observation.headOid}\n` : ''}Observed at: ${observation.checkedAt}\n${advice}` });
       }
       await this.replaceInbox(sessionId, inbox);

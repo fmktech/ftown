@@ -53,8 +53,8 @@ it("does not mark immutable merged status stale when the dashboard pauses", asyn
   await act(async () => { await vi.advanceTimersByTimeAsync(600_000); }); visibility = "visible"; act(() => document.dispatchEvent(new Event("visibilitychange"))); await flush();
   expect(hook.result.current.get(url)).toMatchObject({ state: "merged", stale: false }); expect(send).toHaveBeenCalledTimes(1);
 });
-it.each([["in_progress", 60_000], ["unknown", 60_000], ["passed", 300_000], ["failed", 300_000], ["closed", 3_600_000]] as const)("ages %s after its TTL without an extra RPC", async (state, ttl) => {
-  const send = vi.fn(async () => { const result = reply(state); (result.data as { nextRefreshAt: string }).nextRefreshAt = new Date(Date.now() + 7_200_000).toISOString(); return result; });
+it.each([["in_progress", 60_000], ["unknown", 60_000], ["cancelled", 300_000], ["passed", 300_000], ["failed", 300_000], ["closed", 3_600_000]] as const)("ages %s after its TTL without an extra RPC", async (state, ttl) => {
+  const send = vi.fn(async () => { const result = reply(state === "cancelled" ? "unknown" : state); if (state === "cancelled") Object.assign((result.data as { statuses: object[] }).statuses[0], { checks: state }); (result.data as { nextRefreshAt: string }).nextRefreshAt = new Date(Date.now() + 7_200_000).toISOString(); return result; });
   let renders = 0; const hook = renderHook(() => { renders++; return usePullRequestStatuses(send, sessions, ["b1"], true); });
   await flush(); expect(hook.result.current.get(url)?.stale).toBe(false);
   await act(async () => { await vi.advanceTimersByTimeAsync(ttl - 1); }); expect(hook.result.current.get(url)?.stale).toBe(false); const beforeExpiry = renders;

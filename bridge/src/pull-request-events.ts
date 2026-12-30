@@ -58,7 +58,7 @@ export class PullRequestEventWatcher {
   private emitTreeEvent(session: Session, observation: PullRequestObservation): void {
     if (!this.treeEventEmitter) return;
     const state = observation.state;
-    if (state !== 'passed' && state !== 'failed' && state !== 'merged') return;
+    if (state !== 'passed' && state !== 'failed' && state !== 'cancelled' && state !== 'merged') return;
     const emit = this.treeEventEmitter;
     // Fire-and-forget: a broken sink must never fail the scan, the commit or the wake.
     // Promise.resolve().then(...) keeps a synchronously throwing sink from escaping this method.
@@ -152,7 +152,7 @@ export class PullRequestEventWatcher {
     const observed = new Map(result.observations.map(item => [item.url.toLowerCase(), item]));
     for (const link of links) {
       const observation = observed.get(link.key);
-      if (!observation || observation.stale || observation.unsettled || observation.reason || !observation.checkedAt || !['in_progress', 'failed', 'passed', 'merged'].includes(observation.state)) continue;
+      if (!observation || observation.stale || observation.unsettled || observation.reason || !observation.checkedAt || !['in_progress', 'failed', 'cancelled', 'passed', 'merged'].includes(observation.state)) continue;
       let sessionForWake: Session | undefined;
       let attemptingCommit = false;
       try {

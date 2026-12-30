@@ -1767,7 +1767,7 @@ describe('LocalApiServer coordination routes and attention tree events (via disp
 
     // closed / unknown / throwing / not-fresh PR status -> refused
     await makeChild('pr-odd', prUrl);
-    for (const state of ['closed', 'unknown'] as const) {
+    for (const state of ['closed', 'unknown', 'cancelled'] as const) {
       prStates.set(prUrl, state);
       const r = await f.call('PUT', '/api/sessions/pr-odd/card', { state: 'done', headline: 'done' });
       assert.equal(r.status, 409, state);

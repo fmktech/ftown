@@ -1,5 +1,5 @@
 import type { Activity, AttentionItem } from '../attention-events.js';
-import type { PullRequestState } from '../pull-request-status-protocol.js';
+import type { PullRequestState } from '../pull-request-status.js';
 import type { MailMessage, Session } from '../types.js';
 import { escalateOrphanedParentItems as sweepOrphanedParentItems, escalateParentChildren, managerKey, type EscalateOrphanedParentItemsDeps, type ManagerAnswer, type ManagerFailures } from './attention-routing.js';
 import { BoardService } from './board.js';

@@ -17,10 +17,11 @@ function statusText(status?: PullRequestStatus): string {
     case "passed": return "CI passed";
     case "merged": return "Merged";
     case "closed": return "Closed";
-    case "unknown": return status.checkedAt === null && !status.reason ? "" : status.reason === "no_checks" ? "No checks" : "CI unavailable";
+    case "unknown": return status.checks === "cancelled" ? "CI cancelled" : status.checkedAt === null && !status.reason ? "" : status.reason === "no_checks" ? "No checks" : "CI unavailable";
   }
 }
 function color(status?: PullRequestStatus): string {
+  if (status?.checks === "cancelled") return "var(--status-pending)";
   switch (status?.state) {
     case "in_progress": return "var(--status-pending)";
     case "failed": return "var(--status-error)";

@@ -161,3 +161,28 @@ test('commitPullRequestObservation uses fyi for passed and message for failed an
   const waking = await store.listUnnudgedWaking('s');
   assert.deepEqual(waking.map(m => m.id), [all[1].id, all[2].id]);
 });
+test('a cancelled check is told in words of its own, and a failure after it is news', async t => {
+  const ways: PullRequestObservation['state'][][] = [['cancelled', 'cancelled', 'failed', 'failed'], ['cancelled', 'passed'], ['failed', 'cancelled'], ['cancelled', 'in_progress', 'cancelled']];
+  for (const [way, states] of ways.entries()) {
+    const { store } = await fixture(t), said: boolean[] = [];
+    for (const state of states) said.push((await store.commitPullRequestObservation('s', 'link', observation(state))).enqueued);
+    assert.deepEqual(said, [[true, false, true, false], [true, true], [true, true], [true, false, true]][way], states.join(', '));
+    const mail = await store.listAll('s', 0); assert.equal(new Set(mail.map(m => m.id)).size, mail.length);
+    const cancelled = mail[states[0] === 'failed' ? 1 : 0];
+    assert.match(cancelled.body, /^A check was cancelled and has not run again\.\n/); assert.match(cancelled.body, /If a newer layer or push took its place, nothing is to be done; otherwise run it again\./);
+    assert.doesNotMatch(cancelled.body, /failed|reproduce/); assert.equal(cancelled.type, 'message');
+  }
+});
+test('an older version can read the mailbox after a cancelled check, and the way back tells a failure once', async t => {
+  const { dir, store } = await fixture(t), file = join(dir, 's', 'inbox.jsonl');
+  await store.commitPullRequestObservation('s', 'link', observation('cancelled'));
+  const line = () => readFile(file, 'utf8').then(text => text.split('\n').filter(Boolean).map(entry => JSON.parse(entry) as Record<string, unknown>).find(entry => entry._ftown === 'pr-event-checkpoint')!);
+  // The four words that 0.30.157 accepts; any other makes it refuse the whole mailbox.
+  assert.ok(['in_progress', 'failed', 'passed', 'merged'].includes(String((await line()).state))); assert.equal((await line()).version, 1);
+  // The older one saw the failure and wrote its own record, without the mark.
+  const { cancelled, ...older } = await line(); assert.equal(cancelled, true);
+  await writeFile(file, JSON.stringify({ ...older, ordinal: 2 }) + '\n');
+  const again = new MailStore(id => join(dir, id));
+  assert.equal((await again.commitPullRequestObservation('s', 'link', observation('failed'))).enqueued, false);
+  assert.equal((await again.commitPullRequestObservation('s', 'link', observation('cancelled'))).enqueued, true);
+});

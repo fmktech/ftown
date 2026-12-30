@@ -23,7 +23,7 @@ import type { NativeSessionHarness, NativeSessionSummary } from './native-sessio
 import { fitSessions, SESSION_LIST_BYTES, SESSION_LIST_MOST_BYTES } from './session-fit.js';
 import { prReviewGeneration, toDashboardWireSession } from './session-wire.js';
 import { normalizePullRequestUrl } from './pull-request-url.js';
-import type { PullRequestStatusService } from './pull-request-status.js';
+import { toPage, type PullRequestStatusService } from './pull-request-status.js';
 import type { PrReviewService, PrReviewRequest, PrReviewChunkRequest } from './pull-request-review-protocol.js';
 import { PR_REVIEW_CHUNK_BYTES } from './pull-request-review-protocol.js';
 import { InvalidShellTypeError, normalizeShellType, type ShellType } from './harness-registry.js';
@@ -371,7 +371,7 @@ export function createCommandHandler(deps: CommandRpcDeps): (command: Command, v
             try { urls.push(normalizePullRequestUrl(session.pullRequestUrl)); } catch { /* Ignore invalid persisted URLs. */ }
           }
           const result = await deps.pullRequestStatuses.get(urls);
-          response = { requestId: command.requestId, success: true, data: { bridgeId, ...result } };
+          response = { requestId: command.requestId, success: true, data: { bridgeId, ...result, statuses: result.statuses.map(toPage) } };
           break;
         }
 

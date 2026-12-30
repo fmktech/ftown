@@ -9,7 +9,7 @@ const reply = (items: unknown[], rate = { cost: 1, remaining: 5000, resetAt: '20
 test('maps head checks, merged and closed without treating no checks as passed', async () => {
   let calls = 0, now = 940_000;
   const items = [pr('PENDING'), pr('FAILURE'), pr('ERROR'), pr('EXPECTED'), pr(), pr('SUCCESS', 0), pr('SUCCESS', 1, 'old'), { state: 'CLOSED', merged: false }, { state: 'MERGED', merged: true }];
-  const service = new PullRequestStatusService(() => now, async () => { calls++; return reply(items.filter((_, i) => calls === 1 || ![1, 2, 6, 7, 8].includes(i))); });
+  const service = new PullRequestStatusService(() => now, async () => { calls++; return reply(items.filter((_, i) => calls === 1 || ![6, 7, 8].includes(i))); });
   const all = items.map((_, i) => url(i + 1));
   await service.get(all); now += 60_000;
   const statuses = (await service.get(all)).statuses;
@@ -66,13 +66,13 @@ test('retains last known result stale on authentication errors and honors low re
   now += 300_000; await low.get([url(2)]); assert.equal(calls, 1);
 });
 
-test('open results refresh after five minutes, closed after one hour, merged never', async () => {
+test('open results refresh after one minute, closed after one hour, merged never', async () => {
   let now = 1_000_000, calls = 0;
   const values = [pr(), { state: 'CLOSED', merged: false }, { state: 'MERGED', merged: true }];
   const service = new PullRequestStatusService(() => now, async () => { calls++; return reply(values); });
   await service.get([url(1), url(2), url(3)]);
   now += 60_000; await service.get([url(1)]); assert.equal(calls, 2, 'the second look at a passed result');
-  now += 299_999; await service.get([url(1)]); assert.equal(calls, 2);
+  now += 59_999; await service.get([url(1)]); assert.equal(calls, 2);
   now += 1; await service.get([url(1)]); assert.equal(calls, 3);
   now += 60_000; await service.get([url(2), url(3)]); assert.equal(calls, 3);
   now = 4_600_000; await service.get([url(2)]); assert.equal(calls, 4);
@@ -317,13 +317,13 @@ test('passed counts only after a second look, and not while a check that was the
   assert.deepEqual(await looks(checks('PENDING', twins), checks('SUCCESS', twins.slice(1))), ['in_progress', 'in_progress?']);
 });
 
-test('a cancelled check that GitHub may repeat is no failure until the second look, and a real failure is one at once', async () => {
+test('a cancelled check that GitHub may repeat is told only at the second look, and a real failure at once', async () => {
   const cancelled = { ...macos, conclusion: 'CANCELLED' }, failed = { ...macos, conclusion: 'FAILURE' };
   const noMac = checks('FAILURE', [unit, cancelled]), gap = checks('SUCCESS', [unit]), green = checks('SUCCESS', [unit, macos]);
   const waiting = checks('PENDING', [unit, { ...macos, conclusion: null }]), broken = checks('FAILURE', [unit, failed]);
   assert.deepEqual(await looks(waiting, noMac, gap, waiting, green, green), ['in_progress', 'in_progress?', 'in_progress?', 'in_progress', 'in_progress?', 'passed']);
-  assert.deepEqual(await looks(noMac, noMac, noMac), ['in_progress?', 'failed', 'failed'], 'nobody repeats it');
-  assert.deepEqual(await looks(noMac, waiting, noMac, noMac), ['in_progress?', 'in_progress', 'in_progress?', 'failed'], 'every attempt gets its second look');
+  assert.deepEqual(await looks(noMac, noMac, noMac), ['in_progress?', 'cancelled', 'cancelled'], 'nobody repeats it');
+  assert.deepEqual(await looks(noMac, waiting, noMac, noMac), ['in_progress?', 'in_progress', 'in_progress?', 'cancelled'], 'every attempt gets its second look');
   assert.deepEqual(await looks(broken), ['failed']);
   assert.deepEqual(await looks(checks('FAILURE', [{ ...unit, conclusion: 'TIMED_OUT' }, cancelled])), ['failed'], 'one real failure is enough');
   // The second look finds the check at work again, and then it fails for real.
@@ -341,7 +341,7 @@ test('a status of another service that failed is a failure at once, and so is on
 
 test('a push during the wait starts over without a result of the old commit', async () => {
   const green = checks('SUCCESS', [unit, macos]), noMac = checks('FAILURE', [unit, { ...macos, conclusion: 'CANCELLED' }]);
-  for (const [old, settledAs] of [[green, 'passed'], [noMac, 'failed']] as const) {
+  for (const [old, settledAs] of [[green, 'passed'], [noMac, 'cancelled']] as const) {
     const pushed = checks(old === green ? 'SUCCESS' : 'FAILURE', old.commits.nodes[0].commit.statusCheckRollup.contexts.nodes.map(({ name, conclusion, checkSuite }) => ({ name, conclusion, suite: checkSuite.databaseId + 10 })), 'next');
     assert.deepEqual(await looks(old, pushed, pushed), ['in_progress?', 'in_progress?', settledAs]);
     // Fewer checks on the new commit are not missing ones.

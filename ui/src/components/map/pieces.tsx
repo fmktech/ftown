@@ -77,13 +77,13 @@ function lastSeen(at: number): string {
   return day.toLocaleString(undefined, today ? { hour: "2-digit", minute: "2-digit" } : { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 }
 
-const CHECKS = { in_progress: ["clock", "checks are running"], passed: ["check", "checks passed"], failed: ["close", "a check failed"], merged: ["check", "merged"], closed: ["close", "closed"] } as const;
+const CHECKS = { in_progress: ["clock", "checks are running"], passed: ["check", "checks passed"], failed: ["close", "a check failed"], merged: ["check", "merged"], closed: ["close", "closed"], cancelled: ["clock", "a check was cancelled"] } as const;
 export function PullRequestSign({ session, actions }: { session: Session; actions: MapActions }) {
   const pr = parsePullRequestUrl(session.pullRequestUrl), status = usePullRequestStatus(pr?.url ?? "");
   if (!pr) return null;
-  const [icon, text] = status && status.state !== "unknown" ? CHECKS[status.state] : [];
+  const state = status?.checks ?? status?.state, [icon, text] = state && state !== "unknown" ? CHECKS[state] : [];
   const name = `Pull request ${pr.number}${text ? `, ${status!.stale ? "last known: " : ""}${text}` : ""}`;
-  return <button type="button" className={`m2-pr m2-pr-${status?.state ?? "unknown"}`} aria-label={name} title={name} onClick={() => actions.openReview(session.id)}><Icon name="pr" small />{pr.number}{icon && <Icon name={icon} small />}</button>;
+  return <button type="button" className={`m2-pr m2-pr-${state ?? "unknown"}`} aria-label={name} title={name} onClick={() => actions.openReview(session.id)}><Icon name="pr" small />{pr.number}{icon && <Icon name={icon} small />}</button>;
 }
 
 /** Shows or folds the workers of a manager. */
