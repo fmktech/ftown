@@ -17,7 +17,7 @@ const faults = (place: Locator) => place.evaluate(root => {
 });
 const none = { low: [], small: [], sideways: false }, YELLOW = "rgb(255, 225, 77)";
 
-for (const face of ["map", "classic"] as const) test(`what waits for an answer, in the inbox and beside the terminal (${face})`, async ({ page }) => {
+for (const face of ["map", "classic"] as const) test(`what waits for an answer, in the inbox and at the terminal (${face})`, async ({ page }) => {
   test.setTimeout(120_000);
   const name = `Fig ${randomUUID().slice(0, 6)}`;
   await page.setViewportSize({ width: 1280, height: 900 });
@@ -37,8 +37,11 @@ for (const face of ["map", "classic"] as const) test(`what waits for an answer, 
       await expect(field).toHaveValue("Yes, the total first");
     } else expect([await ground(), await letters(), await item.evaluate(element => getComputedStyle(element).borderLeftWidth)]).toEqual(["rgba(0, 0, 0, 0)", "14px", "3px"]);
     await item.getByRole("button", { name: "Open session" }).click();
-    const pane = page.getByRole("region", { name: "Waiting for you" });
-    await expect(pane).toBeVisible();
+    // On a wide map it stands in the band under the terminal, on today's page beside it.
+    const place = page.getByRole("region", { name: face === "map" ? "Open message" : "Waiting for you" });
+    if (face === "map") await place.getByRole("button", { name: "Show", exact: true }).click();
+    const pane = face === "map" ? place.locator(".attention-pane") : place;
+    await expect(pane.getByText("Shall the total stand first?")).toBeVisible();
     if (face === "map") expect(await faults(pane)).toEqual(none);
     else expect(await pane.getByText("Shall the total stand first?").evaluate(element => getComputedStyle(element).fontSize)).toBe("14px");
   });
