@@ -2,11 +2,11 @@ import { expect } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { test } from "../helpers/fixtures";
 import { virtualAuthenticator, isolateClientSource } from "../helpers/passkey";
-import { loginWorkspace, ownerCommand } from "../helpers/pq-workspace";
+import { chooseFace, loginWorkspace, ownerCommand } from "../helpers/pq-workspace";
 
 test.use({ trace: "off", screenshot: "off", video: "off" });
 
-type Roster = { head: string; members: { id: string; role: string; label: string; account?: string }[] };
+type Roster = { workspaceId: string; head: string; members: { id: string; role: string; label: string; account?: string }[] };
 
 test("an authorized browser approves a scanned phone invitation and both devices appear in the signed access map", async ({ page, browser }) => {
   test.setTimeout(180_000);
@@ -38,6 +38,7 @@ test("an authorized browser approves a scanned phone invitation and both devices
     const [passkey] = await (await virtualAuthenticator(page)).credentials();
     await authenticator.addCredential(passkey);
     const entry = await target.goto("/");
+    await chooseFace(target, (await snapshot()).workspaceId, "classic");
     expect(entry?.headers()["permissions-policy"]).toBe("camera=(self), microphone=(), geolocation=()");
     const other = await target.request.get("/workspace/manifest.json");
     expect(other.headers()["permissions-policy"]).toBe("camera=(), microphone=(), geolocation=()");

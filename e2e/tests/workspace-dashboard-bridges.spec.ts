@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { openSession } from "../helpers/app";
 import { controlDirect } from "../helpers/pq-transport";
 import { virtualAuthenticator } from "../helpers/passkey";
+import { chooseFace } from "../helpers/pq-workspace";
 import { withWorkspaceBridges } from "../helpers/workspace-dashboard";
 
 // On the local e2e stack, from e2e/: npm test -- workspace-dashboard-bridges --project=chromium --no-deps
@@ -25,9 +26,10 @@ test("one workspace passkey unlock opens both bridge terminals and routes input 
   // A relay socket can survive the bridge process that was answering on it.
   await controlDirect(page, true);
   const authenticator = await virtualAuthenticator(page);
-  await withWorkspaceBridges(async ({ writer, member, invitation, approveBrowser, stopMember, startMember, sessionNames }) => {
+  await withWorkspaceBridges(async ({ writer, member, invitation, workspaceId, approveBrowser, stopMember, startMember, sessionNames }) => {
     const button = (name: string) => page.getByRole("button", { name, exact: true });
     await page.goto("/");
+    await chooseFace(page, workspaceId, "classic");
     await page.getByLabel("Private invitation link").fill(invitation);
     await button("Open invitation").click();
     await button("Prepare device").click();
