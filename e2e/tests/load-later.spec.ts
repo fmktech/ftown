@@ -15,6 +15,15 @@ async function openSkills(page: Page, face: "classic" | "map" = "classic") {
   return page.getByRole("dialog", { name: "Skills", exact: true });
 }
 
+/**
+ * The end of a test that looks into files on their way. The page may ask for one more at the last moment, and a file that arrives when the
+ * page is gone cannot be read any more: so all that are on their way arrive first. `letGo`: those that are held back.
+ */
+async function letArrive(page: Page, letGo: () => void) {
+  letGo();
+  await page.unrouteAll({ behavior: "wait" });
+}
+
 test("the Skills page is here after the first terminal, and opens although nothing more can be fetched", async ({ page }) => {
   test.setTimeout(120_000);
   const name = `Later ${randomUUID().slice(0, 6)}`;
@@ -40,11 +49,13 @@ test("who opens the Skills page before it is here sees that it loads, and then h
     if ((await response.text()).includes(WORDS)) await free;
     await route.fulfill({ response });
   });
-  await loginWorkspace(page, { face: "classic", bridge: "writer" });
-  const skills = await openSkills(page);
-  await expect(skills.getByRole("status")).toHaveText("Loading…"); await expect(skills.getByRole("searchbox")).toHaveCount(0);
-  letGo();
-  await expect(skills.getByRole("searchbox")).toBeVisible({ timeout: 45_000 });
+  try {
+    await loginWorkspace(page, { face: "classic", bridge: "writer" });
+    const skills = await openSkills(page);
+    await expect(skills.getByRole("status")).toHaveText("Loading…"); await expect(skills.getByRole("searchbox")).toHaveCount(0);
+    letGo();
+    await expect(skills.getByRole("searchbox")).toBeVisible({ timeout: 45_000 });
+  } finally { await letArrive(page, letGo); }
 });
 
 /** The board brings its own styles too. While they hang, the page goes on and a terminal made meanwhile gets its letters. */
@@ -92,5 +103,5 @@ for (const file of ["code", "styles"] as const) for (const face of ["classic", "
     await expect(here).toBeVisible({ timeout: 45_000 }); await expect(board).toBeFocused();
     await expect(board.getByRole("navigation", { name: "Project views" })).toHaveCSS("display", "flex"); // It is drawn with its styles.
     await here.click(); await expect(board).toHaveCount(0);
-  }, project); } finally { letGo(); await ownerCommand("projects", "delete", made.project.id, "--json"); }
+  }, project); } finally { try { await letArrive(page, letGo); } finally { await ownerCommand("projects", "delete", made.project.id, "--json"); } }
 });
