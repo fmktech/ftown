@@ -24,6 +24,7 @@ import { type SessionActivity, useAllSessionEvents } from "@/hooks/useAllSession
 import { acts } from "@/lib/person";
 import { keptMark, type MapView } from "@/hooks/dashboard/useMapView";
 import { useAttentionActions } from "@/hooks/dashboard/useAttentionActions";
+import { useBegunReplies } from "@/hooks/dashboard/useBegunReplies";
 import { useBridgeRpc } from "@/hooks/useBridgeRpc";
 import { useComputerList, useComputers, useOfflineComputers, useReachability } from "@/hooks/dashboard/useComputers";
 import { useHookInstall } from "@/hooks/dashboard/useHookInstall";
@@ -293,6 +294,7 @@ export function useDashboardController({ client, connectionStatus, connectionErr
   const { canReply, inbox, shownInbox, inboxRef, waitingCount, openAttentionBySession, jumpIds, describeClosed, replyToInbox, answerInbox, answerChildAttention, dismissChildAttention, replyChildAttention } = useAttentionActions({
     account: accountId ?? userId, sendCommand: rpc.sendCommand, securityRuntime, commandReadyIds, bridges, peerRoutes, bridgeIdentities, sessions, kept, projectSessions, sessionActivity,
     answerSessionAttention, answerAttentionItem, clearSessionAttention, dismissAttentionItem, refreshSessionAttention });
+  const keepBegun = useBegunReplies({ client, account: accountId ?? userId, ready: commandReadyIds, inbox, sendCommand: rpc.sendCommand });
   const openInboxFromNotification = useCallback(() => {
     setOpenBoard(null);
     setInboxOpen(true);
@@ -572,7 +574,7 @@ export function useDashboardController({ client, connectionStatus, connectionErr
     openBoard, openInboxFromNotification, openSecurity, peerLastSeen, peerRoutes, projectBridges, projectDirectory, projectGroups, projectOf, projectSessions, shownInbox,
     readyBridges, refreshSessions, renameSession, replyChildAttention, replyToInbox, requestRemove, requestStop, resourcesByBridge, restoreInboxFocusRef, rootRef,
     rpc, securityBridgeId, securityBridges, securityGeneration, securityRuntime, sessionActivity, sessionClipboard, sessionDefaults, sessions, setBoardLinkError,
-    setConfirming, notePostsRead, postsRead, boardStart: selectedBoard?.start, setInboxOpen, setInstructionBridge, setLaunchTicket, setModelRoutingBridgeId, setOpenBoard, setSessionDefaults, setSessionParent,
+    keepBegun, setConfirming, notePostsRead, postsRead, boardStart: selectedBoard?.start, setInboxOpen, setInstructionBridge, setLaunchTicket, setModelRoutingBridgeId, setOpenBoard, setSessionDefaults, setSessionParent,
     setShowBridges, setShowNavigation, setShowNewSession, setShowSecurity, setShowSkills, setShowToken, setShowUserMenu, setUpdateBridgeId,
     showBridges, showNavigation, showNewSession, showSecurity, showSkills, showToken, showUserMenu, stopSession, token, transport, updateBridgeId, updateIds,
     updates, upgradedBridges, userId, userMenuRef, waitingCount, workspaceById, workspaceComputers, workspaceDeviceActions, workspaceEndpointId, workspaceRoster,

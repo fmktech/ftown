@@ -44,7 +44,7 @@ export function Dashboard(props: DashboardProps) {
     onOpenSession: (id: string) => { focusOpenedSessionRef.current = true; handleSelectSession(id); scheduleTerminalRenderAdjustment(); },
     onDismiss: (entry: InboxEntry) => clearSessionAttention(entry.session.id, entry.notice) };
   return (
-    <AttentionDraftsProvider>
+    <AttentionDraftsProvider keep={c.keepBegun}>
     <PullRequestStatusProvider send={rpc.sendCommand} sessions={projectSessions} readyBridgeIds={readyBridges.map(b => b.bridgeId)} connected={connectionStatus === "connected" || commandReadyIds.size > 0}>
     <div
       ref={rootRef}
