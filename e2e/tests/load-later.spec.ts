@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { expect, type Page } from "@playwright/test";
+import { backToAgents, openSession } from "../helpers/app";
 import { test } from "../helpers/fixtures";
-import { withShells } from "../helpers/pq-transport";
-import { loginWorkspace } from "../helpers/pq-workspace";
+import { terminalRoundTrip, withShells } from "../helpers/pq-transport";
+import { loginWorkspace, ownerCommand } from "../helpers/pq-workspace";
 
 /** The Skills page and the model routing are not part of the first load: the terminal comes first. */
 test.use({ viewport: { width: 1280, height: 800 } });
@@ -44,4 +45,42 @@ test("who opens the Skills page before it is here sees that it loads, and then h
   await expect(skills.getByRole("status")).toHaveText("Loading…"); await expect(skills.getByRole("searchbox")).toHaveCount(0);
   letGo();
   await expect(skills.getByRole("searchbox")).toBeVisible({ timeout: 45_000 });
+});
+
+for (const face of ["classic", "map"] as const) test(`a project board whose code hangs or fails holds up nothing, and comes with "Try again" (${face})`, async ({ page }) => {
+  test.setTimeout(180_000);
+  const mark = randomUUID().slice(0, 6), name = `Later ${mark}`, project = `Quarry ${mark}`;
+  let now: "hangs" | "fails" | "comes" = "hangs", letGo = () => {}, held = 0;
+  const free = new Promise<void>(resolve => { letGo = resolve; });
+  await page.route(SCRIPTS, async route => {
+    const response = await route.fetch();
+    if ((await response.text()).includes("project-workspace-identity")) {
+      if (now === "hangs") { held++; await free; }
+      if (now === "fails") { await route.abort(); return; }
+    }
+    await route.fulfill({ response });
+  });
+  const made = await ownerCommand<{ project: { id: string } }>("projects", "create", project, "--json");
+  try { await withShells([name], async () => {
+    await loginWorkspace(page, { face, bridge: "writer" });
+    const open = () => (face === "map" ? page.getByRole("button", { name: `Board of ${project}`, exact: true })
+      : page.getByRole("region", { name: project, exact: true }).getByRole("button", { name: /^Open board for / })).click();
+    const board = page.getByRole("region", { name: `${project} board` }), words = board.getByRole("status"), here = board.getByRole("button", { name: "Back to workspace" });
+
+    // It hangs: that is said, it can be left, and a terminal works meanwhile.
+    await open();
+    await expect(words).toHaveText("Loading…"); await expect(here).toHaveCount(0); expect(held).toBeGreaterThan(0);
+    await board.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(board).toHaveCount(0);
+    await openSession(page, name); await terminalRoundTrip(page);
+
+    // It fails: that is said too, and nothing is lost for the next press.
+    now = "fails"; letGo();
+    if (face === "map") await backToAgents(page, face);
+    await open();
+    await expect(words).toHaveText("This could not be loaded. Check the connection.");
+    now = "comes"; await board.getByRole("button", { name: "Try again" }).click();
+    await expect(here).toBeVisible({ timeout: 45_000 }); await expect(board).toBeFocused();
+    await here.click(); await expect(board).toHaveCount(0);
+  }, project); } finally { letGo(); await ownerCommand("projects", "delete", made.project.id, "--json"); }
 });
