@@ -1,3 +1,6 @@
+/** Next hands over the address without this ending, which all its files have on the hosted page. The saved page knows them only with it. */
+const ending = process.env.NEXT_DEPLOYMENT_ID ? `?dpl=${process.env.NEXT_DEPLOYMENT_ID}` : "";
+
 /**
  * Styles that a part loaded later brings with it must not stop the page while they are on their way over a line that hangs.
  * Next draws their <link> through React, and React then holds back every change of the whole page. An ordinary <link> of webpack stops
@@ -12,7 +15,7 @@ export function withStyles<T>(load: () => Promise<T>): () => Promise<T> {
   const bring = (href: string) => {
     const file = files.get(href) ?? new Promise<void>((resolve, reject) => {
       const link = document.createElement("link");
-      link.rel = "stylesheet"; link.media = "print"; link.fetchPriority = "high"; link.href = href;
+      link.rel = "stylesheet"; link.media = "print"; link.fetchPriority = "high"; link.href = href + ending;
       link.onload = () => { link.media = "all"; resolve(); };
       link.onerror = () => { link.remove(); files.set(href, null); reject(new Error("A style file did not arrive.")); };
       document.head.append(link);
