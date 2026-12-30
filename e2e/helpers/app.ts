@@ -3,7 +3,7 @@ import { UI_BASE_URL } from "./config";
 import { readBridgePointer } from "./bridge-api";
 import type { ReadinessProbe } from "./readiness";
 import { sharedAccountId } from "./passkey";
-import { loginWorkspace, type WorkspaceLoginOptions } from "./pq-workspace";
+import { loginWorkspace, type Face, type WorkspaceLoginOptions } from "./pq-workspace";
 
 export { sharedAccountId };
 
@@ -34,13 +34,23 @@ export async function getCentrifugoToken(page: Page): Promise<string> {
   return json.token;
 }
 
+/** The map as the page: a picture on a wide window, a list on a phone. */
+export const mapOf = (page: Page) => page.getByRole("region", { name: /^(Map|List) of your agents$/ });
+/** On either page. The map's button has another name while no computer is there, today's is disabled. */
+const createButton = (page: Page) => page.getByRole("button", { name: /^(Create a new session|New agent)$/ });
+
+/** From an open terminal of a phone to the list, or of the map to the map. */
+export async function backToAgents(page: Page, face: Face): Promise<void> {
+  if (face === "map") await page.getByTestId("terminal-header").getByRole("button", { name: /^Back to the map/ }).click();
+  else await page.getByRole("tab", { name: "Workspace", exact: true }).click();
+}
+
 /**
  * Wait until at least one bridge is online. The "create session" button is
  * `disabled={!hasBridges}`, so its becoming enabled is the authoritative signal.
  */
 export async function waitForBridgeOnline(page: Page): Promise<void> {
-  const createBtn = page.getByRole("button", { name: "Create a new session", exact: true });
-  await expect(createBtn).toBeEnabled({ timeout: 30_000 });
+  await expect(createButton(page)).toBeEnabled({ timeout: 30_000 });
 }
 
 /**
@@ -48,7 +58,7 @@ export async function waitForBridgeOnline(page: Page): Promise<void> {
  * key is needed) on `bridgeId` (default: the shared bridge e2e/.bridge-home), name it, and submit.
  */
 export async function createShellSession(page: Page, name: string, bridgeId: string = readBridgePointer().bridgeId): Promise<void> {
-  await page.getByRole("button", { name: "Create a new session", exact: true }).click();
+  await createButton(page).click();
   await expect(page.getByText("New Session", { exact: true })).toBeVisible();
   await page.getByLabel("Project", { exact: true }).fill("E2E");
   await page.locator("#ns-shell-type").selectOption("shell");
@@ -67,9 +77,10 @@ export async function createShellSessionWhenAccepted(
   diagnostics?.probe.mark(`accepted (${diagnostics.probe.since(diagnostics.origin)} ms after ${diagnostics.origin})`);
 }
 
-/** Select the session row by its displayed name in the sidebar. */
+/** Open a session from the list of today's page or from the map. */
 export async function openSession(page: Page, name: string): Promise<void> {
-  const row = page.getByRole("button", { name: new RegExp(name) });
+  // On the map other buttons have the agent's name too: "More about …".
+  const row = page.getByRole("button", { name: new RegExp(await mapOf(page).isVisible() ? `^${name}, ` : name) });
   await expect(row).toBeVisible({ timeout: 30_000 });
   await row.click();
 }

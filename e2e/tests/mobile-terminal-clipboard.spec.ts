@@ -1,6 +1,7 @@
 import { expect, type Page } from "@playwright/test";
 import { test } from "../helpers/fixtures";
-import { createShellSession, login, openSession, waitForBridgeOnline } from "../helpers/app";
+import { backToAgents, createShellSession, login, openSession, waitForBridgeOnline } from "../helpers/app";
+import type { Face } from "../helpers/pq-workspace";
 import { bridgeApiFetch, waitForSessionId } from "../helpers/bridge-api";
 import { UI_BASE_URL } from "../helpers/config";
 
@@ -18,8 +19,8 @@ import { UI_BASE_URL } from "../helpers/config";
  */
 test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
 
-async function openMobileShell(page: Page, holder: { sid?: string }): Promise<void> {
-  await login(page, { face: "classic" });
+async function openMobileShell(page: Page, holder: { sid?: string }, face: Face = "classic"): Promise<void> {
+  await login(page, { face });
   await waitForBridgeOnline(page);
   const name = `mobile-clip-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
@@ -28,11 +29,10 @@ async function openMobileShell(page: Page, holder: { sid?: string }): Promise<vo
   // The UI selects the new session (and flips to the Terminal tab) only when its create call
   // resolves, which also closes the dialog. Wait for that before returning to Workspace.
   await page.getByRole("dialog", { name: "New Session" }).waitFor({ state: "hidden", timeout: 30_000 });
-  // Creating a session switches the phone layout to the Terminal tab, which hides the
-  // session list. Return to the Workspace tab so the row can be selected.
-  await page.getByRole("tab", { name: "Workspace", exact: true }).tap();
+  // Creating a session opens its terminal, which hides the session list. Return to it so the row can be selected.
+  await backToAgents(page, face);
   await openSession(page, name);
-  await expect(page.getByRole("tab", { name: "Terminal", exact: true })).toHaveAttribute("aria-selected", "true");
+  if (face === "classic") await expect(page.getByRole("tab", { name: "Terminal", exact: true })).toHaveAttribute("aria-selected", "true");
   await expect(page.getByRole("button", { name: "Select terminal text to copy" })).toBeVisible({ timeout: 30_000 });
   await expect(page.locator(".xterm-rows").first()).toContainText(/[$%#>]/, { timeout: 30_000 });
 }
@@ -53,12 +53,12 @@ async function tapEnter(page: Page): Promise<void> {
 }
 
 test.describe("mobile terminal clipboard", () => {
-  test("Select opens the copy sheet and Copy all writes the buffer to the clipboard", async ({ page, context }) => {
+  for (const face of ["classic", "map"] as const) test(`Select opens the copy sheet and Copy all writes the buffer to the clipboard: ${face}`, async ({ page, context }) => {
     test.setTimeout(150_000);
     await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: UI_BASE_URL });
     const holder: { sid?: string } = {};
     try {
-      await openMobileShell(page, holder);
+      await openMobileShell(page, holder, face);
       const result = "ftown-copy-42";
       await typeViaKeyBar(page, "echo ftown-copy-$((6*7))");
       await tapEnter(page);
@@ -81,12 +81,12 @@ test.describe("mobile terminal clipboard", () => {
     }
   });
 
-  test("key-bar Paste sends the client clipboard text to the terminal", async ({ page, context }) => {
+  for (const face of ["classic", "map"] as const) test(`key-bar Paste sends the client clipboard text to the terminal: ${face}`, async ({ page, context }) => {
     test.setTimeout(150_000);
     await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: UI_BASE_URL });
     const holder: { sid?: string } = {};
     try {
-      await openMobileShell(page, holder);
+      await openMobileShell(page, holder, face);
       const result = "ftown-paste-56";
       const command = "echo ftown-paste-$((7*8))";
       await page.evaluate((text) => navigator.clipboard.writeText(text), command);

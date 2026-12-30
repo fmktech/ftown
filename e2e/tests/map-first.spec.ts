@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { expect, type Page } from "@playwright/test";
 import { bridgeApiFetch, waitForSessionId } from "../helpers/bridge-api";
 import { test } from "../helpers/fixtures";
-import { controlBroker, controlDirect, terminalRoundTrip, withShells } from "../helpers/pq-transport";
+import { controlBroker, controlDirect, terminalPath, terminalRoundTrip, withShells } from "../helpers/pq-transport";
 import { loginWorkspace } from "../helpers/pq-workspace";
 
 /** The map is the first page: a new person, the change from the page before, and what is typed while the map is on its way. */
@@ -68,7 +68,7 @@ test("the change from the page before: the map comes without an open agent, each
     await page.keyboard.type("echo begun-line");
     await expect.poll(() => screen(0)).toContain("begun-line");
     await broker.disconnect();
-    await expect(bar(page).getByText("Encrypted relay", { exact: true })).toBeHidden();
+    await expect(terminalPath(page, "Encrypted relay")).toBeHidden();
     await page.keyboard.type("-without-a-line");
     await expect.poll(() => page.evaluate(() => Object.keys(localStorage).some(key => key.startsWith("ftown:typed-note:"))), { timeout: 30_000 }).toBe(true);
     // As a release leaves it that knew no word for today's page.
