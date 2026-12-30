@@ -20,7 +20,6 @@ test('a real bridge frees a session that is stored as running without a program'
   const { dataDir } = f.pointer()!, store = new SessionStore(dataDir);
   const ask = async (method: string, path: string, body?: unknown) => {
     const answer = await apiResponse(f.pointer()!, method, `/api/sessions${path}`, body);
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     return { status: answer.status, body: answer.body as any };
   };
   const { session } = (await ask('POST', '', { name: 'solo', projectName: 'P', shellType: 'shell', workingDir: f.root, command: `test -e ${wait} && exec sleep 600; exit 0` })).body;
