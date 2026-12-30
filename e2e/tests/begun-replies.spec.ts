@@ -119,3 +119,34 @@ test(`a question that was closed elsewhere while the page was away: its agent sa
     await openInbox(); await expect(field(page, plumId, plum)).toHaveValue(`half for ${plum}`);
   });
 });
+
+/** A small phone whose keyboard takes the lower half of the screen. */
+test("the line that comes while somebody types at 320 px waits for a pause, and then hides neither the first line nor what was begun", async ({ page }) => {
+  test.setTimeout(240_000); await page.setViewportSize({ width: 320, height: 568 });
+  const name = `Elm ${randomUUID().slice(0, 6)}`, begun = "echo half a command";
+  await withShells([name], async () => {
+    const id = await waitForSessionId(name), closed = await ask(id, "Which harbor?");
+    await login(page, { face: "map" }); await waitForBridgeOnline(page);
+    await page.getByRole("button", { name: /^Inbox, [1-9]/ }).click();
+    await item(page, id).getByRole("button", { name: "Reply", exact: true }).click(); await field(page, id, name).fill("half a reply");
+    const address = page.url(); await page.goto("about:blank");
+    expect((await bridgeApiFetch("POST", `/api/sessions/${id}/attention/resolve`, { body: { eventIds: [closed] } })).status).toBe(200);
+    await page.goto(address); await reconnectDashboard(page, { reload: false }); await waitForBridgeOnline(page);
+    if (!await page.locator(".xterm:visible").isVisible()) await openSession(page, name);
+    await page.setViewportSize({ width: 320, height: 320 });
+    await terminalRoundTrip(page); await page.keyboard.type(begun);
+    const rows = page.locator(".xterm:visible .xterm-rows"), screen = async () => (await page.locator(".xterm:visible").boundingBox())!;
+    await expect(rows).toContainText(begun);
+
+    await expect(strip(page)).toBeVisible({ timeout: 60_000 }); await expect(rows).toContainText(begun);
+    // The terminal has taken its new size: whole rows, all between the line and the end of the page.
+    await expect.poll(async () => {
+      const box = (await strip(page).boundingBox())!, now = await screen(), all = await rows.locator("> div").evaluateAll(list => list.map(row => row.getBoundingClientRect()).map(({ top, bottom }) => ({ top, bottom })));
+      return { below: all[0].top >= box.y + box.height - 1, inside: all.at(-1)!.bottom <= now.y + now.height + 1, page: now.y + now.height <= 321, some: all.length >= 2 };
+    }).toEqual({ below: true, inside: true, page: true, some: true });
+    await page.screenshot({ path: test.info().outputPath("small.png") });
+    // The line has not taken the keyboard, and the command goes on where it was.
+    await page.keyboard.type(" goes on"); await page.keyboard.press("Enter"); await expect(rows).toContainText("half a command goes on");
+    await strip(page).getByRole("button", { name: "Remove" }).click(); await expect(strip(page)).toHaveCount(0);
+  });
+});
