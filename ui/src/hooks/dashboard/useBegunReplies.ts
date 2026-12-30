@@ -25,7 +25,7 @@ const nameOf = ({ bridgeId, sessionId, eventId }: Question) => JSON.stringify([b
  */
 export function useBegunReplies({ client, account, ready, inbox, sendCommand }: {
   client: MessageClient | null; account: string; ready: ReadonlySet<string>; inbox: readonly InboxEntry[]; sendCommand: ReturnType<typeof useBridgeRpc>["sendCommand"];
-}): KeepBegun {
+}): KeepBegun & { /** The computers that have answered this page at least once: a short break of the connection takes nothing away. */ answered: ReadonlySet<string> } {
   const replies = useMemo(() => new BegunReplies(client, account), [client, account]);
   const asked = useRef(new Set<string>()), send = useRef(sendCommand); send.current = sendCommand;
   const open = JSON.stringify(inbox.flatMap(({ session, notice }) => notice.attentionId ? [nameOf({ bridgeId: session.bridgeId, sessionId: session.id, eventId: notice.attentionId })] : []).sort());
@@ -33,15 +33,15 @@ export function useBegunReplies({ client, account, ready, inbox, sendCommand }: 
     const now = new Set(JSON.parse(open) as string[]);
     for (const name of now) {
       asked.current.delete(name);
-      const [bridgeId, sessionId, eventId] = JSON.parse(name) as string[]; replies.open({ bridgeId, sessionId, eventId });
     }
-    const timer = setTimeout(() => {
-      for (const question of replies.questions()) {
+    const ask = (questions: readonly Question[]) => {
+      for (const question of questions) {
         const name = nameOf(question), { bridgeId, sessionId, eventId } = question;
-        if (now.has(name) || asked.current.has(name) || !ready.has(bridgeId)) continue;
+        if (asked.current.has(name) || !ready.has(bridgeId)) continue;
         asked.current.add(name);
         void send.current({ type: "get_session_attention_result", requestId: uuidv4(), payload: { bridgeId, sessionId, eventId } }).catch(() => null).then(result => {
           const data = result?.data as { state?: unknown; eventId?: unknown; code?: unknown; answer?: unknown } | undefined, code = String(data?.code);
+          if (result?.success && data?.state === "open" && data.eventId === eventId) replies.open(question);
           if (!result?.success && code === "session_unavailable") replies.drop(question);
           else if (result?.success ? data?.state === "resolved" && data.eventId === eventId : code === "attention_not_found") {
             const begun = replies.read(question);
@@ -52,8 +52,18 @@ export function useBegunReplies({ client, account, ready, inbox, sendCommand }: 
           else if (!OLDER.has(code)) asked.current.delete(name);
         });
       }
-    }, ASK_AFTER_MS);
-    return () => clearTimeout(timer);
+    };
+    // Marked as closed, but open in the list: that can be an old list, as after a break of the connection. Only the computer knows.
+    const doubted = [...now].map(name => { const [bridgeId, sessionId, eventId] = JSON.parse(name) as string[]; return { bridgeId, sessionId, eventId }; }).filter(question => replies.isClosed(question));
+    const soon = setTimeout(() => ask(doubted), 0), timer = setTimeout(() => ask(replies.questions().filter(question => !now.has(nameOf(question)))), ASK_AFTER_MS);
+    return () => { clearTimeout(soon); clearTimeout(timer); };
   }, [replies, account, ready, open]);
-  return useMemo(() => ({ replies, ready }), [replies, ready]);
+  const once = useRef<{ replies: BegunReplies; ids: ReadonlySet<string> }>({ replies, ids: new Set() });
+  const answered = useMemo(() => {
+    const before = once.current.replies === replies ? once.current.ids : new Set<string>();
+    const ids = [...ready].every(id => before.has(id)) ? before : new Set([...before, ...ready]);
+    once.current = { replies, ids };
+    return ids;
+  }, [replies, ready]);
+  return useMemo(() => ({ replies, ready, answered }), [replies, ready, answered]);
 }

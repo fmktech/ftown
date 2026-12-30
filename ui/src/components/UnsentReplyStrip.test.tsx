@@ -92,6 +92,13 @@ it("stays away while the closed item itself still shows the text, and comes afte
   type("half and more"); await wait(500); view.unmount(); render(page()); press("Copy"); expect(onCopy).toHaveBeenCalledExactlyOnceWith("half and more");
 });
 
+it("stays while an old list shows its question as open again, and goes when the computer says that it is", async () => {
+  mark(ask(), "half"); const view = render(page()); expect(line()).not.toBeNull();
+  view.rerender(page("s", { item: entry() })); expect((screen.getByLabelText("Reply") as HTMLTextAreaElement).value).toBe("half"); await wait(5000); expect(line()).not.toBeNull();
+  view.rerender(page()); await wait(5000); expect(line()).not.toBeNull();
+  view.rerender(page("s", { item: entry() })); act(() => store.open(ask())); expect(line()).toBeNull(); expect((screen.getByLabelText("Reply") as HTMLTextAreaElement).value).toBe("half");
+});
+
 it.each([["the field of the closed item is emptied", () => fireEvent.change(screen.getByLabelText("Reply"), { target: { value: "" } })], ["it was put away or confirmed late", () => store.write(ask(), null)]])("does not come after a reload when %s", async (_, away) => {
   const view = render(page("s", { item: entry() })); fireEvent.change(screen.getByLabelText("Reply"), { target: { value: "half" } }); await wait(500);
   view.rerender(page("s", { item: entry("closed") })); act(() => store.close(ask(), "maybe")); act(() => { away(); }); expect(localStorage).toHaveLength(0);

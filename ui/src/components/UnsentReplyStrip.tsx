@@ -9,7 +9,7 @@ const PAUSE_MS = 3_000;
 
 /**
  * A reply that was begun for a question which was closed elsewhere. One line between the bar and the terminal of its agent, so it covers nothing.
- * `ready`: the computer has answered this page. `lastUse`: when the person last used this terminal. One for each agent: give it a key.
+ * `ready`: the computer has answered this page at least once. `lastUse`: when the person last used this terminal. One for each agent: give it a key.
  */
 export function UnsentReplyStrip({ replies, ready, session: { bridgeId, sessionId }, lastUse, onCopy }: {
   replies: BegunReplies; ready: boolean; session: { bridgeId: string; sessionId: string }; lastUse: () => number; onCopy: (text: string) => void;

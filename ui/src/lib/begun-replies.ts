@@ -123,6 +123,7 @@ export class BegunReplies {
   close(question: Question, how: Closed): void { this.mark(question, how); }
   /** It is open (again). */
   open(question: Question): void { this.mark(question, undefined); }
+  isClosed(question: Question): boolean { const key = this.key(PREFIX, question, question.eventId); return !!key && !!this.stored(key)?.closed; }
   private stored(key: string): StoredReply | null { try { return parse(localStorage.getItem(key)); } catch { return null; } }
   private mark(question: Question, closed: Closed | undefined): void {
     const key = this.key(PREFIX, question, question.eventId), stored = key && this.stored(key);

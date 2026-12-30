@@ -43,9 +43,21 @@ it("the answer that closed the question is the one filled in here: it arrived, n
   }
 });
 
-it("a question that is open here again takes its mark away", async () => {
-  const { later, rerender } = start({ success: true, data: { eventId: "ask", state: "resolved" } }); await later(); expect(closed()).toHaveLength(1);
-  rerender({ ready, inbox: [entry] }); expect(closed()).toEqual([]); expect(stored()).toBe(1);
+it("a list that shows the question open again proves nothing: its computer is asked at once, and only its answer takes the mark away", async () => {
+  const { later, rerender, sendCommand, result } = start({ success: true, data: { eventId: "ask", state: "resolved" } }); await later(); expect(closed()).toHaveLength(1);
+  // An old list, as after a short break of the connection: marked all the time.
+  rerender({ ready, inbox: [entry] }); expect(closed()).toHaveLength(1); await act(() => vi.advanceTimersByTimeAsync(0)); expect(sendCommand).toHaveBeenCalledTimes(2); expect(closed()).toHaveLength(1);
+  rerender({ ready, inbox: [] }); await later(); expect(closed()).toHaveLength(1);
+  // No answer: as it was.
+  sendCommand.mockRejectedValueOnce(new Error("offline")); rerender({ ready, inbox: [entry] }); await later(); expect(closed()).toHaveLength(1); rerender({ ready, inbox: [] });
+  const before = result.current; sendCommand.mockResolvedValue({ success: true, data: { eventId: "ask", state: "open" } }); rerender({ ready: new Set(ready), inbox: [entry] }); await act(() => vi.advanceTimersByTimeAsync(0));
+  expect(closed()).toEqual([]); expect(stored()).toBe(1); expect(before.replies).toBe(result.current.replies);
+});
+
+it("a computer that has answered once counts as known through every break of its connection", () => {
+  const { rerender, result } = start(failed(), { ready: nobody, inbox: [] }); expect([...result.current.answered]).toEqual([]);
+  rerender({ ready, inbox: [] }); expect([...result.current.answered]).toEqual(["birch"]); const first = result.current.answered;
+  rerender({ ready: nobody, inbox: [] }); expect(result.current.answered).toBe(first); expect([...result.current.ready]).toEqual([]);
 });
 
 it.each([["it is open", { success: true, data: { eventId: "ask", state: "open" } }], ["the answer is for another question", { success: true, data: { eventId: "other", state: "resolved" } }], ["it may not be read", failed("permission_denied")],
