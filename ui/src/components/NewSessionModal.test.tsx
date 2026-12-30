@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { NewSessionModal, type SessionDefaults } from "./NewSessionModal";
 import type { Command, CommandResponse, Session } from "@/types";
@@ -616,8 +617,35 @@ it("does not carry the computer of a dropped task into a window for something el
   expect(h.onSubmit).toHaveBeenCalledWith("Plan the work", expect.objectContaining({ projectName: "infra", bridgeId: "a" }));
 });
 
+it("leaves the keyboard in a field somebody is in already, however late the window is ready", () => {
+  vi.useFakeTimers();
+  renderModal();
+  screen.getByLabelText("Project").focus();
+  vi.runAllTimers();
+  expect(document.activeElement).toBe(screen.getByLabelText("Project"));
+});
+
+it("has empty fields and the keyboard from the first moment it stands there", async () => {
+  // Without act(), which would run everything that comes after the drawing.
+  const world = vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", false), place = document.body.appendChild(document.createElement("div")), root = createRoot(place);
+  const show = (isOpen: boolean) => root.render(<NewSessionModal isOpen={isOpen} onClose={vi.fn()} onSubmit={vi.fn()} bridges={bridges} sendCommand={vi.fn(async () => ({ requestId: "r", success: true }))} />);
+  const project = () => place.querySelector<HTMLInputElement>("#ns-project");
+  const next = (there: boolean) => new Promise<unknown[]>(resolve => {
+    const watch = new MutationObserver(() => { if (!!project() === there) { watch.disconnect(); resolve([project()?.value, document.activeElement?.id]); } });
+    watch.observe(place, { childList: true, subtree: true });
+  });
+  try {
+    let drawn = next(true); show(true); expect(await drawn).toEqual(["", "ns-task"]);
+    fireEvent.change(project()!, { target: { value: "E2E" } }); // typed at once: the opening must not clear it any more
+    await vi.waitFor(() => expect(project()!.value).toBe("E2E"));
+    drawn = next(false); show(false); await drawn;
+    drawn = next(true); show(true); expect(await drawn).toEqual(["", "ns-task"]);
+  } finally { root.unmount(); place.remove(); world.unstubAllGlobals(); }
+});
+
 it("gives the focus back to the task after a failed start", async () => {
-  const onSubmit = vi.fn(async () => { throw new Error("The computer did not answer in time."); });
+  // A browser takes the keyboard from a button that is switched off; jsdom leaves it there.
+  const onSubmit = vi.fn(async () => { (document.activeElement as HTMLElement).blur(); throw new Error("The computer did not answer in time."); });
   render(<NewSessionModal isOpen onClose={vi.fn()} onSubmit={onSubmit} defaults={{ projectName: "P", shellType: "shell" }} bridges={bridges} sendCommand={vi.fn(async () => ({ requestId: "r", success: true }))} />);
   fireEvent.change(task(), { target: { value: "npm test" } });
   create().focus();
