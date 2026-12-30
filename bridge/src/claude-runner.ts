@@ -17,6 +17,7 @@ import {
   killTmuxSession,
   readAndClearExitCode,
   takeTmuxEnd,
+  tmuxNotRun,
   tmuxRunName,
   tmuxSessionName,
 } from './tmux.js';
@@ -475,7 +476,7 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
       });
     } catch (err) {
       if (this.generations.get(sessionId) !== generation) return;
-      const said = tmuxRefusal(err), gone = await (this.dependencies.endRefusedStart ?? endRefusedStart)(sessionId).catch(() => false);
+      const said = tmuxRefusal(err), gone = tmuxNotRun(err) || await (this.dependencies.endRefusedStart ?? endRefusedStart)(sessionId).catch(() => false);
       if (this.generations.get(sessionId) !== generation) return;
       const wasStopping = generation.stopping;
       this.startsBegun.delete(sessionId);
