@@ -2761,7 +2761,7 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
       }
 
       await this.store.clearTerminalLog(sessionId);
-      this.terminalManager?.destroy(sessionId);
+      this.terminalManager?.clear(sessionId);
 
       jsonResponse(res, 200, { cleared: true });
       return;

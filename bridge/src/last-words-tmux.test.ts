@@ -225,6 +225,31 @@ for (const [why, answers, answer, words, times] of [
   assert.equal(existsSync(join(tmpdir(), `ftown-env-${id}`)), false);
 });
 
+for (const file of ['/bin/sh', '/bin/bash']) test(`a program does not start without its own environment: ${file}`, { ...options, skip: options.skip || (existsSync(file) ? false : `${file} is not there`) }, async t => {
+  const own = await tmuxOfItsOwn(t), { root, id } = own, tmux = execFileSync('/bin/sh', ['-c', 'command -v tmux'], { encoding: 'utf8' }).trim();
+  __setSessionShellResolverForTest(() => ({ file, kind: 'bash' })); t.after(() => __resetSessionShellResolverForTest());
+  // As after a start that tmux refused although it had begun: the file with the environment is taken away before the program reads it.
+  await writeFile(join(root, 'tmux'), `#!/bin/sh\ncase "$*" in *new-session*) rm -- '${tmpdir()}/ftown-env-${id}' ;; esac\nexec '${tmux}' "$@"\n`, { mode: 0o755 });
+  const b = own.bridge({ createTmuxSession: o => createTmuxSession({ ...o, env: { ...o.env, PATH: `${root}:${o.env.PATH}` } }) });
+  b.run(`echo started >> '${root}/started'`);
+  assert.match((await b.ended())[0], /^Process exited with code [1-9]/);
+  assert.equal(existsSync(join(root, 'started')), false);
+});
+
+// On macOS /bin/sh is bash too, and called so it ends at a variable that it refuses, before anything of ftown can say more.
+const shIsBash = existsSync('/bin/sh') && execFileSync('/bin/sh', ['-c', 'echo "$BASH_VERSION"'], { encoding: 'utf8' }).trim() !== '';
+for (const file of shIsBash ? ['/bin/bash'] : ['/bin/sh', '/bin/bash']) test(`a variable that the shell does not let be set stops no start: ${file}`, { ...options, skip: options.skip || (existsSync(file) ? false : `${file} is not there`) }, async t => {
+  const { bridge, root } = await tmuxOfItsOwn(t);
+  __setSessionShellResolverForTest(() => ({ file, kind: 'bash' })); t.after(() => __resetSessionShellResolverForTest());
+  // Some people export UID for docker. bash refuses it, wherever it stands.
+  // The server runs already, as it does on a computer: bash says nothing against a variable that it got from the server.
+  execFileSync('tmux', ['-L', 'ftown', '-f', '/dev/null', 'new-session', '-d', '-s', 'before', 'exec sleep 600']);
+  const b = bridge({ createTmuxSession: o => createTmuxSession({ ...o, env: { UID: '502', ...o.env, MARK: 'its own', EUID: '502' } }) });
+  b.run(`echo "$MARK, \${__ftown_env_read-not told}" > '${root}/started'; exit 3`);
+  assert.deepEqual(await b.ended(), ['Process exited with code 3']);
+  assert.equal(readFileSync(join(root, 'started'), 'utf8'), 'its own, not told\n');
+});
+
 test('Ctrl-Z does not stop a program that is not in a shell with jobs, Ctrl-C ends it', options, async t => {
   const { bridge, id } = await tmuxOfItsOwn(t), b = bridge();
   b.run('echo READY; while read -r line; do echo "got $line."; done');

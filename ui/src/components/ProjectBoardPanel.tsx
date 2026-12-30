@@ -39,6 +39,8 @@ type Props = {
   onLaunch?: (ticketId: string) => void;
   onOpenSession?: (sessionId: string) => void;
   close: () => void;
+  /** Asked once when the board is here: not when somebody is busy at another place by then. */
+  takesKeyboard?: () => boolean;
 };
 
 function parseBoard(value: unknown, project: Project): Board | null {
@@ -69,7 +71,7 @@ export function ProjectBoardPanel(props: Props) {
   return <ProjectBoard key={storageKey} {...props} storageKey={storageKey} />;
 }
 
-function ProjectBoard({ project, start, onRead, online, connection = 0, unavailableMessage = "Home computer offline", send, sessions, attentionIds, bridgeNames, onOpenUpdates, onLaunch, onOpenSession, storageKey, close }: Props & { storageKey: string }) {
+function ProjectBoard({ project, start, onRead, online, connection = 0, unavailableMessage = "Home computer offline", send, sessions, attentionIds, bridgeNames, onOpenUpdates, onLaunch, onOpenSession, storageKey, close, takesKeyboard }: Props & { storageKey: string }) {
   const panel = useRef<HTMLElement>(null);
   const [cached, setCached] = useState(() => readCache(storageKey, project));
   const [fresh, setFresh] = useState(false);
@@ -160,7 +162,7 @@ function ProjectBoard({ project, start, onRead, online, connection = 0, unavaila
   const waiting = useRef(new Set<() => void>());
   useEffect(() => { for (const call of [...waiting.current]) call(); }, [online, connection]);
   useEffect(() => {
-    panel.current?.focus();
+    if (takesKeyboard?.() ?? true) panel.current?.focus();
     mounted.current = true;
 
     const calls = waiting.current;
