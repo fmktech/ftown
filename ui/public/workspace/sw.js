@@ -125,7 +125,8 @@ async function cacheShell() {
 }
 /**
  * The map is the first page, but the HTML does not name its files. So that it also opens at a first start without internet, they are saved
- * after the page: an extra with a limit, whose failure or slowness neither spoils the saved page nor holds up the new version.
+ * after the page: an extra whose failure does not spoil the saved page, and which holds up the new version by at most 5 s. If the browser ends
+ * the worker meanwhile, the map is missing here until the page has loaded it itself once.
  */
 async function saveMap(html) {
   try {

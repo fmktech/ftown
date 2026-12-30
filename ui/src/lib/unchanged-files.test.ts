@@ -16,7 +16,7 @@ type Kept = { body: ArrayBuffer; type: string };
 
 /** A browser with its stores and its own copies, and a host that keeps the files of every version under the ending of that version, as the hosted one does. */
 function device() {
-  const host = new Map<string, { body: string; type: string }>(), own = new Map<string, { body: string; type: string }>(), stores = new Map<string, Map<string, Kept>>(), line: string[] = [], fault = { put: '', hangs: '' }, limit = { reached: () => {} };
+  const host = new Map<string, { body: string; type: string }>(), own = new Map<string, { body: string; type: string }>(), stores = new Map<string, Map<string, Kept>>(), line: string[] = [], fault = { put: '', hangs: '', half: false }, limit = { reached: () => {} };
   /** The worker's limits end when the test says so. */
   const limits = { timeout: () => { const control = new AbortController(); limit.reached = () => control.abort(); return control.signal; } };
   const address = (value: string | Request) => new URL(typeof value === 'string' ? value : value.url, origin).href;
@@ -24,7 +24,8 @@ function device() {
   const fetch = async (value: Request, init?: { signal?: AbortSignal }) => {
     const url = new URL(address(value)), name = url.pathname + url.search, copy = own.get(name);
     if (copy && (value.cache === 'force-cache' || value.cache === 'default' && name.startsWith('/_next/'))) return answer(copy);
-    line.push(name); if (fault.hangs && name.includes(fault.hangs)) return new Promise<Response>((_, reject) => init?.signal?.addEventListener('abort', () => reject(new Error('Too slow')))); const file = host.get(name); if (!file) throw new TypeError('Offline');
+    line.push(name); if (fault.hangs && name.includes(fault.hangs) && fault.half) return new Response(new ReadableStream({ start(body) { body.enqueue(new Uint8Array(3)); init?.signal?.addEventListener('abort', () => body.error(new Error('Too slow'))); } }), { headers: { 'content-type': 'application/javascript' } });
+    if (fault.hangs && name.includes(fault.hangs)) return new Promise<Response>((_, reject) => init?.signal?.addEventListener('abort', () => reject(new Error('Too slow')))); const file = host.get(name); if (!file) throw new TypeError('Offline');
     if (name.startsWith('/_next/')) own.set(name, file);
     return answer(file);
   };
@@ -130,10 +131,10 @@ it('the map is saved with a new version although no older one has it, and opens 
   expect(await open(two, 'two')).toEqual([same, page('two'), map]);
 });
 
-it('a map that never ends does not hold up the new version', async () => {
-  const d = device(); d.release('two', { extra: true }); d.fault.hangs = map; const saving = d.worker('two').save();
+it.each(['before its first byte', 'in its middle'])('a map that hangs %s holds up the new version only until the limit', async where => {
+  const d = device(); d.release('two', { extra: true }); d.fault.hangs = map; d.fault.half = where === 'in its middle'; const saving = d.worker('two').save();
   await vi.waitFor(() => expect(d.line).toContain(map + '?dpl=two')); expect(d.text('two', shell)).toContain('content="two"');
-  let saved = false; void saving.then(() => { saved = true; }); d.limit.reached(); await new Promise(done => setImmediate(done)); expect(saved).toBe(true); expect([...d.stores.get(SAVED)!.keys()].some(name => name.includes(map))).toBe(false);
+  let saved = false; void saving.then(() => { saved = true; }); d.limit.reached(); await new Promise(done => setImmediate(done)); expect(saved).toBe(true); for (const name of [same, page('two')]) expect(d.text('two', name + '?dpl=two')).toBe(name); expect([...d.stores.get(SAVED)!.keys()].some(name => name.includes(map))).toBe(false);
 });
 
 it.each(['other content', 'no file', 'no room'])('with %s for the map the page is saved without it, and the page itself can bring it later', async what => {
