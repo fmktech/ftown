@@ -61,7 +61,7 @@ async function bench(t: TestContext) {
   return {
     /** The monitor looks a moment after output, and only then. */
     look: async () => { for (const id of heard) await monitor.flush(id); heard.clear(); },
-    setBefore: (next: typeof before) => { before = next; }, queued, shown, notices, titles, mail, store, bringBack: (over: boolean) => { broughtBack = over; }, runner, pump, controller, factory, fault, hook, programs, told, stored, dir,
+    setBefore: (next: typeof before) => { before = next; }, queued, shown, notices, titles, mail, store, bringBack: (over: boolean) => { broughtBack = over; }, runner, pump, monitor, controller, factory, fault, hook, programs, told, stored, dir,
     tmux: (state: ProgramState) => { says = state; }, later: (ms: number) => { clock += ms; },
     session: async (id = 's') => (await store.loadSession(id))!, sessions: () => store.listSessions(),
     log: async (id = 's') => { pump.flush(id); return store.loadTerminalTail(id, 1000); },
@@ -79,6 +79,8 @@ test('after a failed start the session is stopped, says why, and Rerun works at 
   assert.equal(b.runner.mayHaveProgram('s'), false);
   assert.deepEqual([session.block?.reason, session.block?.start, session.block?.screenTail], ['crashed', { failed: true }, ''], 'map and list say it');
   assert.deepEqual([b.notices, b.mail], [[], []], 'who pressed Rerun knows it already');
+  await b.monitor.settle('s', { kind: 'error', message: words });
+  assert.deepEqual([b.notices, b.mail], [[], []], 'nor does a later look at the session tell it');
   b.fault.start = false;
   assert.equal((await b.controller.retry('s')).ok, true);
   assert.deepEqual([(await b.session()).status, (await b.session()).lastError, b.programs.length], ['running', undefined, 1]);
