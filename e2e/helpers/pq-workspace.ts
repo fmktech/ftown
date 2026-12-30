@@ -111,8 +111,9 @@ export async function loginWorkspace(
   await unlockBridge(page, labels[first], button(page, "Computers").or(map));
   if (options.bridge) return;
 
-  if (await map.isVisible()) await button(page, "Menu").click();
-  await button(page, "Computers").click();
+  // The map's menu says beside the name how many of them are connected.
+  if (await map.isVisible()) { await button(page, "Menu").click(); await page.getByRole("dialog", { name: "Menu" }).getByRole("button", { name: /^Computers/ }).click(); }
+  else await button(page, "Computers").click();
   const member = page.getByRole("region", { name: labels.member, exact: true });
   await expect(member.getByText("Online", { exact: true })).toBeVisible({ timeout: 30_000 });
   await button(page, "Close computers").click();
