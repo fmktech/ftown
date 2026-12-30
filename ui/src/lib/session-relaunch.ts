@@ -6,3 +6,6 @@ export function getSessionRelaunchLabel(status: SessionStatus): 'Rerun' | 'Retry
   if (status === 'error') return 'Retry';
   return null;
 }
+
+/** Rerun was pressed and goes as soon as the computer has answered Stop. */
+export const WAITS_FOR_STOP = 'Waiting for the answer to Stop';

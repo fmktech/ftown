@@ -125,3 +125,11 @@ it('moves up when the on-screen keyboard leaves no room under the button', () =>
     expect([panel.style.top, panel.style.maxHeight]).toEqual(['22px', '160px']);
   } finally { vi.unstubAllGlobals(); }
 });
+
+it('Rerun says that it waits for the answer to Stop, and stays the same button with the focus', () => {
+  const show = (relaunchWaits: boolean) => <><SessionHeaderActions {...base} relaunchLabel="Rerun" relaunchWaits={relaunchWaits} hasPreview={false} previewOpen={false} {...handlers()} />
+    <SessionBarMenu {...base} relaunchLabel="Rerun" relaunchWaits={relaunchWaits} hasPreview={false} previewOpen={false} details={[]} {...handlers()} /></>;
+  const { rerender } = render(show(false)), button = screen.getByRole('button', { name: 'Rerun' }); button.focus();
+  rerender(show(true)); expect(screen.getByRole('button', { name: 'Rerun. Waiting for the answer to Stop' })).toBe(button); expect(document.activeElement).toBe(button);
+  fireEvent.click(trigger()); expect(itemNames()).toEqual(['Waiting for the answer to Stop']);
+});
