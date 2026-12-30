@@ -32,7 +32,9 @@ test('a call is refused when tmux would take its default place', { skip: windows
 test('every way to start a program is watched, before anything starts', { skip: windows }, async () => {
   const env = { PATH: process.env.PATH };
   for (const start of [() => execFileSync('tmux', list, { env }), () => spawnSync('/usr/bin/tmux', list, { env }), () => spawn('tmux', list, { env }), () => execFile('tmux', list, { env })]) assert.throws(start, REFUSED);
-  await assert.rejects(promisify(execFile)('tmux', list, { env }), REFUSED);
+  let refused!: Promise<unknown>;
+  assert.doesNotThrow(() => { refused = promisify(execFile)('tmux', list, { env }); }, 'as a program that cannot be started: the promise is rejected');
+  await assert.rejects(refused, REFUSED);
   // As it happened: the folder is in the environment of the test, but not in that of the call.
   await assert.rejects(createTmuxSession({ sessionId: 'guard', command: 'true', cwd: tmpdir(), cols: 80, rows: 24, env: {} }), REFUSED);
 });
@@ -40,6 +42,10 @@ test('every way to start a program is watched, before anything starts', { skip: 
 test('other programs are started as always', { skip: windows }, async () => {
   const args = ['-c', 'printf out; printf err >&2'];
   assert.deepEqual(await promisify(execFile)('sh', args), { stdout: 'out', stderr: 'err' });
+  // The promise has the program on it, so that it can be written to.
+  const reads = promisify(execFile)('sh', ['-c', 'read a; echo "got $a"'], { timeout: 10_000 });
+  reads.child.stdin!.end('one\n');
+  assert.deepEqual(await reads, { stdout: 'got one\n', stderr: '' });
   assert.equal(String(execFileSync('sh', args, { stdio: ['ignore', 'pipe', 'ignore'] })), 'out');
   const both = spawnSync('sh', args); assert.deepEqual([String(both.stdout), String(both.stderr)], ['out', 'err']);
   assert.deepEqual(await new Promise(resolve => execFile('sh', args, (error, out, err) => resolve([error, out, err]))), [null, 'out', 'err']);
