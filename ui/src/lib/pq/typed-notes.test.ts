@@ -6,7 +6,8 @@ import type { DirectMessage, MissedInputView, TerminalDataHandlers, TerminalInpu
 import { KEEP_MS } from '../direct-transport/input-writer';
 import { PeerInputs } from '../direct-transport/peer-inputs';
 import { clearAccount } from '../account-storage';
-import { NOTE_AFTER_MS, NOTE_KEPT_MS } from './typed-notes';
+import { KEPT_MS } from '../kept-for-a-day';
+import { NOTE_AFTER_MS } from './typed-notes';
 import { NOTICE_MIN_MS } from './input-notices';
 import { WorkspaceTerminalTransport } from './workspace-terminal-transport';
 
@@ -166,11 +167,11 @@ it('a second reload says the same, x ends it, and so does a day', async () => {
   page = await opened(); expect(page.missed).toEqual(said); expect(page.connect().attaches).toHaveLength(1);
   page.line!.both(); page.type('ok'); page.line!.both(); await tick(60_000); expect(page.missed).toEqual(said);
   page.router.dismissMissedInput(S); expect(page.missed).toBeNull(); expect(notes()).toEqual([]);
-  await page.gone(); await (await typing('make', 1)).gone(); page = await opened(); expect(page.missed).not.toBeNull(); await tick(NOTE_KEPT_MS); expect(page.missed).toBeNull(); expect(notes()).toEqual([]);
+  await page.gone(); await (await typing('make', 1)).gone(); page = await opened(); expect(page.missed).not.toBeNull(); await tick(KEPT_MS); expect(page.missed).toBeNull(); expect(notes()).toEqual([]);
 });
 
-it('a note that is too old, from the future or not readable is gone when a page opens', async () => {
-  for (const at of [Date.now() - NOTE_KEPT_MS, Date.now() + 60_000]) localStorage.setItem(`ftown:typed-note:v1:${W}:${at}`, JSON.stringify({ b: B, s: S, at, n: 0, runs: [], unsent: 3, maybe: 0 }));
+it('a note that is too old, from far in the future or not readable is gone when a page opens', async () => {
+  for (const at of [Date.now() - KEPT_MS, Date.now() + 5 * 60_000 + 1]) localStorage.setItem(`ftown:typed-note:v1:${W}:${at}`, JSON.stringify({ b: B, s: S, at, n: 0, runs: [], unsent: 3, maybe: 0 }));
   localStorage.setItem(`ftown:typed-note:v1:${W}:x`, '{'); const page = await opened(); expect([page.missed, notes()]).toEqual([null, []]);
 });
 
@@ -182,9 +183,14 @@ it('another tab says nothing while the tab still lives, and only one tab tells i
   first.close(); await tick(); second.close(); await tick(); second.open(); await tick(); expect(second.missed?.characters).toBe(4);
 });
 
-it('a note is gone too when the clock was set back', async () => {
+it.each([80, 5 * 60_000])('a clock that is set back by %i ms between the note and the reload loses nothing', async back => {
+  await (await typing('ls -la', 0)).gone(); vi.setSystemTime(Date.now() - back);
+  const page = await opened(); expect(page.missed).toMatchObject({ characters: 6 }); await tick(1_000); expect(page.missed).toMatchObject({ characters: 6 });
+});
+
+it('a note is gone too when the clock was set back by more', async () => {
   await (await typing('make', 1)).gone(); const page = await opened(); expect(page.missed).not.toBeNull();
-  vi.setSystemTime(Date.now() - 60_000); page.close(); page.open(); await tick(); expect([page.missed, notes()]).toEqual([null, []]);
+  vi.setSystemTime(Date.now() - 6 * 60_000); page.close(); page.open(); await tick(); expect([page.missed, notes()]).toEqual([null, []]);
 });
 
 it('sends an old computer no question, also when the note could be taken only later', async () => {

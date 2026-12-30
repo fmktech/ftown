@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { BEGUN_KEPT_MS, BegunReplies, sweepBegun, type Question } from "./begun-replies";
+import { BegunReplies, sweepBegun, type Question } from "./begun-replies";
 import { clearAccount } from "./account-storage";
+import { KEPT_MS } from "./kept-for-a-day";
 import type { MessageClient } from "./message-client";
 import { queueSessionReply, unconfirmedReply } from "./session-reply";
 
@@ -34,7 +35,7 @@ it("shows nothing without the permission to read, and keeps it for its day", () 
 
 it("keeps a text for a day, and removes what is older at every start, for all accounts", async () => {
   page().write(birch, reply("half")); page("other-owner").write(birch, reply("theirs")); localStorage.setItem("ftown:begun:v1:owner:broken", "{"); localStorage.setItem("ftown:projects:owner", "[]");
-  vi.advanceTimersByTime(BEGUN_KEPT_MS - 1); sweepBegun(); expect(page().read(birch)).toEqual(reply("half")); expect(localStorage).toHaveLength(3);
+  vi.advanceTimersByTime(KEPT_MS - 1); sweepBegun(); expect(page().read(birch)).toEqual(reply("half")); expect(localStorage).toHaveLength(3);
   vi.advanceTimersByTime(1); expect(page().read(birch)).toBeNull();
   vi.resetModules(); await import("./begun-replies"); expect(Object.keys(localStorage)).toEqual(["ftown:projects:owner"]);
 });
@@ -57,7 +58,7 @@ it("a message to an agent has a store of its own, with the same rules", () => {
   expect(Object.keys(localStorage).filter(key => key.startsWith("ftown:begun:v1:"))).toHaveLength(1);
   page("other-owner").writeMessage(session, message); clearAccount("owner"); expect(localStorage).toHaveLength(1); expect(page("other-owner").readMessage(session)).toEqual(message);
   page().writeMessage(session, message); at.key = "key-2"; expect(page().readMessage(session)).toBeNull(); page().questions(); expect(localStorage).toHaveLength(1);
-  vi.advanceTimersByTime(BEGUN_KEPT_MS); sweepBegun(); expect(localStorage).toHaveLength(0);
+  vi.advanceTimersByTime(KEPT_MS); sweepBegun(); expect(localStorage).toHaveLength(0);
 });
 
 it("texts of both kinds count together, the oldest goes", () => {
@@ -99,7 +100,7 @@ it("a reply whose answer never came keeps its id over the end of the app, for ex
   expect(later.unconfirmedReply("owner", entry, "yes")).toBe("same id"); expect(later.unconfirmedReply("owner", entry, "yes!")).toBeNull(); expect(later.unconfirmedReply("owner", entry, "")).toBeNull();
   const again = async (text: string) => { await later.queueSessionReply(silent as never, "owner", entry, text).catch(() => {}); return ids.at(-1); }, first = ids[0];
   expect(first).toBeTruthy(); expect(await again("yes!")).not.toBe(first); expect(await again("yes")).toBe(first);
-  sessionStorage.clear(); vi.advanceTimersByTime(BEGUN_KEPT_MS); vi.resetModules(); await import("./begun-replies"); expect(localStorage).toHaveLength(0);
+  sessionStorage.clear(); vi.advanceTimersByTime(KEPT_MS); vi.resetModules(); await import("./begun-replies"); expect(localStorage).toHaveLength(0);
 });
 
 it("keeps the reply's id in this tab when the lasting storage is full", async () => {
