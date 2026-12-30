@@ -1,4 +1,5 @@
 import type { EarlierWriters, MissedInputView } from '../direct-transport/contract';
+import { KEPT_MS, stillKept } from '../kept-for-a-day';
 
 /**
  * How much typed input has not arrived, kept in this browser for the time after a reload. Only counts of characters, never the text: it can be a
@@ -9,7 +10,6 @@ const lockName = (key: string) => 'ftown.typed-note.' + key.slice(PREFIX.length)
 /** Input that is confirmed sooner leaves no note. */
 export const NOTE_AFTER_MS = 2_000;
 const LOOK_MS = 1_000;
-export const NOTE_KEPT_MS = 24 * 60 * 60_000;
 /** Right after a reload the old page can still hold its lock. */
 const CLAIM_AGAIN_MS = 250;
 const CLAIM_TRIES = 20;
@@ -42,13 +42,13 @@ function keys(prefix: string): string[] {
 }
 
 const count = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
-/** Null: not a note, or too old. A time in the future counts as old. */
+/** Null: not a note, or too old. */
 function read(key: string): Note | null {
   try {
     const note = JSON.parse(get(key) ?? 'null') as Note | null;
     if (!note || typeof note.b !== 'string' || typeof note.s !== 'string' || ![note.at, note.n, note.unsent, note.maybe, note.asked ?? 0].every(count)) return null;
     if (!Array.isArray(note.runs) || !note.runs.every(run => Array.isArray(run) && run.length === 3 && run.every(count))) return null;
-    return Date.now() < note.at || Date.now() - note.at >= NOTE_KEPT_MS ? null : note;
+    return stillKept(note.at) ? note : null;
   } catch { return null; }
 }
 
@@ -205,11 +205,11 @@ export class EarlierNotes implements EarlierWriters {
   /** Also what is too old by now goes. */
   tell(): void {
     clearTimeout(this.expiry);
-    for (const claim of [...this.claims.values()]) if (Date.now() < claim.note.at || Date.now() - claim.note.at >= NOTE_KEPT_MS) this.drop(claim);
+    for (const claim of [...this.claims.values()]) if (!stillKept(claim.note.at)) this.drop(claim);
     const notes = [...this.claims.values()].map(({ note }) => note);
     if (!notes.length) { this.changed(null); return; }
     const at = Math.min(...notes.map(note => note.at));
-    this.expiry = setTimeout(() => this.tell(), at + NOTE_KEPT_MS - Date.now());
+    this.expiry = setTimeout(() => this.tell(), at + KEPT_MS - Date.now());
     this.changed({
       state: notes.some(note => !note.done) ? 'asking' : notes.some(note => note.maybe) ? 'unsure' : 'missing', at,
       characters: notes.reduce((sum, note) => sum + note.unsent + note.maybe + note.runs.reduce((all, [, inputs, characters]) => all + inputs * characters, 0), 0),

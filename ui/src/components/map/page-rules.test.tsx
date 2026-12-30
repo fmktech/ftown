@@ -64,7 +64,7 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); Reflec
 
 function page(account: string | null = null, computers?: never[], word: string | null = "true") {
   if (word === null) localStorage.removeItem(`ftown:map2:${account ?? "user"}`); else localStorage.setItem(`ftown:map2:${account ?? "user"}`, word);
-  const client = { securityRuntime: { ownerId: "00000000-0000-4000-8000-000000000001", state: (bridgeId: string) => ({ bridgeId, status: "ready", endpoint: null }), snapshot: () => [], onChange: () => () => {}, bridge: () => ({ permissions: ["read", "control"] }), identity: { endpoint: { id: "browser" } } } } as unknown as MessageClient;
+  const client = { securityRuntime: { ownerId: "00000000-0000-4000-8000-000000000001", state: (bridgeId: string) => ({ bridgeId, status: "ready", endpoint: null }), snapshot: () => [], onChange: () => () => {}, bridge: () => ({ permissions: ["read", "control"], endpoint: { id: "bridge-key" } }), identity: { endpoint: { id: "browser" } } } } as unknown as MessageClient;
   const at = () => <Dashboard client={client} connectionStatus="connected" connectionError={null} userId="user" token="test" centrifugoUrl="ws://localhost" transport={null} onDisconnect={() => {}} localMode={false} accountId={account} workspaceComputers={computers} />;
   const view = render(at());
   return { again: () => view.rerender(at()) };
@@ -104,6 +104,18 @@ it("has one inbox over a terminal too, and the notification settings once", asyn
   expect(settings()).toHaveLength(1);
   fireEvent.click(screen.getByRole("button", { name: "1 other agent waits for you" }));
   expect.soft(inboxes()).toHaveLength(1); expect.soft(settings()).toHaveLength(1);
+});
+
+it.each([["wide", true], ["phone", false]])("a reply that was begun is there again after a reload, and nothing unfolds for it (%s)", async (_, desktop) => {
+  vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: desktop, addEventListener() {}, removeEventListener() {} })));
+  state.sessions = [agent("boss", "Boss"), agent("oak", "Oak")]; state.activity = new Map([["boss", asks("ask-1", { message: "Which port?" })], ["oak", asks("ask-2", { message: "Which tree?" })]]);
+  const field = () => document.querySelector<HTMLTextAreaElement>(".m2 .m2-band-panel textarea"), show = async () => fireEvent.click(await screen.findByRole("button", { name: "Show" }));
+  page(); fireEvent.click(await onMap(BOSS)); await show(); if (!field()) fireEvent.click(screen.getByRole("button", { name: "Reply" })); fireEvent.change(field()!, { target: { value: "half" } });
+  cleanup(); window.history.replaceState(null, "", "/dashboard"); page(); await onMap(BOSS);
+  expect(covered()).toBe(true); expect(screen.queryByRole("dialog")).toBeNull();
+  fireEvent.click(await onMap(/^Oak, /)); await show(); expect(field()?.value ?? "").toBe(""); fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  act(() => window.history.back()); await waitFor(() => expect(covered()).toBe(true)); fireEvent.click(await onMap(BOSS));
+  expect((await screen.findByRole("button", { name: "Show" })).getAttribute("aria-expanded")).toBe("false"); await show(); expect(field()!.value).toBe("half"); expect(document.activeElement).not.toBe(field());
 });
 
 it("asks for the usage of an agent only while its terminal is seen", async () => {

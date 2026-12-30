@@ -120,7 +120,7 @@ export function LocalDashboard({ workspacePeer, onWorkspaceDisconnect }: { works
     userId={runtime.client.boot.userId} token={""} centrifugoUrl={""} transport={runtime.transport} onDisconnect={onWorkspaceDisconnect ?? (() => setAsking(true))}
     leaveLabel={onWorkspaceDisconnect ? undefined : "Disconnect and clear saved data"} localMode />
     {asking && <ClearSavedDialog title="Disconnect and clear saved data?" onConfirm={clearAndLeave} onClose={() => setAsking(false)}
-      text="Boards, project lists and sessions that this browser saved for all computers opened on this page. The computer still knows this browser." />}
+      text="Boards, project lists, sessions and replies not sent yet that this browser saved for all computers opened on this page. The computer still knows this browser." />}
   </>;
   if (workspacePeer) return <main className="flex min-h-dvh items-center justify-center p-4">
     <section className="w-full max-w-md space-y-4 rounded-xl border border-[var(--border-muted)] bg-[var(--bg-surface)] p-6">

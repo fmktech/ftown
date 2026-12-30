@@ -193,3 +193,13 @@ it("moving into a board project sends its project ID with the name", () => {
   fireEvent.click(dialog.getByRole("button", { name: "Move" }));
   expect(move).toHaveBeenCalledWith(session, "App", false, "proj-app");
 });
+
+it("offers Stop only for an agent that runs, and Remove for every one", () => {
+  const base: Session = { id: "a", bridgeId: "desk", name: "Agent", status: "running", createdAt: "", updatedAt: "" };
+  for (const [status, entries] of [["running", ["Stop", "Remove"]], ["completed", ["Remove"]]] as const) {
+    const view = render(<SessionList sessions={[{ ...base, status }]} selectedSessionId={null} onSelectSession={vi.fn()} onStopSession={vi.fn()} onRemoveSession={vi.fn()} />);
+    fireEvent.keyDown(screen.getByLabelText("Session actions"), { key: "Enter" });
+    expect(screen.getAllByRole("menuitem").map(item => item.textContent).filter(name => name === "Stop" || name === "Remove")).toEqual(entries);
+    view.unmount();
+  }
+});

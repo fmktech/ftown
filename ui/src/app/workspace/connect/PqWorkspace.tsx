@@ -416,7 +416,7 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
           <p>Removing this local device key requires a new invitation and writer approval to reconnect.</p>
           <button disabled={busy} className="btn-ghost min-h-11" onClick={() => setLeaving(true)}>Remove local enrollment</button>
           {leaving && <ClearSavedDialog title="Remove this installation’s key for the selected workspace?" onClose={() => setLeaving(false)}
-            text="Also clears the boards, project lists and sessions that this browser saved for the workspace."
+            text="Also clears the boards, project lists, sessions and replies not sent yet that this browser saved for the workspace."
             onConfirm={shared => { setLeaving(false); void run(async () => { await deleteDevice(device.workspaceId, shared); location.replace(location.pathname); }); }} />}
           <CopyStartDetails />
         </details>}
