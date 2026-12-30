@@ -42,6 +42,8 @@ function harness(options: {
   scanStagedSecrets?: SessionHandoffDeps['scanStagedSecrets'];
   routing?: SessionHandoffDeps['routing'];
   archive?: (id: string) => Promise<void>;
+  /** What others do before this one's turn in the queue of a session. */
+  before?: (id: string, sessions: Map<string, Session>) => void;
   stop?: (id: string) => Promise<void>;
   healthy?: (id: string) => Promise<boolean>;
 } = {}) {
@@ -58,6 +60,7 @@ function harness(options: {
     },
     saveSession: async (next) => { sessions.set(next.id, structuredClone(next)); },
     publishSession: async () => {},
+    withSession: async (id, task) => { events.push(`queue ${id}`); options.before?.(id, sessions); await task(); },
     createSession: async (input) => {
       events.push('create');
       created.push(input);
@@ -304,7 +307,7 @@ test('handoff stops the old writer before creating and waits for replacement hea
   const h = harness();
   h.sessions.set('old', session({ id: 'old', workingDir: undefined }));
   await handoffSession(h.deps, 'old', { shellType: 'shell' });
-  assert.deepEqual(h.events, ['stop', 'create', 'healthy', 'archive']);
+  assert.deepEqual(h.events, ['stop', 'create', 'healthy', 'queue old', 'queue new-session', 'archive']);
 });
 
 test('session health waits for the asynchronous process attach after record creation', async () => {
@@ -394,6 +397,43 @@ test('a routing failure keeps the current harness', async () => {
   assert.equal(result.session.shellType, 'opencode');
   assert.equal(result.session.model, 'kept');
   assert.match(h.created[0].prompt ?? '', /no commit: session has no working directory/);
+});
+
+const WORK = { pullRequestUrl: 'https://github.com/owner/repo/pull/9', pullRequestLinkId: 'link-1', worktree: { repoRoot: '/repo', path: '/wt', branch: 'feature', base: 'main', createdByBridge: true } };
+const work = ({ pullRequestUrl, pullRequestLinkId, worktree }: Session) => ({ pullRequestUrl, pullRequestLinkId, worktree });
+const NOTHING = { pullRequestUrl: undefined, pullRequestLinkId: undefined, worktree: undefined };
+const noGit = { git: async () => ({ code: 0, stdout: '', stderr: '' }) as never };
+
+test('the work leaves the old session before the new one gets it, and what others have changed meanwhile stays', async () => {
+  const seen: unknown[] = [];
+  const h = harness({ ...noGit, archive: async () => {}, before: (id, sessions) => {
+    if (id === 'old') { sessions.get('old')!.pullRequestUrl = 'https://github.com/owner/repo/pull/10'; return; }
+    // Now removing the old one could not take the folder away.
+    seen.push(work(sessions.get('old')!));
+    Object.assign(sessions.get('new-session')!, { grokSessionId: 'conversation', workingDir: '/elsewhere' });
+  } });
+  h.sessions.set('old', session({ id: 'old', ...WORK }));
+  const result = await handoffSession(h.deps, 'old', { shellType: 'grok' });
+  assert.deepEqual(h.events.slice(-3), ['queue old', 'queue new-session', 'archive']);
+  assert.deepEqual(seen, [NOTHING]);
+  assert.deepEqual(work(result.session), { ...WORK, pullRequestUrl: 'https://github.com/owner/repo/pull/10' });
+  assert.equal(result.session.workingDir, '/wt');
+  assert.equal(h.sessions.get('new-session')!.grokSessionId, 'conversation');
+});
+
+test('the old session gets its work back when the new one cannot take it, but never both have it', async () => {
+  for (const [fault, old] of [['save', WORK], ['gone', WORK], ['publish', NOTHING], ['publish old', WORK]] as const) {
+    const h = harness({ ...noGit, before: (id, sessions) => { if (fault === 'gone' && id === 'new-session') sessions.delete(id); } });
+    h.sessions.set('old', session({ id: 'old', ...WORK }));
+    const save = h.deps.saveSession;
+    if (fault === 'save') h.deps.saveSession = async next => { if (next.id === 'new-session') throw new Error('disk full'); await save(next); };
+    if (fault === 'publish') h.deps.publishSession = async next => { if (next.id === 'new-session') throw new Error('no line'); };
+    let told = 0;
+    if (fault === 'publish old') h.deps.publishSession = async next => { if (next.id === 'old' && !told++) throw new Error('no line'); };
+    await assert.rejects(handoffSession(h.deps, 'old', { shellType: 'grok' }), /could not finish moving old/, fault);
+    assert.deepEqual(work(h.sessions.get('old')!), old, fault);
+    assert.deepEqual(h.archived, []);
+  }
 });
 
 test('an archive failure names the session that was already created', async () => {

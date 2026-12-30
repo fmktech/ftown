@@ -43,6 +43,8 @@ export interface SessionHandoffDeps {
   saveSession(session: Session): Promise<void>;
   checkHierarchy?: (session: Session) => Promise<void>;
   publishSession(session: Session): Promise<void>;
+  /** The queue of everything that changes this session. */
+  withSession(id: string, task: () => Promise<void>): Promise<void>;
   createSession(input: CreateFtownSessionInput): Promise<Session>;
   /** Throws what createSession would refuse about the account. */
   checkAccount?(input: Pick<CreateFtownSessionInput, 'account' | 'allowedAccounts' | 'shellType' | 'parentSessionId' | 'parentBridgeId'>): Promise<void>;
@@ -418,6 +420,36 @@ async function resolveTarget(session: Session, request: HandoffRequest, routing:
   };
 }
 
+const WORK = ['worktree', 'pullRequestUrl', 'pullRequestLinkId'] as const;
+
+/** Worktree and pull request go to the new session. First they leave the old one, so that removing it now can no longer take the folder away. */
+async function moveWork(deps: SessionHandoffDeps, from: string, to: string): Promise<Session> {
+  let moved = false;
+  const alter = async (id: string, change: (session: Session) => void): Promise<Session> => {
+    let changed!: Session;
+    await deps.withSession(id, async () => {
+      const session = await deps.loadSession(id);
+      if (!session) throw new Error('session disappeared during handoff');
+      change(session);
+      session.updatedAt = (deps.now?.() ?? new Date()).toISOString();
+      await deps.saveSession(session);
+      moved = id === to;
+      await deps.publishSession(session);
+      changed = session;
+    });
+    return changed;
+  };
+  const work: Partial<Pick<Session, typeof WORK[number]>> = {};
+  try {
+    await alter(from, session => { for (const key of WORK) if (session[key]) { Object.assign(work, { [key]: session[key] }); delete session[key]; } });
+    return await alter(to, session => { Object.assign(session, work, work.worktree && { workingDir: work.worktree.path }); });
+  } catch (error) {
+    if (!moved) await alter(from, session => { for (const key of WORK) if (!session[key] && work[key]) Object.assign(session, { [key]: work[key] }); })
+      .catch(fault => { console.error(`[Bridge] Session ${from} did not get its worktree back after a failed hand off:`, fault instanceof Error ? fault.message : fault); });
+    throw error;
+  }
+}
+
 /**
  * Commit dirty work when it is safe, create the replacement session, move the
  * plan item and pull request, then archive the old session.
@@ -471,31 +503,9 @@ export async function handoffSession(deps: SessionHandoffDeps, sessionId: string
         await deps.plan.patch(session.parentSessionId, item.id, { sessionId: created.id });
       }
     }
-    const oldSession = await deps.loadSession(session.id);
-    const newSession = await deps.loadSession(created.id);
-    if (!oldSession || !newSession) throw new Error('session disappeared during handoff');
-    if (oldSession.worktree) {
-      newSession.worktree = oldSession.worktree;
-      newSession.workingDir = oldSession.worktree.path;
-      delete oldSession.worktree;
-    }
-    if (oldSession.pullRequestUrl) {
-      newSession.pullRequestUrl = oldSession.pullRequestUrl;
-      delete oldSession.pullRequestUrl;
-    }
-    if (oldSession.pullRequestLinkId) {
-      newSession.pullRequestLinkId = oldSession.pullRequestLinkId;
-      delete oldSession.pullRequestLinkId;
-    }
-    const stamp = (deps.now?.() ?? new Date()).toISOString();
-    oldSession.updatedAt = stamp;
-    newSession.updatedAt = stamp;
-    await deps.saveSession(newSession);
-    await deps.saveSession(oldSession);
-    await deps.publishSession(newSession);
-    await deps.publishSession(oldSession);
-    await deps.archiveSession(oldSession.id);
-    return { session: newSession, previousId: oldSession.id, committed: commit.committed };
+    const newSession = await moveWork(deps, session.id, created.id);
+    await deps.archiveSession(session.id);
+    return { session: newSession, previousId: session.id, committed: commit.committed };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     throw new Error(`Handoff created ${created.id} but could not finish moving ${session.id}: ${message}`);

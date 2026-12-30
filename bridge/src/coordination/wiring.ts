@@ -95,6 +95,8 @@ export interface Coordination {
   plan: PlanStore;
   digest: DigestProvider;
   mailSink: MailEventSink;
+  /** The queue of everything that changes this session. */
+  withSession(id: string, task: () => Promise<void>): Promise<void>;
   prStatus(url: string): Promise<CoordinationPrStatusResult | null>;
   /** `signal` ends a wait at once; the status is then not fresh. */
   prStatusFresh(url: string, signal?: AbortSignal): Promise<{ status: CoordinationPrStatusResult; fresh: boolean } | null>;
@@ -203,6 +205,7 @@ export function createCoordination(deps: CoordinationDeps): Coordination {
     saveSession: (session) => deps.store.saveSession(session),
     publishSession: (session) => deps.publishSession(session),
     emit: (parent, summary) => emit(parent, 'plan', summary),
+    withSession: deps.withSessionWrite,
     now: deps.now,
   });
 
@@ -410,6 +413,7 @@ export function createCoordination(deps: CoordinationDeps): Coordination {
     plan,
     digest,
     mailSink,
+    withSession: deps.withSessionWrite,
     prStatus: (url) => deps.prStatus(url),
     prStatusFresh: async (url, signal) => {
       if (deps.prStatusFresh) return deps.prStatusFresh(url, signal);

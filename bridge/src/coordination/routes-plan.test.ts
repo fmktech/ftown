@@ -116,6 +116,7 @@ function makeCtx(sessions: Map<string, Session>, method: string, path: string, b
     json(status, result) { responses.push({ status, body: result }); },
     loadSession: async (id) => sessions.get(id) ?? null,
     saveSession: async () => {},
+    withSession: async (_id, task) => task(),
     publishSession: () => {},
     responses,
   };

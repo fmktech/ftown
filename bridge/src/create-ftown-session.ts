@@ -81,6 +81,8 @@ export interface CreateFtownSessionDeps {
   getTerminalSize?: (sessionId: string) => { cols: number; rows: number } | undefined;
   /** Shows text in the session's terminal and keeps it in its log. */
   writeTerminal?: (sessionId: string, text: string) => void;
+  /** The queue of everything that changes this session. */
+  withSession: (id: string, task: () => Promise<void>) => Promise<void>;
   worktrees?: Pick<WorktreeApi, 'create' | 'remove'>;
   /** Optional plan store (contract-c): enables `--plan-item` child creation. */
   planStore?: CreatePlanStoreDep;
@@ -939,7 +941,14 @@ async function createFtownSessionImpl(
         console.warn(`[Bridge] Failed to clean up worktree at ${worktree.path}:`, cleanupErr);
       }
     }
-    if (stored && !launched && !remotePlanChild) await noteFailedStart(deps, stored, err);
+    if (stored && !launched && !remotePlanChild) {
+      const id = stored.id, note = async () => {
+        const session = await deps.store.loadSession(id);
+        if (session) await noteFailedStart(deps, session, err);
+      };
+      await deps.withSession(id, note)
+        .catch(fault => { console.error(`[Bridge] Failed to note the failed start of ${id}:`, fault instanceof Error ? fault.message : fault); });
+    }
     throw err;
   }
 }

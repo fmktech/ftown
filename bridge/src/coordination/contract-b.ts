@@ -202,6 +202,8 @@ export interface RouteContext {
   json(status: number, body: unknown): void;
   loadSession(id: string): Promise<Session | null>;
   saveSession(session: Session): Promise<void>;
+  /** The queue of everything that changes this session: read and save in it. */
+  withSession(id: string, task: () => Promise<void>): Promise<void>;
   publishSession(session: Session): void;
 }
 

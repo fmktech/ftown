@@ -75,6 +75,7 @@ function makeFakeCtx(opts: {
     },
     loadSession: async () => null,
     saveSession: async () => {},
+    withSession: async (_id, task) => task(),
     publishSession: () => {},
     get response() {
       return response;
