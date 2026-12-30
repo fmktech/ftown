@@ -57,6 +57,8 @@ say(needed.length > map.length && !missing.length && !other.length, missing.leng
 const styled = Object.entries(JSON.parse(readFileSync(join(dir, "react-loadable-manifest.json"), "utf8"))).filter(([, part]) => part.files.some(file => file.endsWith(".css"))).map(([name]) => name);
 const holding = styled.filter(name => { try { return !readFileSync(new URL(`../src/${name.split(" -> ")[0]}`, import.meta.url), "utf8").includes("stylesBesideThePage();"); } catch { return true; } });
 say(styled.length > 0 && !holding.length, holding.length ? `a late style file would hold up the whole page: ${holding.join(", ")}` : `${styled.length} late part${styled.length === 1 ? "" : "s"} with styles, beside the page`);
+const asks = readdirSync(join(dir, "static/chunks")).some(file => /^webpack-.*\.js$/.test(file) && read(`static/chunks/${file}`).includes('"function"==typeof _N_E_STYLE_LOAD'));
+say(asks, asks ? "Next still asks for the function that late-styles.ts takes away" : "Next loads late styles in another way now: look at src/lib/late-styles.ts again");
 /** What the worker saves so that the map opens without internet: all that its import loads and nothing else. */
 const extra = (/<meta name="ftown-workspace-map" content="([^"]*)"/.exec(html)?.[1] ?? "").split(" ").filter(Boolean).map(name => `static/${name}`);
 const loadable = Object.entries(JSON.parse(readFileSync(join(dir, "react-loadable-manifest.json"), "utf8"))).filter(([name]) => name.endsWith(" -> @/components/map")).flatMap(([, part]) => part.files);

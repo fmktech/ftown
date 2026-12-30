@@ -125,6 +125,16 @@ describe("the map as the page", () => {
     act(() => view().turnOn()); await settle();
     expect(view()).toMatchObject({ Face, problem: null });
   });
+  it("tells who pressed for the map that it takes long, and still brings it", async () => {
+    let come = (_: unknown) => {};
+    files.load = () => new Promise(resolve => { come = resolve; });
+    const { view } = await fresh("false");
+    act(() => view().turnOn()); await settle(); expect(view().problem).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_000); }); expect(view()).toMatchObject({ waiting: false, Face: null, problem: "slow" });
+    come({ MapFace: Face }); await settle(); await settle(); expect(view()).toMatchObject({ Face, problem: null });
+    // Switched off meanwhile: nothing is said later.
+    act(() => view().turnOff()); await act(async () => { await vi.advanceTimersByTimeAsync(3_000); }); expect(view().problem).toBeNull();
+  });
   it("offers the map, when somebody went on in today's page while its file was on the way", async () => {
     let come = (_: unknown) => {};
     files.load = () => new Promise(resolve => { come = resolve; });
