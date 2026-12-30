@@ -39,6 +39,23 @@ export const mapOf = (page: Page) => page.getByRole("region", { name: /^(Map|Lis
 /** On either page. The map's button has another name while no computer is there, today's is disabled. */
 const createButton = (page: Page) => page.getByRole("button", { name: /^(Create a new session|New agent)$/ });
 
+/** The window with the computers: a button of today's page, an entry in the menu of the map. */
+export async function openComputers(page: Page, face: "classic" | "map"): Promise<void> {
+  if (face === "classic") { await page.getByRole("button", { name: "Computers", exact: true }).click(); return; }
+  await page.getByRole("button", { name: "Menu", exact: true }).click();
+  await page.getByRole("dialog", { name: "Menu" }).getByRole("button", { name: /^Computers/ }).click();
+}
+/** Who may open the workspace. `phone`: there today's page has it behind a button. */
+export async function openSecurity(page: Page, face: "classic" | "map", phone = false): Promise<void> {
+  if (face === "map") {
+    await page.getByRole("button", { name: "Menu", exact: true }).click();
+    await page.getByRole("dialog", { name: "Menu" }).getByRole("button", { name: /^Security and devices/ }).click();
+    return;
+  }
+  if (phone) await page.getByRole("button", { name: "Open navigation menu" }).click();
+  await page.getByRole("button", { name: "Open security", exact: true }).click();
+}
+
 /** From an open terminal of a phone to the list, or of the map to the map. */
 export async function backToAgents(page: Page, face: Face): Promise<void> {
   if (face === "map") await page.getByTestId("terminal-header").getByRole("button", { name: /^Back to the map/ }).click();
