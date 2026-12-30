@@ -162,6 +162,8 @@ test("the map's style file alone hangs or fails, at the start and when asked for
   await loginWorkspace(page, { face: "map", bridge: "writer" });
   const [styles, ...more] = (await mapFiles(page)).filter(file => file.endsWith(".css"));
   expect(more).toEqual([]);
+  const asked = new Set<string>(); page.on("request", request => { const { pathname, search } = new URL(request.url()); if (pathname.endsWith(styles)) asked.add(search); });
+  const ending = await page.locator("script[src*='/_next/static/']").first().evaluate(script => new URL((script as HTMLScriptElement).src).search);
   let now: "comes" | "hangs" | "is missing" | "breaks off" = "comes";
   await page.route(url => url.pathname.endsWith(styles), async route => {
     if (now === "comes") await route.continue();
@@ -206,4 +208,6 @@ test("the map's style file alone hangs or fails, at the start and when asked for
   await ask();
   await expect(slow).toBeVisible();
   await expect(list(page)).toBeEnabled();
+  // The hosted page has an ending on each of its files, and the saved page finds them only with it.
+  expect([...asked]).toEqual([ending]);
 });
