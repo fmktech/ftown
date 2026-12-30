@@ -28,7 +28,7 @@ const preview = { id: "12345678-1234-4234-8234-123456789abc", files: [{ id: "223
 let frames: Array<FrameRequestCallback | null>, phone: boolean;
 const nextFrame = () => act(() => { for (const run of frames.splice(0)) run?.(0); });
 beforeEach(() => {
-  frames = []; phone = true; localStorage.clear(); window.history.replaceState(null, "", "/dashboard");
+  frames = []; phone = true; window.innerWidth = 390; localStorage.clear(); window.history.replaceState(null, "", "/dashboard");
   Object.assign(state, { activity: new Map(), sessions: [agent("fig", "Fig")] });
   vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: !phone, addEventListener() {}, removeEventListener() {} })));
   vi.stubGlobal("ResizeObserver", class { constructor(private told: ResizeObserverCallback) {} observe(target: Element) { this.told([{ target, contentRect: DOMRect.fromRect({ width: phone ? 390 : 900 }) } as ResizeObserverEntry], this as never); } unobserve() {} disconnect() {} });
@@ -52,8 +52,8 @@ async function open() {
 }
 const keys = () => screen.getByRole("textbox", { name: "Terminal input" });
 const row = () => screen.queryByRole("tablist", { name: "Workspace navigation" }), line = () => document.querySelector<HTMLElement>(".m2-band-host"), mark = () => screen.queryByRole("button", { name: "1 open question or message of Fig" });
-/** What takes height from the terminal. */
-const around = () => ({ row: !!row(), line: !!line() });
+/** What takes height from the terminal. The tabs are in its bar, which is always there: they take none. */
+const around = () => ({ row: !!row() && !row()!.closest(".m2-stage-bar"), line: !!line() });
 const type = () => { act(() => keys().focus()); nextFrame(); }, stop = () => { act(() => keys().blur()); nextFrame(); };
 
 it("a question waits with its line until the keyboard is gone, and marks the bar meanwhile", async () => {
@@ -75,12 +75,13 @@ it("a line that is there keeps its place while somebody types, whatever becomes 
   await news({ activity: asks("b") }); expect(line()!.textContent).toContain("Question b");
   await news({ activity: new Map() }); stop(); expect(line()).toBeNull();
 });
-it.each([["preview", { fig: { preview } }], ["worker", { more: [agent("plum", "Plum", { parentSessionId: "fig" })] }]] as const)("the row of tabs for a first %s waits too, and stays when it goes again", async (what, change) => {
+it.each([["preview", { fig: { preview } }], ["worker", { more: [agent("plum", "Plum", { parentSessionId: "fig" })] }]] as const)("the button for a first %s waits too, and the terminal keeps its place when it goes again", async (what, change) => {
   const { news } = await open(); type();
   await news(change as Parameters<typeof news>[0]); expect(row()).toBeNull();
-  if (what === "preview") expect(screen.getByRole("button", { name: "Preview, new" })).toBeTruthy();
+  if (what === "preview") expect(screen.getByRole("button", { name: "More about Fig. New preview" })).toBeTruthy();
   stop(); expect(row()).toBeTruthy(); expect(screen.getByRole("tab", { name: "Terminal" }).getAttribute("aria-selected")).toBe("true");
-  type(); await news({ fig: { preview: undefined }, more: [] }); expect(row()).toBeTruthy(); stop(); expect(row()).toBeNull();
+  const slot = () => screen.getByRole("tab", { name: "Terminal" }).style.gridColumn, before = slot(); expect(screen.getAllByRole("tab")).toHaveLength(2);
+  type(); await news({ fig: { preview: undefined }, more: [] }); stop(); expect(screen.getAllByRole("tab")).toHaveLength(1); expect(slot()).toBe(before); expect(around().row).toBe(false);
 });
 it("text somebody began stays with its line when the question is closed elsewhere and they go back into the terminal", async () => {
   const { news } = await open(), withText = (key: string) => { const map = asks(key); Object.assign(map.get("fig")!.attention, { prompt: { questions: [{ question: `Question ${key}`, multiSelect: false, allowText: true, options: [{ label: "SQLite" }, { label: "Postgres" }] }] } }); return map; };

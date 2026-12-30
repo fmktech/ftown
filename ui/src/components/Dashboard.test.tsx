@@ -3021,12 +3021,16 @@ describe("the map as the page", () => {
     if (layout === "wide") expect(state.terminalFocus).toHaveBeenCalled(); else expect(state.terminalFocus).not.toHaveBeenCalled();
     expect(within(header()).getByRole("heading").textContent).toBe("Boss");
   });
-  it("on a phone, today's tabs stand over a terminal only when there is something else to choose", async () => {
-    useLayout("mobile");
+  it("on a phone one bar has the way back and the views, and no row stands above it", async () => {
+    useLayout("mobile"); const header = () => screen.getByTestId("terminal-header");
     const { open } = await start();
     fireEvent.click(open); // It has a worker, so there is the overview.
-    expect(screen.getAllByRole("tab").map(tab => tab.textContent)).toEqual(["Map", "Overview", "Terminal"]);
-    fireEvent.click(screen.getByRole("tab", { name: "Map" }));
+    const row = screen.getByRole("tablist", { name: "Workspace navigation" }); expect(header().contains(row)).toBe(true);
+    expect(within(row).getAllByRole("tab").map(tab => tab.getAttribute("aria-label"))).toEqual(["Overview", "Terminal"]);
+    // The same bar stands above the Overview, with the terminal behind it.
+    const bar = header(); fireEvent.click(screen.getByRole("tab", { name: "Overview" }));
+    expect(header()).toBe(bar); expect(screen.getByRole("tab", { name: "Overview" }).getAttribute("aria-selected")).toBe("true"); expect(bar.closest(".session-terminal-pane")).toBeNull();
+    fireEvent.click(within(header()).getByRole("button", { name: /^Back to the map/ }));
     cleanup(); window.history.replaceState(null, "");
     localStorage.setItem("ftown:map2:user", "true");
     state.sessions = [session("one", "One")];
