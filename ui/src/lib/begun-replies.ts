@@ -1,5 +1,6 @@
 import { v5 as uuidv5 } from "uuid";
 import type { AttentionAnswerEntry } from "../../../bridge/src/attention-prompt-protocol";
+import { stillKept } from "./kept-for-a-day";
 import type { MessageClient } from "./message-client";
 
 /*
@@ -8,7 +9,6 @@ import type { MessageClient } from "./message-client";
  */
 /** Each kind has a prefix of its own: a page only knows how its own kinds look, and removes what looks different. */
 const PREFIX = "ftown:begun:v1:", MESSAGES = "ftown:begun-message:v1:", INTENTS = "ftown:session-reply:";
-export const BEGUN_KEPT_MS = 24 * 60 * 60_000;
 const MAX_ENTRIES = 50, MAX_CHARACTERS = 262_144;
 
 type Session = Pick<Question, "bridgeId" | "sessionId">;
@@ -20,9 +20,7 @@ export interface BegunMessage { text: string; sent: { id: string; mode: "uncerta
 type Stored<T> = T & { at: number };
 
 export const digestOf = (text: string): string => uuidv5(text, uuidv5.URL);
-/** A device corrects its clock now and then: what was written just before then seems to come from the future. */
-const CLOCK_BACK_MS = 5 * 60_000;
-const fresh = (at: unknown): boolean => typeof at === "number" && at - Date.now() <= CLOCK_BACK_MS && Date.now() - at < BEGUN_KEPT_MS;
+const fresh = (at: unknown): boolean => typeof at === "number" && stillKept(at);
 const each = (prefix: string): string[] => { try { return Object.keys(localStorage).filter(key => key.startsWith(prefix)); } catch { return []; } };
 const remove = (key: string): void => { try { localStorage.removeItem(key); } catch { /* It goes by its age. */ } };
 
