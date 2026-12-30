@@ -1,14 +1,16 @@
 import { randomUUID } from "node:crypto";
 import { expect, type Page } from "@playwright/test";
-import { backToAgents, login, reconnectDashboard, waitForBridgeOnline } from "../helpers/app";
+import { backToAgents, login, openSession, reconnectDashboard, waitForBridgeOnline } from "../helpers/app";
 import { bridgeApiFetch, waitForSessionId } from "../helpers/bridge-api";
 import { test } from "../helpers/fixtures";
-import { holdIncoming, withShells } from "../helpers/pq-transport";
+import { holdIncoming, terminalRoundTrip, withShells } from "../helpers/pq-transport";
 
 /** A reply that was begun and not sent, over a true reload of the page, with a real computer and the storage of a real browser. */
 const inbox = (page: Page) => page.getByRole("region", { name: "Inbox", exact: true });
 const item = (page: Page, id: string) => inbox(page).locator(`[data-inbox-entry="${id}"]`);
 const field = (page: Page, id: string, name: string) => item(page, id).getByLabel(`Reply to ${name}`);
+/** The line at an agent whose question was closed before the reply was sent. */
+const strip = (page: Page) => page.getByTestId("unsent-reply");
 /** What this browser has kept of begun texts. */
 const kept = (page: Page) => page.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith("ftown:begun:")).map(key => localStorage.getItem(key)).join("\n"));
 async function ask(id: string, message: string): Promise<string> {
@@ -61,7 +63,7 @@ for (const face of ["classic", "map"] as const) for (const [size, width, height]
   });
 }
 
-test("the page goes before the answer to a reply comes: it is not sent again, and its text goes with the closed question", async ({ page }) => {
+test("the page goes before the answer to a reply comes: it is not sent again, and its agent says that it may have arrived", async ({ page }) => {
   test.setTimeout(240_000); await page.setViewportSize({ width: 390, height: 844 });
   const name = `Oak ${randomUUID().slice(0, 6)}`, text = `Go on, ${name}`, line = await holdIncoming(page);
   await withShells([name], async () => {
@@ -72,25 +74,48 @@ test("the page goes before the answer to a reply comes: it is not sent again, an
     await line.hold(); await item(page, id).getByRole("button", { name: "Send reply" }).click();
     await expect.poll(() => arrived(id, text)).toBe(1);
     await reconnectDashboard(page); expect(await kept(page)).toContain(text); await waitForBridgeOnline(page);
-    await expect.poll(() => kept(page), { timeout: 60_000 }).toBe("");
+    await expect.poll(() => kept(page), { timeout: 60_000 }).toContain('"closed":"maybe"');
     expect(await arrived(id, text)).toBe(1); await expect(item(page, id)).toHaveCount(0);
+    await openSession(page, name); await expect(strip(page)).toContainText("Your reply may have arrived. The question was closed.");
+    await strip(page).getByRole("button", { name: "Remove" }).click(); await expect(strip(page)).toHaveCount(0); expect(await kept(page)).toBe("");
   });
 });
 
-test("a question that was closed elsewhere while the page was away takes its text along, an open one keeps it", async ({ page }) => {
-  test.setTimeout(240_000); await page.setViewportSize({ width: 390, height: 844 });
-  const mark = randomUUID().slice(0, 6), fig = `Fig ${mark}`, plum = `Plum ${mark}`;
+for (const face of ["classic", "map"] as const) for (const [size, width, height] of [["phone", 390, 844], ["wide", 1280, 900]] as const)
+test(`a question that was closed elsewhere while the page was away: its agent says that the reply was not sent, an open one keeps it (${face}, ${size})`, async ({ page }) => {
+  test.setTimeout(240_000); await page.setViewportSize({ width, height });
+  const mark = randomUUID().slice(0, 6), fig = `Fig ${mark}`, plum = `Plum ${mark}`, text = `half for ${fig}`;
+  const openInbox = async () => { if (face === "classic" && size === "phone") await backToAgents(page, face); await page.getByRole("button", { name: /^Inbox, [1-9]/ }).click(); };
+  const screenHeight = async () => (await page.locator(".xterm:visible").boundingBox())!.height;
   await withShells([fig, plum], async () => {
     const [figId, plumId] = [await waitForSessionId(fig), await waitForSessionId(plum)];
     const closed = await ask(figId, "Which harbor?"); await ask(plumId, "Which tree?");
-    await login(page, { face: "map" }); await waitForBridgeOnline(page);
-    await page.getByRole("button", { name: /^Inbox, [1-9]/ }).click();
+    await login(page, { face }); await waitForBridgeOnline(page);
+    await openInbox();
     for (const [id, name] of [[figId, fig], [plumId, plum]]) { await item(page, id).getByRole("button", { name: "Reply", exact: true }).click(); await field(page, id, name).fill(`half for ${name}`); }
     const address = page.url(); await page.goto("about:blank");
     expect((await bridgeApiFetch("POST", `/api/sessions/${figId}/attention/resolve`, { body: { eventIds: [closed] } })).status).toBe(200);
     await page.goto(address); await reconnectDashboard(page, { reload: false }); await waitForBridgeOnline(page);
-    await expect.poll(() => kept(page), { timeout: 60_000 }).not.toContain(`half for ${fig}`);
-    expect(await kept(page)).toContain(`half for ${plum}`);
-    await page.getByRole("button", { name: /^Inbox, [1-9]/ }).click(); await expect(field(page, plumId, plum)).toHaveValue(`half for ${plum}`);
+    await expect.poll(() => kept(page), { timeout: 60_000 }).toContain('"closed":"unsent"');
+    // Nothing opens or says anything until somebody opens that agent.
+    await expect(strip(page)).toHaveCount(0); await expect(page.getByRole("dialog")).toHaveCount(0);
+
+    await openSession(page, fig); await terminalRoundTrip(page);
+    await expect(strip(page)).toContainText("Your reply was not sent. The question was closed."); await expect(strip(page)).not.toContainText(text);
+    const bar = (await page.getByTestId("terminal-header").boundingBox())!, box = (await strip(page).boundingBox())!, terminal = (await page.locator(".xterm:visible").boundingBox())!;
+    expect(box.y).toBeGreaterThanOrEqual(bar.y + bar.height - 1); expect(terminal.y).toBeGreaterThanOrEqual(box.y + box.height - 1); expect(box.x + box.width).toBeLessThanOrEqual(width);
+    for (const button of await strip(page).getByRole("button").all()) expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await page.screenshot({ path: test.info().outputPath("line.png") });
+    await page.locator(".xterm:visible").click(); const typing = await page.evaluateHandle(() => document.activeElement), before = await screenHeight();
+    await strip(page).getByRole("button", { name: "Show" }).click(); await expect(strip(page).locator("pre")).toHaveText(text);
+    await page.screenshot({ path: test.info().outputPath("shown.png") });
+    expect(await screenHeight()).toBe(before); expect(await page.evaluate(at => at === document.activeElement, typing)).toBe(true);
+
+    // The very next start asks nobody again and says the same.
+    await reconnectDashboard(page); await waitForBridgeOnline(page);
+    if (!await strip(page).isVisible()) await openSession(page, fig);
+    await expect(strip(page)).toBeVisible({ timeout: 45_000 }); await strip(page).getByRole("button", { name: "Remove" }).click(); await expect(strip(page)).toHaveCount(0);
+    expect(await kept(page)).not.toContain(text); expect(await kept(page)).toContain(`half for ${plum}`); expect(await arrived(figId, text)).toBe(0);
+    await openInbox(); await expect(field(page, plumId, plum)).toHaveValue(`half for ${plum}`);
   });
 });

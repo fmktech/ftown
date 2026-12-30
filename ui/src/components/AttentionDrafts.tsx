@@ -58,8 +58,9 @@ export function AttentionDraftsProvider({ children, keep }: { children: ReactNod
     if (after === draft) return;
     known.current.add(key);
     set(key, after.reply || after.answer ? { ...before, draft: after } : null);
-    // A closed question is not kept over a reload: nothing could show its text again. What was kept goes when the text does, as after sending.
-    if (item.closed && hasAnything(after)) return;
+    // For a closed question only what is kept already is renewed: its agent shows it after a reload.
+    const question = questionOf(item);
+    if (item.closed && hasAnything(after) && !unsaved.current.has(key) && !(question && store.current?.read(question))) return;
     unsaved.current.set(key, item);
     if (!hasAnything(after)) save(); else timer.current ??= setTimeout(save, SAVE_AFTER_MS);
   }, [set, save]);
@@ -110,6 +111,12 @@ export function useAttentionDraft(item: InboxEntry): ItemDraft {
   const remember = useCallback((item: InboxEntry) => rememberShared?.(item), [rememberShared]);
   const kept = shared?.drafts.get(key), draft = shared ? kept?.draft ?? EMPTY : own;
   return { draft, change, remember, maybeSent: kept?.sent?.reply === draft.reply ? kept.sent.how : null };
+}
+
+/** Is this text still in a field of this page? `question` as a name that can be compared. */
+export function useStillTyped(): (question: Question) => boolean {
+  const drafts = useContext(Drafts)?.drafts;
+  return useCallback(({ bridgeId, sessionId, eventId }: Question) => { const kept = drafts?.get(JSON.stringify([bridgeId, sessionId, eventId])); return !!kept && hasText(kept.draft); }, [drafts]);
 }
 
 /** Every item that has typed text, wherever it was typed. Null without a provider. */

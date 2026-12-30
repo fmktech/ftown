@@ -17,7 +17,12 @@ export interface Question { bridgeId: string; sessionId: string; eventId: string
 export interface Begun { reply: string; answer: { question: string; entries: readonly AttentionAnswerEntry[] } | null }
 /** `sent`: this very text went out with this id, and nobody knows if it arrived. */
 export interface BegunMessage { text: string; sent: { id: string; mode: "uncertain" | "unconfirmed" } | null }
+/** `closed`: the question is not open any more; "maybe": the reply went out, and nobody knows if it arrived before that. */
+export type Closed = "unsent" | "maybe";
 type Stored<T> = T & { at: number };
+type StoredReply = Stored<Begun> & { closed?: Closed };
+/** `text`: what the person typed, each answer on a line of its own. */
+export interface ClosedReply { question: Question; how: Closed; text: string }
 
 export const digestOf = (text: string): string => uuidv5(text, uuidv5.URL);
 const fresh = (at: unknown): boolean => typeof at === "number" && stillKept(at);
@@ -28,11 +33,12 @@ function isEntry(value: unknown): value is AttentionAnswerEntry {
   const entry = value as AttentionAnswerEntry | null;
   return !!entry && typeof entry === "object" && Array.isArray(entry.selected) && entry.selected.every(Number.isSafeInteger) && (entry.text === undefined || typeof entry.text === "string");
 }
-function parse(raw: string | null): Stored<Begun> | null {
+function parse(raw: string | null): StoredReply | null {
   try {
-    const value = JSON.parse(raw ?? "null") as Stored<Begun> | null;
+    const value = JSON.parse(raw ?? "null") as StoredReply | null;
     if (!value || typeof value.reply !== "string" || !fresh(value.at)) return null;
-    const { answer } = value;
+    const { answer, closed } = value;
+    if (closed !== undefined && closed !== "unsent" && closed !== "maybe") return null;
     if (answer !== null && (typeof answer?.question !== "string" || !Array.isArray(answer.entries) || !answer.entries.every(isEntry))) return null;
     return value;
   } catch { return null; }
@@ -58,6 +64,14 @@ if (typeof window !== "undefined") sweepBegun();
 /** The entries of one account in this browser, as one page sees them. */
 /** What this page has last read or written for an entry. Another tab may have typed on since: then it is not this page's to remove. */
 const seenHere = new Map<string, string>();
+/** Who shows the texts of closed questions hears when one may have come or gone, also by another tab. */
+const watchers = new Set<() => void>();
+const tell = () => { for (const watcher of [...watchers]) watcher(); };
+export function watchClosed(watcher: () => void): () => void {
+  watchers.add(watcher); window.addEventListener("storage", watcher);
+  return () => { watchers.delete(watcher); window.removeEventListener("storage", watcher); };
+}
+const wordsOf = ({ reply, answer }: Begun): string => [reply, ...(answer?.entries ?? []).map(entry => entry.text ?? "")].filter(text => text.trim()).join("\n");
 export class BegunReplies {
   constructor(private readonly client: MessageClient | null, readonly account: string, private readonly known = seenHere) {}
 
@@ -99,10 +113,36 @@ export class BegunReplies {
     const stored = this.get(this.key(PREFIX, question, question.eventId), parse);
     return stored && { reply: stored.reply, answer: stored.answer };
   }
-  /** Null: nothing is typed any more. */
-  write(question: Question, begun: Begun | null): void { this.put(this.key(PREFIX, question, question.eventId), begun); }
-  /** The question is not open any more. */
-  drop(question: Question): void { this.forget(this.key(PREFIX, question, question.eventId)); }
+  /** Null: nothing is typed any more. The mark of a closed question stays. */
+  write(question: Question, begun: Begun | null): void {
+    const key = this.key(PREFIX, question, question.eventId), closed = begun && key ? this.stored(key)?.closed : undefined;
+    this.put(key, begun && { ...begun, ...(closed && { closed }) }); tell();
+  }
+  drop(question: Question): void { this.forget(this.key(PREFIX, question, question.eventId)); tell(); }
+  /** The question is not open any more: the text stays in its place, as old as it is, and its agent says so. */
+  close(question: Question, how: Closed): void { this.mark(question, how); }
+  /** It is open (again). */
+  open(question: Question): void { this.mark(question, undefined); }
+  private stored(key: string): StoredReply | null { try { return parse(localStorage.getItem(key)); } catch { return null; } }
+  private mark(question: Question, closed: Closed | undefined): void {
+    const key = this.key(PREFIX, question, question.eventId), stored = key && this.stored(key);
+    if (!key || !stored || stored.closed === closed) return;
+    if (closed && !wordsOf(stored)) { this.drop(question); return; }
+    try {
+      const mine = localStorage.getItem(key) === this.known.get(key), raw = JSON.stringify({ ...stored, closed });
+      localStorage.setItem(key, raw); if (mine) this.known.set(key, raw);
+    } catch { /* No room: it stays as it was. */ }
+    tell();
+  }
+  /** The texts of this agent whose question was closed before they were sent for sure, the newest first. */
+  closed(session: Session): ClosedReply[] {
+    const some = this.key(PREFIX, session, "");
+    if (!some) return [];
+    return each(some.slice(0, -'""]'.length)).flatMap(key => {
+      const stored = this.stored(key);
+      try { return stored?.closed ? [{ at: stored.at, question: { bridgeId: session.bridgeId, sessionId: session.sessionId, eventId: String((JSON.parse(key.slice(key.indexOf("["))) as string[])[4]) }, how: stored.closed, text: wordsOf(stored) }] : []; } catch { return []; }
+    }).sort((a, b) => b.at - a.at).map(({ question, how, text }) => ({ question, how, text }));
+  }
 
   readMessage(session: Session): BegunMessage | null {
     const stored = this.get(this.key(MESSAGES, session), parseMessage);
@@ -117,7 +157,7 @@ export class BegunReplies {
     all.forEach(({ key, size }, place) => { characters += size; if (place && (place >= MAX_ENTRIES || characters > MAX_CHARACTERS)) remove(key); });
   }
 
-  /** The questions this account has text for. Text for a computer that is gone goes with it, a message too. */
+  /** The questions this account has text for and that may still be open. Text for a computer that is gone goes with it, a message too. */
   questions(): Question[] {
     sweepBegun();
     return KINDS.flatMap(([prefix]) => each(`${prefix}${this.account}:`).flatMap(key => {
@@ -125,7 +165,7 @@ export class BegunReplies {
         const [browser, bridgeId, endpoint, sessionId, eventId] = JSON.parse(key.slice(`${prefix}${this.account}:`.length)) as string[];
         const computer = this.computer(bridgeId);
         if (computer === "gone" || (computer && computer.endpoint !== endpoint)) { remove(key); return []; }
-        return prefix === PREFIX && computer && browser === this.client?.securityRuntime?.identity.endpoint.id ? [{ bridgeId, sessionId, eventId }] : [];
+        return prefix === PREFIX && computer && !this.stored(key)?.closed && browser === this.client?.securityRuntime?.identity.endpoint.id ? [{ bridgeId, sessionId, eventId }] : [];
       } catch { remove(key); return []; }
     }));
   }

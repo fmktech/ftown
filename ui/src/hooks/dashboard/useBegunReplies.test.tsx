@@ -4,12 +4,13 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { InboxEntry } from "@/components/SessionInbox";
 import { BegunReplies } from "@/lib/begun-replies";
 import type { MessageClient } from "@/lib/message-client";
+import { queueSessionReply } from "@/lib/session-reply";
 import { useBegunReplies } from "./useBegunReplies";
 
 const client = { securityRuntime: { identity: { endpoint: { id: "browser" } }, state: () => ({ status: "ready" }), bridge: () => ({ permissions: ["read"], endpoint: { id: "key" } }) } } as unknown as MessageClient;
 const question = { bridgeId: "birch", sessionId: "s", eventId: "ask" }, entry = { session: { id: "s", bridgeId: "birch" }, notice: { attentionId: "ask" } } as unknown as InboxEntry;
 const ready = new Set(["birch"]), nobody = new Set<string>(), stored = () => localStorage.length;
-beforeEach(() => { vi.useFakeTimers(); localStorage.clear(); new BegunReplies(client, "owner", new Map()).write(question, { reply: "half", answer: null }); });
+beforeEach(() => { vi.useFakeTimers(); localStorage.clear(); sessionStorage.clear(); new BegunReplies(client, "owner", new Map()).write(question, { reply: "half", answer: null }); });
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 function start(answer: unknown, first: { ready: ReadonlySet<string>; inbox: InboxEntry[] } = { ready, inbox: [] }) {
   const sendCommand = vi.fn(async () => { if (answer instanceof Error) throw answer; return answer; });
@@ -18,9 +19,33 @@ function start(answer: unknown, first: { ready: ReadonlySet<string>; inbox: Inbo
 }
 const failed = (code?: string) => ({ success: false, data: { code } });
 
-it.each([["it is closed", { success: true, data: { eventId: "ask", state: "resolved" } }], ["nobody knows it", failed("attention_not_found")], ["its session is gone", failed("session_unavailable")]])("removes a text when %s", async (_, answer) => {
+const closed = () => new BegunReplies(client, "owner", new Map()).closed(question).map(({ how, text }) => [how, text]);
+it.each([["it is closed", { success: true, data: { eventId: "ask", state: "resolved" } }], ["nobody knows it", failed("attention_not_found")]])("marks a text when %s", async (_, answer) => {
   const { later, sendCommand } = start(answer); await later();
-  expect(sendCommand).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ type: "get_session_attention_result", payload: question })); expect(stored()).toBe(0);
+  expect(sendCommand).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ type: "get_session_attention_result", payload: question })); expect(closed()).toEqual([["unsent", "half"]]);
+  await later(); expect(sendCommand).toHaveBeenCalledOnce();
+});
+
+it("removes a text when its session is gone: there is no place to say it", async () => {
+  const { later } = start(failed("session_unavailable")); await later(); expect(stored()).toBe(0);
+});
+
+it("says maybe when the reply went out and nobody confirmed it", async () => {
+  await queueSessionReply(async () => { throw new Error("offline"); }, "owner", entry, "half").catch(() => {});
+  const { later } = start({ success: true, data: { eventId: "ask", state: "resolved" } }); await later(); expect(closed()).toEqual([["maybe", "half"]]);
+});
+
+it("the answer that closed the question is the one filled in here: it arrived, nothing to say", async () => {
+  const entries = [{ selected: [0], text: "slowly" }], other = [{ selected: [1], text: "slowly" }];
+  for (const [theirs, left] of [[entries, []], [other, [["unsent", "slowly"]]]] as const) {
+    localStorage.clear(); new BegunReplies(client, "owner", new Map()).write(question, { reply: "", answer: { question: "q", entries } });
+    const { later, unmount } = start({ success: true, data: { eventId: "ask", state: "resolved", answer: { answers: theirs } } }); await later(); expect(closed()).toEqual(left); unmount();
+  }
+});
+
+it("a question that is open here again takes its mark away", async () => {
+  const { later, rerender } = start({ success: true, data: { eventId: "ask", state: "resolved" } }); await later(); expect(closed()).toHaveLength(1);
+  rerender({ ready, inbox: [entry] }); expect(closed()).toEqual([]); expect(stored()).toBe(1);
 });
 
 it.each([["it is open", { success: true, data: { eventId: "ask", state: "open" } }], ["the answer is for another question", { success: true, data: { eventId: "other", state: "resolved" } }], ["it may not be read", failed("permission_denied")],
@@ -37,7 +62,7 @@ it("a question that is open elsewhere is asked for again only when something cha
   const open = start({ success: true, data: { eventId: "ask", state: "open" } });
   await open.later(); await open.later(); expect(open.sendCommand).toHaveBeenCalledOnce();
   open.sendCommand.mockResolvedValue({ success: true, data: { eventId: "ask", state: "resolved" } }); open.rerender({ ready: new Set(ready), inbox: [] }); await open.later();
-  expect(open.sendCommand).toHaveBeenCalledTimes(2); expect(stored()).toBe(0); open.unmount();
+  expect(open.sendCommand).toHaveBeenCalledTimes(2); expect(closed()).toHaveLength(1); open.unmount(); localStorage.clear();
   new BegunReplies(client, "owner", new Map()).write(question, { reply: "half", answer: null });
   const older = start(failed("unknown_command")); await older.later(); older.rerender({ ready: new Set(ready), inbox: [] }); await older.later(); expect(older.sendCommand).toHaveBeenCalledOnce();
 });
