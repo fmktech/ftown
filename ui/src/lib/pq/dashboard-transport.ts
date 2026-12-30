@@ -259,11 +259,19 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
   let beside = false;
   let besideAt = 0, needlessMs = BESIDE_NEEDLESS_MS;
   const endQuestion = () => { clearTimeout(question?.timer); question = undefined; };
-  /** Whether anything has come in since the question. Over the relay only whole messages can be seen, on a direct connection every byte. */
-  const heardSince = async ({ at, link, carrier, received }: Question) => {
-    if ((link.session.heardAt ?? 0) > at || (carrier && carrier.heardAt > at)) return true;
-    const now = carrier && (await counted(carrier)).received;
-    return (now !== undefined && received !== undefined && now !== received) || (link.session.heardAt ?? 0) > at;
+  /** The direct connection of the question has brought something since, be it a single byte. */
+  const directHeard = async ({ at, carrier, received }: Question) => {
+    if (!carrier) return false;
+    const now = (await counted(carrier)).received;
+    return carrier.heardAt > at || (now !== undefined && received !== undefined && now !== received);
+  };
+  /**
+   * Whether anything has come in since the question. Over the relay only whole messages can be seen, but also those of this page, which come
+   * back from there: a computer that sleeps, or an upload that the question waits behind, does not make the connection to the relay a dead one.
+   */
+  const heardSince = async (asked: Question) => {
+    const relayHeard = () => Math.max(asked.link.session.heardAt ?? 0, asked.link.lineHeardAt?.() ?? 0) > asked.at;
+    return relayHeard() || await directHeard(asked) || relayHeard();
   };
   /** `ping`: false if both were asked just now. */
   const ask = (ping = true) => {
@@ -312,21 +320,23 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
     takeOver(mine, next, Date.now() - dialledAt);
   };
   const takeOver = (asked: Question, next: DeviceConnection, openedInMs: number) => {
-    const old = asked.link, still = direct;
+    // Another direct connection may have come since the question. Its silence was never asked about.
+    const old = asked.link, silent = asked.carrier && line === asked.carrier ? direct : undefined;
     needlessMs = BESIDE_NEEDLESS_MS;
     upgrade?.abort(); // it was introduced over the old one
     relayProof = undefined;
     adopt(next, openedInMs);
-    if (still) {
+    if (!direct) options.relayReplaced?.();
+    else if (silent) {
       // It was asked together with the relay, so its time counts from then.
       const giveUp = async () => {
         const { roundTripMs = 0 } = await counted(asked.carrier!);
         const left = asked.at + Math.max(INTERRUPTED_WITH_RELAY_MS, 2 * roundTripMs) - Date.now();
-        if (direct !== still || await heardSince(asked) || direct !== still) return;
-        if (left > 0) setTimeout(giveUp, left); else still.close();
+        if (direct !== silent || await directHeard(asked) || direct !== silent) return;
+        if (left > 0) setTimeout(giveUp, left); else silent.close();
       };
       void giveUp();
-    } else options.relayReplaced?.();
+    }
     old.close();
     options.others?.();
   };

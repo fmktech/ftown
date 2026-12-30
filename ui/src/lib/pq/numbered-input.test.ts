@@ -725,6 +725,16 @@ it('a silent line without numbers keeps its full time: what is on its way could 
   await vi.advanceTimersByTimeAsync(1); await done; expect(change).toHaveBeenCalledOnce();
 });
 
+it.each([['numbers', true], ['does not number', false]])('a new line takes over from a dead one, without a time between them: a computer that %s input', (_name, numbers) => {
+  computer.numbers = numbers; const dead = connect(); dead.both(); type('a'); dead.both(); expect(computer.typed).toEqual(['a']);
+  // One letter arrives and its answer does not, two get lost.
+  type('b'); dead.up(); type('c', 'd'); const next = connect();
+  next.both();
+  // Without numbers nobody knows which of them arrived: the person is told, and nothing goes out a second time.
+  expect(computer.typed.join('')).toBe(numbers ? 'abcd' : 'ab'); expect(told()).toEqual(numbers ? [] : ['lost']);
+  type('e'); next.both(); expect(computer.typed.join('')).toBe(numbers ? 'abcde' : 'abe');
+});
+
 it('a line that falls silent while the change already waits for it: the change follows soon, not after the full time', async () => {
   const old = connect(); old.both(); type('a'); let silent = false;
   const change = vi.fn(), done = router.handover(B, change, () => true, () => silent);

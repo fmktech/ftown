@@ -18,7 +18,7 @@ async function page(options: { direct?: boolean; shown?: boolean; local?: boolea
   const session = (name: string) => {
     let ended = () => {};
     const it = { name, unlockState: nextLocked ? { unlocked: false as const } : unlockState, heardAt: Date.now(), pings: 0, onLocked() {}, onClose(fn: () => void) { ended = fn; }, ping: async () => { it.pings++; return new Promise<void>(() => {}); },
-      rpc: async () => ({ status: 200, body: name }), openSocket: () => new Promise<never>(() => {}), close() { events.push(name + ' closed'); ended(); }, hear() { it.heardAt = Date.now(); }, drop: () => ended() };
+      rpc: async () => ({ status: 200, body: name }), openSocket: () => new Promise<never>(() => {}), close() { events.push(name + ' closed'); ended(); }, hear() { it.heardAt = Date.now(); }, echoAt: 0, echo() { it.echoAt = Date.now(); }, drop: () => ended() };
     return it;
   };
   const line = { heardAt: Date.now(), received: 0 as number | undefined, roundTripMs: 0, onInterrupted() {}, async traffic() { return { received: this.received, roundTripMs: this.roundTripMs }; } };
@@ -26,7 +26,8 @@ async function page(options: { direct?: boolean; shown?: boolean; local?: boolea
   if (options.direct) vi.mocked(openDirectCarrier).mockResolvedValueOnce(line as never);
   const attempt = Promise.withResolvers<never>();
   vi.mocked(openDirectCarrier).mockReturnValue(attempt.promise);
-  const link = (over: ReturnType<typeof session>) => ({ session: over, local: options.local, close: () => { over.close(); }, authenticate: async () => direct }) as unknown as DeviceConnection;
+  let nextDirect = direct;
+  const link = (over: ReturnType<typeof session>) => ({ session: over, lineHeardAt: () => over.echoAt, local: options.local, close: () => { over.close(); }, authenticate: async () => nextDirect }) as unknown as DeviceConnection;
   const dials: { stand(name?: string): Promise<ReturnType<typeof session>>; fail(): Promise<unknown>; at: number }[] = [];
   const reconnect = vi.fn(() => { const dial = Promise.withResolvers<DeviceConnection>(); dials.push({ at: Date.now(),
     async stand(name = 'new relay') { const next = session(name); dial.resolve(link(next)); await pass(0); return next; }, fail() { dial.reject(new Error('no network')); return pass(0); } }); return dial.promise; });
@@ -34,7 +35,7 @@ async function page(options: { direct?: boolean; shown?: boolean; local?: boolea
   const transport = workspaceDashboardTransport(link(relay), controller.signal, { reconnect, locked, unavailable() {}, shown: () => options.shown ?? true,
     changed: path => { events.push(path); }, relayReplaced: () => { events.push('terminals over the new one'); }, others: () => { events.push('others'); }, interrupted: silent => { if (silent) events.push('held'); }, ...(options.nearby && { nearby: () => null }) });
   await pass(1); events.splice(0);
-  return { directNow: () => { attempt.resolve(line as never); return pass(1); }, attempts: vi.mocked(openDirectCarrier).mock, noDirect: () => { attempt.reject(new Error('no direct way')); }, lockNext: () => { nextLocked = true; }, transport, events, relay, direct, line, reconnect, dials, locked, end: () => controller.abort(), via: async () => (await transport.request('/api/security/envelope', {})) };
+  return { nextDirect: (name: string) => { nextDirect = session(name); }, directNow: () => { attempt.resolve({ ...line, heardAt: Date.now() } as never); return pass(1); }, attempts: vi.mocked(openDirectCarrier).mock, noDirect: () => { attempt.reject(new Error('no direct way')); }, lockNext: () => { nextLocked = true; }, transport, events, relay, direct, line, reconnect, dials, locked, end: () => controller.abort(), via: async () => (await transport.request('/api/security/envelope', {})) };
 }
 
 it('relay only: asks, dials beside after 3 s without a word, and leaves the old one only when the new one stands', async () => {
@@ -221,4 +222,42 @@ it('after the end nothing is asked or dialled, and a dial that is still out is c
   p.transport.unheard(); p.end(); await pass(BESIDE_AFTER_MS); expect(p.reconnect).not.toHaveBeenCalled();
   const q = await page();
   q.transport.unheard(); await pass(BESIDE_AFTER_MS); q.relay.drop(); q.end(); q.events.splice(0); await q.dials[0].stand(); expect(q.events).toEqual(['new relay closed']);
+});
+
+it('the computer sleeps, the relay lives: what the page sends comes back from there, and nothing is dialled for minutes', async () => {
+  const p = await page();
+  for (let s = 0; s < 540; s += 5) { p.transport.unheard(); await pass(100); p.relay.echo(); await pass(4_900); }
+  expect(p.reconnect).not.toHaveBeenCalled(); expect(p.events).toEqual([]);
+  p.end();
+});
+
+it('a large upload on a slow line: its pieces come back from the relay while the question waits behind them', async () => {
+  const p = await page(); p.transport.unheard();
+  for (let s = 0; s < 15; s++) { await pass(1_000); p.relay.echo(); }
+  expect(p.reconnect).not.toHaveBeenCalled(); expect(p.events).toEqual([]);
+  p.end();
+});
+
+it('pieces that come back only during the dial also keep the old connection', async () => {
+  const p = await page(); p.transport.unheard(); await pass(BESIDE_AFTER_MS + 100); p.relay.echo(); await p.dials[0].stand();
+  expect(p.events).toEqual(['new relay closed']);
+  p.end();
+});
+
+it('the relay lives and the direct connection of the question is silent: no dial, the rule for that case decides', async () => {
+  const p = await page({ direct: true }); p.transport.unheard(); await pass(100); p.relay.echo(); await pass(30_000);
+  expect(p.reconnect).not.toHaveBeenCalled(); expect(p.events).toEqual([]);
+  p.end();
+});
+
+it('a direct connection that came after the question stays when the new relay stands', async () => {
+  const before = await page(); before.transport.unheard(); await pass(BESIDE_AFTER_MS + 1_000); await before.directNow(); await pass(1_000); await before.dials[0].stand(); await pass(30_000);
+  expect(before.events).toEqual(['Direct connection', 'relay closed', 'others']); expect(await before.via()).toBe('direct'); before.end();
+});
+
+it('the silent direct connection of the question ended and another came: that one stays', async () => {
+  const p = await page({ direct: true }); p.transport.unheard(); await pass(BESIDE_AFTER_MS + 100); p.direct.drop(); await pass(1_100); p.nextDirect('second direct');
+  await p.directNow(); expect(await p.via()).toBe('second direct'); p.events.splice(0); await p.dials[0].stand(); await pass(30_000);
+  expect(p.events).toEqual(['relay closed', 'others']); expect(await p.via()).toBe('second direct');
+  p.end();
 });

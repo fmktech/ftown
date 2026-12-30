@@ -2,7 +2,8 @@ import type { ByteCarrier } from '../../../../bridge/src/workspace/pq/carrier';
 import type { BegunTls } from '../../../../bridge/src/workspace/pq/session-client';
 
 /** `begun`: TLS whose first message went out together with the question for the carrier. */
-export interface Line { carrier: ByteCarrier; begun?: BegunTls; close(): void | Promise<void> }
+/** `heardAt`: when anything last came in on the connection to the relay, also what this page sent itself: the relay gives it back to its sender. */
+export interface Line { carrier: ByteCarrier; begun?: BegunTls; heardAt?(): number; close(): void | Promise<void> }
 export interface Way {
   open(signal: AbortSignal): Promise<Line>;
   /** How it ended: nothing opened, no encrypted session with the right computer, another way was used, refused or broken, or it stands. */
