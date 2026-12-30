@@ -123,6 +123,8 @@ export class BegunReplies {
   close(question: Question, how: Closed): void { this.mark(question, how); }
   /** It is open (again). */
   open(question: Question): void { this.mark(question, undefined); }
+  /** Only to look: the text of another tab does not become this page's own to remove. */
+  look(question: Question): Begun | null { const key = this.key(PREFIX, question, question.eventId); return key ? this.stored(key) : null; }
   isClosed(question: Question): boolean { const key = this.key(PREFIX, question, question.eventId); return !!key && !!this.stored(key)?.closed; }
   private stored(key: string): StoredReply | null { try { return parse(localStorage.getItem(key)); } catch { return null; } }
   private mark(question: Question, closed: Closed | undefined): void {

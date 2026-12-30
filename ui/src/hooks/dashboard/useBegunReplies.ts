@@ -44,9 +44,10 @@ export function useBegunReplies({ client, account, ready, inbox, sendCommand }: 
           if (result?.success && data?.state === "open" && data.eventId === eventId) replies.open(question);
           if (!result?.success && code === "session_unavailable") replies.drop(question);
           else if (result?.success ? data?.state === "resolved" && data.eventId === eventId : code === "attention_not_found") {
-            const begun = replies.read(question);
+            const begun = replies.look(question);
             if (!begun || sameAnswer(data?.answer, begun.answer?.entries)) replies.drop(question);
-            else replies.close(question, unconfirmedReply(account, { session: { bridgeId, id: sessionId }, notice: { attentionId: eventId, receivedAt: 0 } }, begun.reply) ? "maybe" : "unsent");
+            // A reply has a note that it went out. An answer has none, and a computer that has forgotten the question cannot say.
+            else replies.close(question, (!result?.success && begun.answer) || unconfirmedReply(account, { session: { bridgeId, id: sessionId }, notice: { attentionId: eventId, receivedAt: 0 } }, begun.reply) ? "maybe" : "unsent");
           }
           // Still open (a child's question is not in this list), or no answer: again when something changes here.
           else if (!OLDER.has(code)) asked.current.delete(name);

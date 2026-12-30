@@ -31,8 +31,8 @@ it("removes a text when its session is gone: there is no place to say it", async
 });
 
 it("says maybe when the reply went out and nobody confirmed it", async () => {
-  await queueSessionReply(async () => { throw new Error("offline"); }, "owner", entry, "half").catch(() => {});
-  const { later } = start({ success: true, data: { eventId: "ask", state: "resolved" } }); await later(); expect(closed()).toEqual([["maybe", "half"]]);
+  await queueSessionReply(async () => { throw new Error("offline"); }, "owner", entry, "went out").catch(() => {}); new BegunReplies(client, "owner", new Map()).write(question, { reply: "went out", answer: null });
+  const { later } = start({ success: true, data: { eventId: "ask", state: "resolved" } }); await later(); expect(closed()).toEqual([["maybe", "went out"]]);
 });
 
 it("the answer that closed the question is the one filled in here: it arrived, nothing to say", async () => {
@@ -41,6 +41,16 @@ it("the answer that closed the question is the one filled in here: it arrived, n
     localStorage.clear(); new BegunReplies(client, "owner", new Map()).write(question, { reply: "", answer: { question: "q", entries } });
     const { later, unmount } = start({ success: true, data: { eventId: "ask", state: "resolved", answer: { answers: theirs } } }); await later(); expect(closed()).toEqual(left); unmount();
   }
+});
+
+it("a computer that has forgotten the question cannot say if the answer filled in here arrived", async () => {
+  localStorage.clear(); new BegunReplies(client, "owner", new Map()).write(question, { reply: "", answer: { question: "q", entries: [{ selected: [0], text: "slowly" }] } });
+  const { later } = start(failed("attention_not_found")); await later(); expect(closed()).toEqual([["maybe", "slowly"]]);
+});
+
+it("asking about a text of another tab does not make it this page's own to remove", async () => {
+  const { later, result } = start({ success: true, data: { eventId: "ask", state: "resolved" } }); await later();
+  result.current.replies.write(question, null); expect(closed()).toEqual([["unsent", "half"]]);
 });
 
 it("a list that shows the question open again proves nothing: its computer is asked at once, and only its answer takes the mark away", async () => {

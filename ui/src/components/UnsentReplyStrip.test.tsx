@@ -7,6 +7,7 @@ import type { MessageClient } from "@/lib/message-client";
 import type { Session } from "@/types";
 import { AttentionDraftsProvider, useAttentionDraft } from "./AttentionDrafts";
 import type { InboxEntry } from "./SessionInbox";
+import { useBegunReplies } from "@/hooks/dashboard/useBegunReplies";
 import { UnsentReplyStrip } from "./UnsentReplyStrip";
 
 const client = { securityRuntime: { identity: { endpoint: { id: "browser" } }, state: () => ({ status: "ready" }), bridge: (id: string) => ({ permissions: ["read"], endpoint: { id: `key-of-${id}` } }) } } as unknown as MessageClient;
@@ -20,7 +21,7 @@ const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms)), mark = 
 function Field({ item }: { item: InboxEntry }) { const { draft, change } = useAttentionDraft(item); return <textarea aria-label="Reply" value={draft.reply} onChange={event => { const reply = event.target.value; change(now => ({ ...now, reply })); }} />; }
 function page(sessionId = "s", { ready = all, item, bridgeId = "birch", halves = 1 }: { ready?: ReadonlySet<string>; item?: InboxEntry; bridgeId?: string; halves?: number } = {}) {
   return <AttentionDraftsProvider keep={{ replies: store, ready }}><input aria-label="Terminal" />{item && <Field item={item} />}
-    {Array.from({ length: halves }, (_, half) => <UnsentReplyStrip key={`${half}:${bridgeId}:${sessionId}`} replies={store} ready={ready.has(bridgeId)} session={{ bridgeId, sessionId }} lastUse={() => used} onCopy={onCopy} />)}</AttentionDraftsProvider>;
+    {Array.from({ length: halves }, (_, half) => <UnsentReplyStrip key={`${half}:${bridgeId}:${sessionId}`} replies={store} answered={ready.has(bridgeId)} session={{ bridgeId, sessionId }} lastUse={() => used} onCopy={onCopy} />)}</AttentionDraftsProvider>;
 }
 beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(new Date("2026-12-30T10:00:00Z")); localStorage.clear(); sessionStorage.clear(); vi.clearAllMocks(); used = 0; store = new BegunReplies(client, "owner", new Map()); });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.useRealTimers(); });
@@ -90,6 +91,16 @@ it("stays away while the closed item itself still shows the text, and comes afte
   const view = render(page("s", { item: entry() })), type = (value: string) => fireEvent.change(screen.getByLabelText("Reply"), { target: { value } });
   type("half"); await wait(500); view.rerender(page("s", { item: entry("closed") })); act(() => store.close(ask(), "unsent")); await wait(5000); expect(line()).toBeNull();
   type("half and more"); await wait(500); view.unmount(); render(page()); press("Copy"); expect(onCopy).toHaveBeenCalledExactlyOnceWith("half and more");
+});
+
+it("stays the very same line while the connection goes and comes back", async () => {
+  mark(ask(), "half"); const send = vi.fn(async () => ({ success: false })), none = new Set<string>();
+  function Page({ ready }: { ready: ReadonlySet<string> }) {
+    const { replies, answered } = useBegunReplies({ client, account: "owner", ready, inbox: [], sendCommand: send as never });
+    return <UnsentReplyStrip replies={replies} answered={answered.has("birch")} session={{ bridgeId: "birch", sessionId: "s" }} lastUse={() => used} onCopy={onCopy} />;
+  }
+  const view = render(<Page ready={none} />); expect(line()).toBeNull(); view.rerender(<Page ready={all} />); const first = line(); expect(first).not.toBeNull();
+  for (let time = 0; time < 3; time++) { view.rerender(<Page ready={none} />); await wait(10_000); expect(line()).toBe(first); view.rerender(<Page ready={all} />); await wait(10_000); expect(line()).toBe(first); }
 });
 
 it("stays while an old list shows its question as open again, and goes when the computer says that it is", async () => {

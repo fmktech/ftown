@@ -61,7 +61,7 @@ export function AttentionDraftsProvider({ children, keep }: { children: ReactNod
     set(key, after.reply || after.answer ? { ...before, draft: after } : null);
     // For a closed question only what is kept already is renewed: its agent shows it after a reload.
     const question = questionOf(item);
-    if (item.closed && hasAnything(after) && !unsaved.current.has(key) && !(question && store.current?.read(question))) return;
+    if (item.closed && hasAnything(after) && !unsaved.current.has(key) && !(question && store.current?.look(question))) return;
     unsaved.current.set(key, item);
     if (!hasAnything(after)) save(); else timer.current ??= setTimeout(save, SAVE_AFTER_MS);
   }, [set, save]);

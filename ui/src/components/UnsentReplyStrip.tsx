@@ -9,13 +9,13 @@ const PAUSE_MS = 3_000;
 
 /**
  * A reply that was begun for a question which was closed elsewhere. One line between the bar and the terminal of its agent, so it covers nothing.
- * `ready`: the computer has answered this page at least once. `lastUse`: when the person last used this terminal. One for each agent: give it a key.
+ * `answered`: the computer has answered this page at least once. `lastUse`: when the person last used this terminal. One for each agent: give it a key.
  */
-export function UnsentReplyStrip({ replies, ready, session: { bridgeId, sessionId }, lastUse, onCopy }: {
-  replies: BegunReplies; ready: boolean; session: { bridgeId: string; sessionId: string }; lastUse: () => number; onCopy: (text: string) => void;
+export function UnsentReplyStrip({ replies, answered, session: { bridgeId, sessionId }, lastUse, onCopy }: {
+  replies: BegunReplies; answered: boolean; session: { bridgeId: string; sessionId: string }; lastUse: () => number; onCopy: (text: string) => void;
 }) {
   const stillTyped = useStillTyped();
-  const raw = useSyncExternalStore(watchClosed, () => ready ? JSON.stringify(replies.closed({ bridgeId, sessionId })) : "[]", () => "[]");
+  const raw = useSyncExternalStore(watchClosed, () => answered ? JSON.stringify(replies.closed({ bridgeId, sessionId })) : "[]", () => "[]");
   // The closed item itself shows the text as long as it is on this page.
   const found = useMemo(() => (JSON.parse(raw) as ClosedReply[]).filter(({ question }) => !stillTyped(question)), [raw, stillTyped]);
   // What is known when the agent is opened stands there from the start.
