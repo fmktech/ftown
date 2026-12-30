@@ -151,7 +151,9 @@ JS
     bash scripts/ci/image-mirror.sh
     infra_started=1; (cd "$E2E_DIR" && bash scripts/infra-up.sh && docker compose ps)
     (cd "$E2E_DIR" && "${again[@]}" npm ci && node scripts/setup-db.mjs)
-    (cd ui && "${again[@]}" npm ci && npm run build && node scripts/check-page-size.mjs && node scripts/page-weight.mjs)
+    # The host keeps the build's cache. A function would take along what lies there before the build, so CI has something there too.
+    mkdir -p ui/.next/cache/webpack && echo kept > ui/.next/cache/webpack/of-an-older-build
+    (cd ui && "${again[@]}" npm ci && npm run build && node scripts/check-page-size.mjs && node scripts/page-weight.mjs && node scripts/function-size.mjs)
     (cd bridge && "${again[@]}" npm ci && npm run build)
     MIGRATION_DATABASE_URL="$DATABASE_URL" timeout 120s node e2e/scripts/rate-limit-db.ts
     timeout 120s node bridge/scripts/centrifugo-security-smoke.mjs
