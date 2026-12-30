@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import { useProjectGroups } from "@/hooks/dashboard/useProjectGroups";
 import { useSessions } from "@/hooks/useSessions";
 import type { BridgeRpc } from "@/hooks/useBridgeRpc";
+import { NO_ANSWER_IN_TIME } from "@/lib/command-failure";
 import type { MessageClient } from "@/lib/message-client";
 import type { Command, CommandResponse, Session } from "@/types";
 
@@ -19,21 +20,24 @@ function page(...agents: Session[]) {
     return [type.replace(/_session.*/, "").replace("update", "under"), p.sessionId, p.name ?? p.parentSessionId ?? p.projectName ?? (type === "update_session_parent" ? "nobody" : undefined), p.detach && "detached"].filter(Boolean).join(" ");
   };
   const rpc = { publishCommand: () => {}, onResponse: () => () => {}, onSubscribed: () => () => {}, sendCommand: (command: Command) => new Promise<CommandResponse>((answer, lose) => { sent.push(words(command)); way.push({ command, answer, lose }); }) } as unknown as BridgeRpc;
-  const view = renderHook(() => { const list = useSessions(client, "user", rpc); return { list, groups: useProjectGroups({ sessions: list.sessions, onMoveSessionToProject: list.moveSessionToProject }) }; });
+  const view = renderHook(({ user }) => { const list = useSessions(client, user, rpc); return { list, groups: useProjectGroups({ sessions: list.sessions, onMoveSessionToProject: list.moveSessionToProject }) }; }, { initialProps: { user: "user" } });
   const report = (id: string, more: Partial<Session> = {}) => { const next = { ...kept.get(id)!, ...more, updatedAt: new Date(Date.UTC(2026, 0, 2, 0, 0, clock++)).toISOString() }; kept.set(id, next); return next; };
   const say = (session: Session) => act(async () => { hear({ data: { type: "session_update", session } }); });
   /** Carries out the command that has this place among those still on the way. */
-  const arrive = (place = 0, how: "answer" | "unreported" | "lost" | "refused" | "unsent" = "answer") => act(async () => {
+  const arrive = (place = 0, how: "answer" | "unreported" | "lost" | "refused" | "unsent" | "in time" | "elsewhere" | "overtaken" = "answer") => act(async () => {
     const [{ command, answer, lose }] = way.splice(place, 1), p = command.payload as unknown as { sessionId: string; name: string; parentSessionId: string | null; projectName: string | null; detach?: boolean };
     if (how === "refused") return answer({ requestId: command.requestId, success: false, error: "Not allowed." });
     if (how === "unsent") return lose(Object.assign(new Error("x"), { code: "unsent" }));
+    if (how === "in time") return lose(new Error(NO_ANSWER_IN_TIME));
+    if (how === "elsewhere") p.projectName = "Elsewhere";
     const parent = kept.get(p.parentSessionId ?? ""), leaves = command.type === "update_session_parent" ? parent?.id : p.detach ? undefined : kept.get(p.sessionId)!.parentSessionId;
     // As the real computer: an agent that has agents keeps its place, and nobody stands under an agent that has a manager.
     if (leaves !== kept.get(p.sessionId)!.parentSessionId && ([...kept.values()].some(row => row.parentSessionId === p.sessionId) || parent?.parentSessionId)) return answer({ requestId: command.requestId, success: false, error: "Not possible." });
     const next = report(p.sessionId, command.type === "rename_session" ? { name: p.name } : command.type === "stop_session" ? { status: "completed" } : command.type === "retry_session" ? { status: "running" }
       : command.type === "update_session_parent" ? { parentSessionId: parent?.id, parentBridgeId: parent?.bridgeId, ...(parent && { projectName: parent.projectName }) }
         : { projectName: p.projectName ?? undefined, ...(p.detach && { parentSessionId: undefined, parentBridgeId: undefined }) });
-    if (how !== "unreported") hear({ data: { type: "session_update", session: next } });
+    if (how === "overtaken") hear({ data: { type: "session_update", session: report(p.sessionId, { status: "error" }) } });
+    else if (how !== "unreported") hear({ data: { type: "session_update", session: next } });
     if (how === "lost") lose(Object.assign(new Error("x"), { code: "outcome_unknown" })); else answer({ requestId: command.requestId, success: true, data: { session: next } });
   });
   const errors: string[] = [], shown = (id: string) => view.result.current.list.sessions.find(session => session.id === id)!;
@@ -146,6 +150,24 @@ it("a project of the same name with another id is another project", async () => 
 it("a second Stop or Rerun without an answer to the first says that the computer has not answered yet", async () => {
   const p = await start(agent("Fig")); await p.stop("Fig"); expect(p.words()).toBe(""); await p.stop("Fig"); expect(p.words()).toBe("“Fig” was told to stop. Its computer has not answered yet."); await p.arrive(); expect(p.words()).toBe("");
   await p.rerun("Fig"); await p.rerun("Fig"); expect(p.words()).toBe("“Fig” was told to start again. Its computer has not answered yet."); await p.arrive(); expect(p.words()).toBe(""); expect(p.sent).toHaveLength(2);
+});
+it("a manager on another computer is named with its computer", async () => {
+  const p = await start(agent("Fig"), agent("Boss", { bridgeId: "elm" })); await p.under("Fig", "Boss"); expect(p.shown("Fig")).toMatchObject({ parentSessionId: "Boss", parentBridgeId: "elm" });
+  expect(p.way[0].command.payload).toEqual({ sessionId: "Fig", bridgeId: "oak", parentSessionId: "Boss", parentBridgeId: "elm" }); await p.arrive(); expect(p.computer("Fig")).toMatchObject({ parentSessionId: "Boss", parentBridgeId: "elm" });
+});
+it("a Rerun that waits for Stop is not sent for the next account, and its words and sign are gone", async () => {
+  const p = await start(agent("Fig")); await p.stop("Fig"); await p.rerun("Fig"); await p.rerun("Fig"); expect(p.waits("Fig")).toBe(true); expect(p.words()).not.toBe("");
+  await act(async () => p.view.rerender({ user: "other" })); await p.add(agent("Fig")); expect(p.shown("Fig")).toBeDefined(); expect(p.waits("Fig")).toBe(false); expect(p.words()).toBe("");
+  await p.arrive(); expect(p.sent).toHaveLength(1); expect(p.way).toEqual([]); expect(p.waits("Fig")).toBe(false); expect(p.words()).toBe("");
+});
+it("a computer that answers with another project than the wanted one has not done it", async () => {
+  const p = await start(agent("Fig")); await p.to("Fig", "A"); await p.arrive(0, "elsewhere"); expect(p.errors).toEqual(["Computer returned an invalid project assignment"]); expect(p.shown("Fig").projectName).toBe("Elsewhere");
+});
+it("an answer that is older than the last report does not bring the old row back", async () => {
+  const p = await start(agent("Fig")); await p.rename("Fig", "new"); await p.arrive(0, "overtaken"); expect(p.shown("Fig")).toMatchObject({ name: "new", status: "error" });
+});
+it("no answer in time says so", async () => {
+  const p = await start(agent("Fig")); await p.stop("Fig"); await p.arrive(0, "in time"); expect(p.words()).toBe(`“Fig” could not be stopped. ${NO_ANSWER_IN_TIME}`);
 });
 it("what waits for an agent that is removed is not sent, and holds nobody up", async () => {
   const p = await start(agent("Fig"), agent("X"), agent("Plum")); await p.rename("Fig", "one"); await p.rename("Fig", "two"); await p.under("Plum", "X"); await p.to("Fig", "A"); await p.rename("X", "new");
