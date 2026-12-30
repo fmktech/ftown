@@ -1,7 +1,9 @@
-import { expect, type Page, type TestInfo } from "@playwright/test";
+import { expect, type Locator, type Page, type TestInfo } from "@playwright/test";
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdir, rm, rmdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { promisify } from "node:util";
 import { test } from "../helpers/fixtures";
 import {
   login,
@@ -15,6 +17,8 @@ import { bridgeApiFetch, readBridgePointer, waitForSessionId } from "../helpers/
 import { restartBridge } from "../helpers/bridge-process";
 import { holdIncoming } from "../helpers/pq-transport";
 import { BRIDGE_HOME, seedClaudeTranscript } from "../helpers/bridge-fixtures";
+import { E2E_DIR } from "../helpers/config";
+import { isolatedEnv } from "../../scripts/test-env/real-config-env.mjs";
 
 /**
  * Session lifecycle e2e: the refactored launch/lifecycle paths
@@ -66,6 +70,27 @@ async function parentOf(sid: string): Promise<string | null> {
 
 async function removeSessionQuietly(sid: string): Promise<void> {
   await bridgeApiFetch("DELETE", `/api/sessions/${sid}`).catch(() => undefined);
+}
+
+/** The list keeps a project until it is deleted, and the tests after this one share the list. */
+async function deleteProjects(names: string[]): Promise<void> {
+  const cli = async (...args: string[]) => (await promisify(execFile)(process.execPath, [join(E2E_DIR, "../bridge/dist/ftown-cli.js"), "projects", ...args], { env: isolatedEnv(BRIDGE_HOME, {}), timeout: 45_000 })).stdout;
+  const { projects } = JSON.parse(await cli("list", "--json")) as { projects: { id: string; name: string }[] };
+  for (const project of projects) if (names.includes(project.name)) await cli("delete", project.id);
+}
+
+/**
+ * Drags as a person does: takes hold first, then scrolls to the target. `dragTo` presses, scrolls and moves only then: in a long list the row
+ * is no longer under the mouse at the first move, and no drag begins.
+ */
+async function dragInList(page: Page, source: Locator, target: Locator): Promise<void> {
+  await source.hover();
+  const box = (await source.boundingBox())!;
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 + 12, box.y + box.height / 2 + 4, { steps: 3 });
+  await target.scrollIntoViewIfNeeded();
+  await target.hover(); await target.hover(); // The second one makes sure that the target is told of the drag above it.
+  await page.mouse.up();
 }
 
 /** A phone has a bar of one line; the usage and the actions are in its menu. */
@@ -199,18 +224,20 @@ test.describe("session lifecycle", () => {
   test("drag project headings to reorder and retain the order after reload", async ({ page }) => {
     await login(page);
     const names = ["A", "B", "C"].map(prefix => prefix + randomUUID());
-    for (const name of names) {
-      await page.getByRole("button", { name: "+ Create project", exact: true }).click();
-      await page.getByRole("dialog").getByLabel("Project name", { exact: true }).fill(name);
-      await page.getByRole("button", { name: "Create", exact: true }).click();
-    }
-    const heading = (name: string) => page.getByRole("button", { name, exact: true });
-    await heading(names[2]).dragTo(heading(names[0]));
-    const regions = page.locator("#dashboard-sidebar section").filter({ has: page.getByRole("button", { name: new RegExp(names.join("|")) }) });
-    const order = () => regions.evaluateAll(nodes => nodes.map(node => node.getAttribute("aria-label")));
-    await expect.poll(order).toEqual([names[2], names[0], names[1]]);
-    await reconnectDashboard(page);
-    await expect.poll(order).toEqual([names[2], names[0], names[1]]);
+    try {
+      for (const name of names) {
+        await page.getByRole("button", { name: "+ Create project", exact: true }).click();
+        await page.getByRole("dialog").getByLabel("Project name", { exact: true }).fill(name);
+        await page.getByRole("button", { name: "Create", exact: true }).click();
+      }
+      const heading = (name: string) => page.getByRole("button", { name, exact: true });
+      await heading(names[2]).dragTo(heading(names[0]));
+      const regions = page.locator("#dashboard-sidebar section").filter({ has: page.getByRole("button", { name: new RegExp(names.join("|")) }) });
+      const order = () => regions.evaluateAll(nodes => nodes.map(node => node.getAttribute("aria-label")));
+      await expect.poll(order).toEqual([names[2], names[0], names[1]]);
+      await reconnectDashboard(page);
+      await expect.poll(order).toEqual([names[2], names[0], names[1]]);
+    } finally { await deleteProjects(names); }
   });
 
   test("move a legacy No project session into a new empty project", async ({ page }) => {
@@ -234,7 +261,7 @@ test.describe("session lifecycle", () => {
       await page.getByRole("dialog").getByLabel("Project name", { exact: true }).fill(project);
       await page.getByRole("button", { name: "Create", exact: true }).click();
       const target = page.getByRole("region", { name: project, exact: true });
-      await source.dragTo(target.getByRole("button", { name: project, exact: true }));
+      await dragInList(page, source, target.getByRole("button", { name: project, exact: true }));
       await expect.poll(async () => {
         const result = await bridgeApiFetch("GET", `/api/sessions/${id}`);
         return (result.body as { session?: { projectName?: string } }).session?.projectName;
@@ -337,6 +364,7 @@ test.describe("session lifecycle", () => {
       await expect(renamedProject).toHaveCount(0);
     } finally {
       await rm(directory, { recursive: true, force: true });
+      await deleteProjects([project, `${project} renamed`]); // Only left when the test has failed.
     }
   });
 
@@ -434,7 +462,7 @@ test.describe("session lifecycle", () => {
       // No answer comes back until both are dropped: the second drop is always made while the first move is on its way.
       await line.hold();
       for (const project of projects) {
-        await manager.dragTo(section(project).getByRole("button", { name: project, exact: true }));
+        await dragInList(page, manager, section(project).getByRole("button", { name: project, exact: true }));
         for (const name of names) await expect(section(project).getByRole("button", { name: new RegExp(name) })).toBeVisible();
       }
       await line.release();
@@ -444,6 +472,7 @@ test.describe("session lifecycle", () => {
       await expect(section(projects[0]).getByRole("button", { name: new RegExp(names[0]) })).toHaveCount(0);
     } finally {
       for (const id of ids.reverse()) await removeSessionQuietly(id);
+      await deleteProjects(projects);
     }
   });
 
