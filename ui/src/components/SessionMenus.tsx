@@ -1,8 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { safeArea } from "@/lib/safe-area";
 import type { ProjectBoardControls, ProjectGroups } from "@/hooks/dashboard/useProjectGroups";
 import { parsePullRequestUrl } from "@/lib/pull-request-url";
 import type { OfflineBridge } from "@/lib/session-reachability";
@@ -10,125 +9,21 @@ import type { Session } from "@/types";
 import { ProjectSettingsDialog } from "./ProjectSettingsDialog";
 import { HandoffDialog } from "./SessionBlockBadge";
 import { managersFor } from "@/lib/session-drop";
+import { useClampedMenuPosition, useDismissContextMenu } from "./ContextMenu";
+import { MenuIcon, type MenuIconName } from "./menu-icons";
 import { SidebarFormDialog } from "./SidebarFormDialog";
 
 type ContextMenuState = { kind: "session"; session: Session; x: number; y: number; /** Lines above the entries. */ details?: readonly string[] };
 
-const menuButtonStyle = {
-  display: "block" as const,
-  width: "100%",
-  textAlign: "left" as const,
-  padding: "6px 12px",
-  background: "transparent",
-  border: "none",
-  cursor: "pointer",
-  fontSize: 14,
-};
-
-const contextMenuPanelStyle = {
-  position: "fixed" as const,
-  zIndex: 9999,
-  background: "var(--bg-surface)",
-  border: "3px solid var(--m2-border)",
-  borderRadius: "var(--radius-md)",
-  padding: "4px 0",
-  minWidth: 120,
-  boxShadow: "0 5px 0 var(--m2-shadow)",
-  fontSize: 14,
-};
-
-function useDismissContextMenu(onClose: () => void, menuRef: React.RefObject<HTMLDivElement | null>): void {
-  useEffect(() => {
-    function handleClickOutside(e: MouseEvent | TouchEvent): void {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        onClose();
-      }
-    }
-    function handleKeyDown(e: KeyboardEvent): void {
-      if (e.key === "Escape") onClose();
-    }
-    function handleScroll(): void {
-      onClose();
-    }
-
-    document.addEventListener("mousedown", handleClickOutside);
-    document.addEventListener("touchstart", handleClickOutside);
-    document.addEventListener("keydown", handleKeyDown);
-    // A scroll that was already under way when the menu opened (the list settling after a section expanded, or the row being
-    // brought into view for the very click that opened it) reports its event on the next frame. That event is not the user
-    // scrolling away from the menu, so scrolls only dismiss from the frame after the one the menu opened in.
-    const armed = requestAnimationFrame(() => window.addEventListener("scroll", handleScroll, true));
-    return () => {
-      cancelAnimationFrame(armed);
-      document.removeEventListener("mousedown", handleClickOutside);
-      document.removeEventListener("touchstart", handleClickOutside);
-      document.removeEventListener("keydown", handleKeyDown);
-      window.removeEventListener("scroll", handleScroll, true);
-    };
-  }, [onClose, menuRef]);
-}
-
-// Keep a context menu fully on screen: measure it after mount and clamp the
-// desired (x, y) into the viewport with a small margin. Without this, menus
-// opened on rows near the bottom of the list render partly off-screen.
-function useClampedMenuPosition(
-  x: number,
-  y: number,
-  menuRef: React.RefObject<HTMLDivElement | null>,
-): { top: number; left: number } {
-  const [pos, setPos] = useState({ top: y, left: x });
-  useLayoutEffect(() => {
-    const el = menuRef.current;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    const margin = 8, safe = safeArea();
-    const maxLeft = window.innerWidth - safe.right - rect.width - margin;
-    const maxTop = window.innerHeight - safe.bottom - rect.height - margin;
-    setPos({
-      top: Math.max(safe.top + margin, Math.min(y, maxTop)),
-      left: Math.max(safe.left + margin, Math.min(x, maxLeft)),
-    });
-  }, [x, y, menuRef]);
-  return pos;
-}
-
-function ContextMenuButton({
-  label,
-  onClick,
-  color = "var(--text-secondary)",
-  disabled = false,
-  largeOnMobile = false,
-}: {
+/** Its look is in app/menus.css. `kind`: the colour of the words. */
+function ContextMenuButton({ icon, label, onClick, kind, disabled = false }: {
+  icon: MenuIconName;
   label: string;
   onClick: () => void;
-  color?: string;
+  kind?: "open" | "waits" | "danger";
   disabled?: boolean;
-  largeOnMobile?: boolean;
 }) {
-  return (
-    <button
-      type="button"
-      role="menuitem"
-      onClick={onClick}
-      disabled={disabled}
-      className={`${largeOnMobile ? "min-h-11 text-sm md:min-h-0 md:text-xs" : ""} session-context-menu-item`}
-      style={{
-        ...menuButtonStyle,
-        fontSize: largeOnMobile ? undefined : menuButtonStyle.fontSize,
-        color: disabled ? "var(--text-faint)" : color,
-        cursor: disabled ? "not-allowed" : "pointer",
-        opacity: disabled ? 0.5 : 1,
-      }}
-      onMouseEnter={(e) => {
-        if (!disabled) e.currentTarget.style.background = "var(--bg-hover)";
-      }}
-      onMouseLeave={(e) => {
-        e.currentTarget.style.background = "transparent";
-      }}
-    >
-      {label}
-    </button>
-  );
+  return <button type="button" role="menuitem" onClick={onClick} disabled={disabled} className="session-context-menu-item" data-kind={kind}><MenuIcon name={icon} />{label}</button>;
 }
 
 export function ProjectMenu({ anchor, onClose, onSettings, onHide, moveUp, moveDown }: {
@@ -145,7 +40,7 @@ export function ProjectMenu({ anchor, onClose, onSettings, onHide, moveUp, moveD
   const pos = useClampedMenuPosition(rect.left, rect.bottom, ref);
   useEffect(() => { ref.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus(); }, []);
   function act(action?: () => void) { onClose(); anchor.focus(); action?.(); }
-  return createPortal(<div ref={ref} role="menu" aria-label="Project actions" style={{ ...contextMenuPanelStyle, ...pos }}
+  return createPortal(<div ref={ref} role="menu" aria-label="Project actions" className="action-menu" style={pos}
     onKeyDown={event => {
       if (event.key === "Escape") { event.stopPropagation(); act(); return; }
       if (event.key === "Tab") { onClose(); anchor.focus(); return; }
@@ -154,10 +49,10 @@ export function ProjectMenu({ anchor, onClose, onSettings, onHide, moveUp, moveD
       const next = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: items.length - 1 }[event.key];
       if (next !== undefined) { event.preventDefault(); items[(next + items.length) % items.length].focus(); }
     }}>
-    {onSettings && <ContextMenuButton largeOnMobile label="Project settings" onClick={() => act(onSettings)} />}
-    <ContextMenuButton largeOnMobile label="Move up" disabled={!moveUp} onClick={() => act(moveUp)} />
-    <ContextMenuButton largeOnMobile label="Move down" disabled={!moveDown} onClick={() => act(moveDown)} />
-    <ContextMenuButton largeOnMobile label="Hide project" onClick={() => act(onHide)} />
+    {onSettings && <ContextMenuButton icon="gear" label="Project settings" onClick={() => act(onSettings)} />}
+    <ContextMenuButton icon="up" label="Move up" disabled={!moveUp} onClick={() => act(moveUp)} />
+    <ContextMenuButton icon="down" label="Move down" disabled={!moveDown} onClick={() => act(moveDown)} />
+    <ContextMenuButton icon="hide" label="Hide project" onClick={() => act(onHide)} />
   </div>, document.body);
 }
 
@@ -207,12 +102,12 @@ function SessionContextMenu({
       role="menu"
       aria-label="Session actions"
       tabIndex={-1}
-      className="w-[220px] max-w-[calc(100vw-16px)] md:w-auto md:max-w-none md:min-w-[120px]"
-      style={{ ...contextMenuPanelStyle, minWidth: undefined, top: pos.top, left: pos.left, outline: "none" }}
+      className="action-menu of-session"
+      style={pos}
     >
-      {!!menu.details?.length && <div className="mb-1 max-w-[280px] border-b border-[var(--border-muted)] px-3 pb-2 pt-1.5 text-xs text-[var(--text-muted)]" style={{ overflowWrap: "anywhere" }}>{menu.details.map((line, index) => <p key={index}>{line}</p>)}</div>}
+      {!!menu.details?.length && <div className="menu-details">{menu.details.map((line, index) => <p key={index}>{line}</p>)}</div>}
       {pullRequest && onReviewPullRequest ? (
-        <ContextMenuButton largeOnMobile label="Review pull request" color="var(--accent)" onClick={() => { onReviewPullRequest(menu.session.id); onClose(); }} />
+        <ContextMenuButton icon="pr" label="Review pull request" kind="open" onClick={() => { onReviewPullRequest(menu.session.id); onClose(); }} />
       ) : pullRequest && (
         <a
           role="menuitem"
@@ -221,42 +116,27 @@ function SessionContextMenu({
           rel="noopener noreferrer"
           aria-label={`Open pull request: PR #${pullRequest.number} in ${pullRequest.repository}: ${pullRequest.url}`}
           title={pullRequest.url}
-          className="min-h-11 text-sm md:min-h-0 md:text-xs focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--accent)]"
-          style={{ ...menuButtonStyle, fontSize: undefined, color: "var(--accent)" }}
+          className="session-context-menu-item"
+          data-kind="open"
           onClick={(event) => { event.stopPropagation(); onClose(); }}
-          onMouseEnter={(event) => { event.currentTarget.style.background = "var(--bg-hover)"; }}
-          onMouseLeave={(event) => { event.currentTarget.style.background = "transparent"; }}
         >
-          Open pull request
+          <MenuIcon name="link" />Open pull request
         </a>
       )}
       {menu.session.block && onHandoff && (
-        <ContextMenuButton largeOnMobile label="Hand off" color="var(--status-pending)" disabled={offline} onClick={() => { onHandoff(menu.session); onClose(); }} />
+        <ContextMenuButton icon="hand" label="Hand off" kind="waits" disabled={offline} onClick={() => { onHandoff(menu.session); onClose(); }} />
       )}
       {menu.session.block && onDismissBlock && (
-        <ContextMenuButton largeOnMobile label="Dismiss badge" disabled={offline} onClick={() => { void onDismissBlock(menu.session).catch(console.error); onClose(); }} />
+        <ContextMenuButton icon="close" label="Dismiss badge" disabled={offline} onClick={() => { void onDismissBlock(menu.session).catch(console.error); onClose(); }} />
       )}
-      {onAddChild && <ContextMenuButton largeOnMobile label="Create subsession" disabled={offline} onClick={() => { onAddChild(); onClose(); }} />}
-      {canMove && <ContextMenuButton largeOnMobile label="Move to project…" disabled={offline} onClick={() => { onMoveToProject(); onClose(); }} />}
-      {onMoveUnder && <ContextMenuButton largeOnMobile label="Move under…" disabled={offline} onClick={() => { onMoveUnder(); onClose(); }} />}
-      <ContextMenuButton largeOnMobile label="Rename" disabled={offline} onClick={() => { onRename(menu.session); onClose(); }} />
-      <ContextMenuButton largeOnMobile label="Clone" disabled={offline} onClick={() => { onClone(menu.session); onClose(); }} />
-      {isRunning && (
-        <ContextMenuButton
-          largeOnMobile
-          disabled={offline}
-          label="Stop"
-          color="var(--status-error)"
-          onClick={() => { onStop(menu.session.id); onClose(); }}
-        />
-      )}
-      <ContextMenuButton
-        largeOnMobile
-        label="Remove"
-        disabled={offline}
-        color="var(--status-error)"
-        onClick={() => { onRemove(menu.session.id); onClose(); }}
-      />
+      {onAddChild && <ContextMenuButton icon="plus" label="Create subsession" disabled={offline} onClick={() => { onAddChild(); onClose(); }} />}
+      {canMove && <ContextMenuButton icon="folder" label="Move to project…" disabled={offline} onClick={() => { onMoveToProject(); onClose(); }} />}
+      {onMoveUnder && <ContextMenuButton icon="fold" label="Move under…" disabled={offline} onClick={() => { onMoveUnder(); onClose(); }} />}
+      <ContextMenuButton icon="edit" label="Rename" disabled={offline} onClick={() => { onRename(menu.session); onClose(); }} />
+      <ContextMenuButton icon="copy" label="Clone" disabled={offline} onClick={() => { onClone(menu.session); onClose(); }} />
+      <div role="separator" className="menu-line" />
+      {isRunning && <ContextMenuButton icon="stop" label="Stop" kind="danger" disabled={offline} onClick={() => { onStop(menu.session.id); onClose(); }} />}
+      <ContextMenuButton icon="trash" label="Remove" kind="danger" disabled={offline} onClick={() => { onRemove(menu.session.id); onClose(); }} />
     </div>,
     document.body
   );

@@ -51,15 +51,14 @@ export function SessionConfirmDialog({ action, sessionId, name, running, working
     onConfirm();
     onClose();
   };
-  return createPortal(<dialog ref={ref} aria-labelledby={titleId} aria-describedby={textId} className="computers-dialog p-4"
-    style={{ width: "min(22rem, calc(100vw - 2rem))" }}
+  return createPortal(<dialog ref={ref} aria-labelledby={titleId} aria-describedby={textId} className="computers-dialog question"
     onCancel={event => { event.preventDefault(); onClose(); }}
     onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
-    <h2 id={titleId} className="text-sm font-semibold break-words">{stop ? "Stop" : "Remove"} “{name}”?</h2>
-    <p id={textId} aria-live="polite" className="mt-1.5 mb-4 text-xs leading-relaxed text-[var(--text-secondary)]">{text}</p>
-    <div className="flex flex-wrap justify-end gap-2">
-      <button ref={keepRef} type="button" className="btn-ghost min-h-11 px-3.5 md:min-h-9" onClick={onClose}>{stop ? "Keep running" : "Keep session"}</button>
-      <button type="button" className="btn-danger min-h-11 px-3.5 md:min-h-9 aria-disabled:cursor-not-allowed aria-disabled:opacity-40" aria-disabled={!!offlineComputer} onClick={confirm}>{stop ? "Stop session" : "Remove session"}</button>
+    <h2 id={titleId}>{stop ? "Stop" : "Remove"} “{name}”?</h2>
+    <p id={textId} aria-live="polite">{text}</p>
+    <div className="question-buttons">
+      <button ref={keepRef} type="button" className="btn-ghost" onClick={onClose}>{stop ? "Keep running" : "Keep session"}</button>
+      <button type="button" className="btn-danger aria-disabled:cursor-not-allowed aria-disabled:opacity-40" aria-disabled={!!offlineComputer} onClick={confirm}>{stop ? "Stop session" : "Remove session"}</button>
     </div>
   </dialog>, document.body);
 }

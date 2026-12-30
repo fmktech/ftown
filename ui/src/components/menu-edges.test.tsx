@@ -26,3 +26,15 @@ it.each([["of a list", (x: number, y: number) => <Plain x={x} y={y} />], ["of a 
   expect(place(840, 380)).toEqual(["577px", "61px"]);
   expect(place(300, 40)).toEqual(["300px", "40px"]);
 });
+
+/** Closes on a scroll of the page, but only from the frame after it opened. */
+const nextFrame = () => new Promise(done => requestAnimationFrame(done));
+it("a menu that is higher than the screen can be scrolled itself; a scroll of the page closes it", async () => {
+  const onClose = vi.fn(), anchor = document.createElement("button"); document.body.append(anchor);
+  render(<ProjectMenu anchor={anchor} onClose={onClose} onHide={() => {}} />);
+  await nextFrame();
+  screen.getByRole("menu").dispatchEvent(new Event("scroll"));
+  expect(onClose).not.toHaveBeenCalled();
+  document.body.dispatchEvent(new Event("scroll"));
+  expect(onClose).toHaveBeenCalledTimes(1);
+});
