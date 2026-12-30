@@ -1,4 +1,4 @@
-import { stylesBesideThePage } from "./late-styles";
+import { withStyles } from "./late-styles";
 import { saveLoadedFiles } from "./workspace-offline";
 
 /* The way to the Skills page and the model routing. Nothing of them is imported here: the first terminal must not wait for them. */
@@ -6,10 +6,10 @@ import { saveLoadedFiles } from "./workspace-offline";
 export type Management = typeof import("@/components/management");
 let loading: Promise<Management> | undefined, here: Management | undefined;
 
+const files = withStyles(() => import(/* webpackFetchPriority: "low" */ "@/components/management"));
 /** Asked for once. After a failure the next call asks again. The low priority leaves the line to the terminal. */
 export function loadManagement(): Promise<Management> {
-  if (!loading) stylesBesideThePage();
-  loading ??= import(/* webpackFetchPriority: "low" */ "@/components/management").then(file => {
+  loading ??= files().then(file => {
     here = file;
     void saveLoadedFiles().catch(() => {}); // Without it only the saved page misses them.
     return file;
