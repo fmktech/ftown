@@ -135,3 +135,75 @@ test("keys that are pressed while the page waits for the map go nowhere", async 
     await expect(page.locator('dialog[open], [role="dialog"]:visible, [role="menu"]:visible')).toHaveCount(0);
   });
 });
+
+test("a map whose files hang holds up nothing: the list comes, a terminal works, and a new person hears no complaint", async ({ page }) => {
+  test.setTimeout(180_000);
+  const [one] = names("Works");
+  await withShells([one], async () => {
+    await loginWorkspace(page, { face: "never chosen", bridge: "writer" });
+    await expect(tile(page, one)).toBeVisible({ timeout: 30_000 });
+    // The next start is again the one of somebody who has never seen the map.
+    await page.addInitScript(() => { for (const key of Object.keys(localStorage)) if (key.startsWith("ftown:map2:")) localStorage.removeItem(key); });
+    const files = await mapFiles(page), held: string[] = [];
+    await page.route(url => files.some(file => url.pathname.endsWith(file)), route => { held.push(route.request().url()); });
+    await page.reload();
+    await unlocked(page, list(page));
+    expect(held).toHaveLength(files.length);
+    await expect(map(page)).toHaveCount(0);
+    await expect(page.getByText(/The map/)).toHaveCount(0);
+    await page.getByRole("button", { name: new RegExp(one) }).first().click();
+    await terminalRoundTrip(page);
+    expect(await choice(page)).toEqual([]);
+  });
+});
+
+test("the map's style file alone hangs or fails, at the start and when asked for: it is said, the page works, and the next press brings the map", async ({ page }) => {
+  test.setTimeout(240_000);
+  await loginWorkspace(page, { face: "map", bridge: "writer" });
+  const [styles, ...more] = (await mapFiles(page)).filter(file => file.endsWith(".css"));
+  expect(more).toEqual([]);
+  let now: "comes" | "hangs" | "is missing" | "breaks off" = "comes";
+  await page.route(url => url.pathname.endsWith(styles), async route => {
+    if (now === "comes") await route.continue();
+    else if (now === "is missing") await route.fulfill({ status: 404, contentType: "text/plain", body: "" });
+    else if (now === "breaks off") await route.abort("connectionreset");
+  });
+  const failed = page.getByText(/^The map could not be loaded\./), slow = page.getByText("The map takes long to load.", { exact: true }), again = page.getByRole("button", { name: "Try again", exact: true });
+  const toList = async () => { await page.getByRole("button", { name: "Menu", exact: true }).click(); await page.getByRole("button", { name: "Classic view" }).click(); await expect(list(page)).toBeVisible(); };
+  const ask = async () => { await page.getByRole("button", { name: /^Account: / }).click(); await page.getByRole("button", { name: "Map view" }).click(); };
+  for (const fault of ["is missing", "breaks off"] as const) {
+    now = fault;
+    await page.reload();
+    await unlocked(page, list(page));
+    await expect(failed).toBeVisible();
+    now = "comes";
+    await again.click();
+    await expect(map(page)).toBeVisible();
+    await expect(page.locator(".m2 .m2-top")).toHaveCSS("position", "absolute");
+
+    await toList();
+    now = fault;
+    await page.reload();
+    await unlocked(page, list(page));
+    await ask();
+    await expect(failed).toBeVisible();
+    await expect(list(page)).toBeVisible();
+    now = "comes";
+    await again.click();
+    await expect(map(page)).toBeVisible();
+  }
+  now = "hangs";
+  await page.reload();
+  await unlocked(page, list(page));
+  await expect(slow).toBeVisible();
+  now = "comes";
+  await page.reload();
+  await unlocked(page, map(page));
+  await toList();
+  now = "hangs";
+  await page.reload();
+  await unlocked(page, list(page));
+  await ask();
+  await expect(slow).toBeVisible();
+  await expect(list(page)).toBeEnabled();
+});

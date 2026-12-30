@@ -1,4 +1,5 @@
 import type { MapFace } from "@/components/map";
+import { stylesBesideThePage } from "./late-styles";
 import { saveLoadedFiles } from "./workspace-offline";
 
 /* The switch of the map and the way to its code. Nothing of the map itself is imported here: today's page must not load it. */
@@ -8,6 +9,7 @@ let loading: Promise<typeof MapFace> | undefined;
 
 /** Asked for once. After a failure the next call asks again. Not `React.lazy`: a missing file there counts as a crash of the page. */
 export function loadMap(): Promise<typeof MapFace> {
+  if (!loading) stylesBesideThePage();
   loading ??= import("@/components/map").then(file => {
     void saveLoadedFiles().catch(() => {}); // Without it the map is missing offline, and today's page opens.
     return file.MapFace;

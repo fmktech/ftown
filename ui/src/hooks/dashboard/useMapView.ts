@@ -117,9 +117,9 @@ export function useMapView(account: string): MapView {
       place(mark?.at ?? null); setWanted(mark?.at ?? null); setWantedPair(mark?.pair ?? null);
       if (live.current.early) opened(live.current.early);
     };
-    // Who has never seen the map hears nothing of its being late: today's page is whole, and the next load tries again.
+    // Who has pressed for it goes on waiting, and is told after the same time. Who has never seen the map hears nothing of its being late: today's page is whole, and the next load tries again.
     const stranger = giveUp && !mapKnown(account);
-    const timer = giveUp ? window.setTimeout(() => end(stranger ? null : "slow"), GIVE_UP_MS) : 0;
+    const timer = window.setTimeout(() => { if (giveUp) end(stranger ? null : "slow"); else if (turn === live.current.asked) setProblem("slow"); }, GIVE_UP_MS);
     loadMap().then(face => end(null, face), () => end(stranger ? "missed" : "failed"));
   }, [account, place, opened]);
   useEffect(() => {

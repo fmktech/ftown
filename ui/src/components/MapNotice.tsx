@@ -19,7 +19,8 @@ export function MapNotice({ view: { waiting, problem, turnOn, dismissProblem, Fa
   return <div role="status" className={BAR}>
     <span className="mr-auto">{problem === "ready" ? "The map is ready." : problem === "missed" ? "This is the list of your agents. The map of them did not load this time." : problem === "slow" ? "The map takes long to load." : problem === "stopped" ? "The map had an error and was switched off." : "The map could not be loaded. After an update, load the page again."}</span>
     <button type="button" className="btn-accent min-h-11 px-4" onClick={turnOn}>{problem === "ready" ? "Open the map" : "Try again"}</button>
-    {problem === "failed" && <button type="button" className="btn-ghost min-h-11 px-4" onClick={() => window.location.reload()}>Load page again</button>}
+    {/* A file that hangs is not asked for a second time by "Try again". */}
+    {(problem === "failed" || problem === "slow") && <button type="button" className="btn-ghost min-h-11 px-4" onClick={() => window.location.reload()}>Load page again</button>}
     <button type="button" className="btn-ghost min-h-11 px-4" onClick={dismissProblem}>Not now</button>
   </div>;
 }
