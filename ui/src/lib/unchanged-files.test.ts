@@ -24,7 +24,7 @@ function device() {
   const fetch = async (value: Request, init?: { signal?: AbortSignal }) => {
     const url = new URL(address(value)), name = url.pathname + url.search, copy = own.get(name);
     if (copy && (value.cache === 'force-cache' || value.cache === 'default' && name.startsWith('/_next/'))) return answer(copy);
-    line.push(name); if (fault.hangs && name.includes(fault.hangs)) return new Promise<Response>((_, reject) => init!.signal!.addEventListener('abort', () => reject(new Error('Too slow')))); const file = host.get(name); if (!file) throw new TypeError('Offline');
+    line.push(name); if (fault.hangs && name.includes(fault.hangs)) return new Promise<Response>((_, reject) => init?.signal?.addEventListener('abort', () => reject(new Error('Too slow')))); const file = host.get(name); if (!file) throw new TypeError('Offline');
     if (name.startsWith('/_next/')) own.set(name, file);
     return answer(file);
   };
@@ -133,7 +133,7 @@ it('the map is saved with a new version although no older one has it, and opens 
 it('a map that never ends does not hold up the new version', async () => {
   const d = device(); d.release('two', { extra: true }); d.fault.hangs = map; const saving = d.worker('two').save();
   await vi.waitFor(() => expect(d.line).toContain(map + '?dpl=two')); expect(d.text('two', shell)).toContain('content="two"');
-  d.limit.reached(); await saving; expect([...d.stores.get(SAVED)!.keys()].some(name => name.includes(map))).toBe(false);
+  let saved = false; void saving.then(() => { saved = true; }); d.limit.reached(); await new Promise(done => setImmediate(done)); expect(saved).toBe(true); expect([...d.stores.get(SAVED)!.keys()].some(name => name.includes(map))).toBe(false);
 });
 
 it.each(['other content', 'no file', 'no room'])('with %s for the map the page is saved without it, and the page itself can bring it later', async what => {

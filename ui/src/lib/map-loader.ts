@@ -44,6 +44,8 @@ export const mapFailed = (account: string) => store(account, FAILED);
 export function mapComes(account: string): void {
   try { const word = localStorage.getItem(PREFIX + account); if (word === null || word.startsWith("failed:")) store(account, "default"); } catch { /* As above. */ }
 }
+/** Whether the map has been here before, or was asked for. Not knowing counts as no. */
+export function mapKnown(account: string): boolean { try { return localStorage.getItem(PREFIX + account) !== null; } catch { return false; } }
 const TOLD = "ftown:mapTold";
 /** One line, once on this device: that the map is the first page, and where the other one is. Not for who chose. */
 export function mapNews(account: string): "first" | "left" | null {

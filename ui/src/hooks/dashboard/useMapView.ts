@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ComponentType, type ReactNode } from "react";
 import { acts, onAct } from "@/lib/person";
-import { chooseMap, loadMap, mapComes, mapFailed, mapStart } from "@/lib/map-loader";
+import { chooseMap, loadMap, mapComes, mapFailed, mapKnown, mapStart } from "@/lib/map-loader";
 import type { SessionInboxPage } from "@/components/SessionInbox";
 import type { TerminalNow } from "@/components/Terminal";
 import type { DashboardController } from "./useDashboardController";
@@ -31,7 +31,8 @@ export function keptMark(): Record<string, Mark> | null {
   return mark && { [KEY]: mark };
 }
 
-export type MapProblem = "slow" | "failed" | "stopped" | "ready";
+/** "missed": the map did not load for somebody who has never seen it. */
+export type MapProblem = "slow" | "failed" | "missed" | "stopped" | "ready";
 export interface MapView {
   /** The map's code, once the map is the page. `null` on today's page. */
   Face: Face | null;
@@ -116,8 +117,10 @@ export function useMapView(account: string): MapView {
       place(mark?.at ?? null); setWanted(mark?.at ?? null); setWantedPair(mark?.pair ?? null);
       if (live.current.early) opened(live.current.early);
     };
-    const timer = giveUp ? window.setTimeout(() => end("slow"), GIVE_UP_MS) : 0;
-    loadMap().then(face => end(null, face), () => end("failed"));
+    // Who has never seen the map hears nothing of its being late: today's page is whole, and the next load tries again.
+    const stranger = giveUp && !mapKnown(account);
+    const timer = giveUp ? window.setTimeout(() => end(stranger ? null : "slow"), GIVE_UP_MS) : 0;
+    loadMap().then(face => end(null, face), () => end(stranger ? "missed" : "failed"));
   }, [account, place, opened]);
   useEffect(() => {
     // Another account in an open page changes nothing to be seen, and the map goes on under the new name.

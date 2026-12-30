@@ -196,12 +196,17 @@ describe("the map as the page", () => {
       let drawn: string | null | undefined; await fresh(null); cleanup(); localStorage.clear(); const { useMapView } = await import("./useMapView");
       renderHook(() => { if (useMapView("me").Face) drawn ??= word(); }); await settle(); expect(drawn).toBe("default");
     });
+    it.each(["true", "default"])("tells who has had the map (%s) that it is slow or missing", async known => {
+      vi.useFakeTimers();
+      files.load = async () => { throw new Error("404"); }; const missing = await fresh(known); await settle(); await settle(); expect(missing.view().problem).toBe("failed"); expect(word()).toBe(known); missing.unmount();
+      files.load = () => new Promise(() => {}); const late = await fresh(known); await act(async () => { await vi.advanceTimersByTimeAsync(3_000); }); expect(late.view().problem).toBe("slow"); expect(word()).toBe(known); late.unmount();
+    });
     it("stores an error of the running map, but nothing when its file is late or missing", async () => {
       const ran = await fresh(null); await settle(); act(() => ran.view().turnOff("stopped"));
       expect(ran.view()).toMatchObject({ Face: null, problem: "stopped" }); expect(word()).toBe("failed:b2");
       act(() => ran.view().turnOn()); await settle(); expect(ran.view().Face).toBe(Face); expect(word()).toBe("true"); ran.unmount();
-      files.load = async () => { throw new Error("404"); }; const missing = await fresh(null); await settle(); await settle(); expect(missing.view().problem).toBe("failed"); expect(word()).toBeNull(); missing.unmount();
-      files.load = () => new Promise(() => {}); const late = await fresh(null); await act(async () => { await vi.advanceTimersByTimeAsync(3_000); }); expect(late.view().problem).toBe("slow"); expect(word()).toBeNull(); expect(late.mapStart("me")).toBe("map");
+      files.load = async () => { throw new Error("404"); }; const missing = await fresh(null); await settle(); await settle(); expect(missing.view().problem).toBe("missed"); expect(word()).toBeNull(); missing.unmount();
+      files.load = () => new Promise(() => {}); const late = await fresh(null); await act(async () => { await vi.advanceTimersByTimeAsync(3_000); }); expect(late.view()).toMatchObject({ waiting: false, Face: null, problem: null }); expect(word()).toBeNull(); expect(late.mapStart("me")).toBe("map");
     });
     it("does not change in an open page with another account, and the map stands under its name too", async () => {
       const map = await fresh(null); await settle(); map.as("other"); await settle();
