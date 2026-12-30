@@ -1,5 +1,5 @@
 import { execFile, execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { homedir } from './home.js';
 import { join } from 'node:path';
@@ -142,15 +142,19 @@ export async function createTmuxSession(options: CreateTmuxSessionOptions): Prom
     .join('\n');
   writeFileSync(envFile, exports + '\n', { mode: 0o600 });
 
+  const shell = resolveSessionShellForTest(), unwanted = 'NO_COLOR FORCE_COLOR FTOWN_BACKGROUND_BRIDGE FTOWN_STARTED_BY_UPDATE';
   // Capture the real exit code so it survives the tmux attach client, whose
   // own exit code is unrelated. An EXIT trap fires even on explicit `exit`.
+  // fish has neither this trap nor `unset`; the shell that stays behind says how it ended.
   const inner = [
     // buildEnv strips these, but the tmux server env may still carry them.
-    'unset NO_COLOR FORCE_COLOR FTOWN_BACKGROUND_BRIDGE FTOWN_STARTED_BY_UPDATE',
+    shell.kind === 'fish' ? `set -e ${unwanted}` : `unset ${unwanted}`,
     `. ${shellQuote(envFile)}`,
     `command rm -f ${shellQuote(envFile)}`,
-    `__ftown_exit_file=${shellQuote(exitFilePath(options.sessionId))}`,
-    `trap 'printf "%s" "$?" > "$__ftown_exit_file"' EXIT`,
+    ...(shell.kind === 'fish' ? [] : [
+      `__ftown_exit_file=${shellQuote(exitFilePath(options.sessionId))}`,
+      `trap 'printf "%s" "$?" > "$__ftown_exit_file"' EXIT`,
+    ]),
     options.command,
   ].join('\n');
 
@@ -165,15 +169,93 @@ export async function createTmuxSession(options: CreateTmuxSessionOptions): Prom
   ];
   // Single-string shell-command keeps compatibility across tmux versions. The
   // outer string is parsed by POSIX sh; the resolved login shell receives the
-  // script as one literal `-c` argument.
-  args.push(sessionShellCommandLine(resolveSessionShellForTest(), inner));
+  // script as one literal `-c` argument. It is an argument of the shell that
+  // stays behind too, so that its quotes are not quoted a second time.
+  args.push(`exec /bin/sh -c ${shellQuote(stayBehind(name))} ftown ${sessionShellCommandLine(shell, inner)}`);
   if (options.run) args.push(';', 'set-option', '-t', name, RUN_OPTION, options.run);
 
-  await execFileAsync('tmux', args, { env: options.env });
+  for (let tries = 1; ; tries++) {
+    try { await execFileAsync('tmux', args, { env: options.env }); break; }
+    catch (error) {
+      // The server ends with its last session, which may be the one that was replaced above, and this call can still meet it. The next one starts a
+      // new server. A session takes its environment away first, so while that is there no program has begun.
+      const { stderr } = error as { stderr?: unknown };
+      if (tries === START_TRIES || !/^server exited( unexpectedly)?$/m.test(String(stderr)) || !existsSync(envFile)) throw error;
+    }
+  }
   invalidateTmuxSessionCache(options.sessionId);
 }
 
-const RUN_OPTION = '@ftown_run';
+const START_TRIES = 5;
+const RUN_OPTION = '@ftown_run', END_OPTION = '@ftown_end';
+
+/**
+ * Runs its arguments and stays when they have ended, however that was: it leaves the status in the tmux session, lets the clients go and holds the
+ * screen until takeTmuxEnd has read it. tmux itself can do this too (remain-on-exit, pane-died), but it misses the end of some programs: with
+ * utempter, as on Debian and Ubuntu, it does not listen for ended children for a moment just when the terminal of a program closes.
+ * INT and QUIT are caught and not ignored, because a program would inherit that. What this shell itself says about a killed program goes nowhere.
+ */
+const stayBehind = (name: string): string => [
+  'trap : INT QUIT',
+  'exec 3>&2 2>/dev/null',
+  '(exec 2>&3 3>&-; exec "$@")',
+  'e=$?',
+  // It is an error to let go of clients when there are none. And if tmux cannot be called, nobody would ever end a shell that stays.
+  `tmux set-option -t '=${name}:' ${END_OPTION} "$e" ';' if-shell -F -t '=${name}:' '#{session_attached}' 'detach-client -s =${name}' && exec sleep 2147483647`,
+  'exit "$e"',
+].join('\n');
+
+/** Lines above the last screen that are kept with it, and the most that is kept of both, in bytes. A longer history gives way to the screen alone. */
+const LAST_LINES = 1000;
+const LAST_BYTES = 256 * 1024;
+/** So long a tmux that does not answer may hold up the bridge. */
+const END_LIMIT_MS = 2000;
+
+export interface TmuxEnd {
+  /** What was on the screen and above it, as output for a terminal of the same size. Undefined: tmux did not say. */
+  screen?: string;
+  /** As a shell says it: 128 and the number of the signal for a program that was ended by one. */
+  status: number;
+}
+
+const askForEnd = (sessionId: string): string[] => ['-L', TMUX_SOCKET_NAME, 'display-message', '-p', '-t', `=${tmuxSessionName(sessionId)}:`, `#{${END_OPTION}}`];
+
+/**
+ * The session is there, but its program has ended. Never from the cache of hasTmuxSession, which only knows whether there is a session.
+ * The clients that are attached at the end are let go; one that attaches later has to ask this.
+ */
+export async function isTmuxProgramOver(sessionId: string): Promise<boolean> {
+  try {
+    const { stdout } = await execFileAsync('tmux', askForEnd(sessionId), { timeout: END_LIMIT_MS });
+    return String(stdout).trim() !== '';
+  } catch { return false; }
+}
+
+/**
+ * Reads how the program ended and its last screen, and ends the session. Undefined if there is none or its program runs. In one turn: a start,
+ * a stop or a removal cannot come in between, and the session is gone before another one with its name can be there.
+ */
+export function takeTmuxEnd(sessionId: string): TmuxEnd | undefined {
+  const target = `=${tmuxSessionName(sessionId)}`;
+  const run = (args: string[]) => execFileSync('tmux', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: END_LIMIT_MS, maxBuffer: 64 * 1024 * 1024 });
+  const tmux = (...args: string[]) => run(['-L', TMUX_SOCKET_NAME, ...args]);
+  // A client has just gone, so what is remembered about the session may be over.
+  invalidateTmuxSessionCache(sessionId);
+  let said: string;
+  try { said = run(askForEnd(sessionId)).trim(); } catch { return undefined; }
+  if (!said) return undefined;
+  const end: TmuxEnd = { status: Number(said) };
+  try {
+    // -J: a long line stays one line, also in a wider page.
+    const read = (from: number) => tmux('capture-pane', '-p', '-e', '-J', '-S', String(from), '-t', `${target}:`);
+    let screen = read(-LAST_LINES);
+    if (Buffer.byteLength(screen) > LAST_BYTES) screen = read(0);
+    // tmux writes line drawing with the second character set (SO, SI), which a terminal has to be told first.
+    end.screen = `\x1b)0${screen.trimEnd().replaceAll('\n', '\r\n')}\x1b[m\x0f\r\n`;
+  } catch { /* The end counts without its screen too. */ }
+  try { tmux('kill-session', '-t', target); } catch { void killTmuxSession(sessionId); }
+  return end;
+}
 
 /** The name of the run in a tmux session. One from before names were kept gets `fresh`. Undefined: tmux does not say. */
 export async function tmuxRunName(sessionId: string, fresh: string): Promise<string | undefined> {
