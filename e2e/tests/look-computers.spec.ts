@@ -1,4 +1,5 @@
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
+import { test } from "../helpers/fixtures";
 import { loginWorkspace } from "../helpers/pq-workspace";
 
 /** The window with the computers, and the one close button of all windows (ui/src/app/computers.css). */
