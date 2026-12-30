@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { AppUpdateNotice } from "./AppUpdateNotice";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { APP_UPDATE_CHECK_MS, AppUpdateNotice } from "./AppUpdateNotice";
 import { enableWorkspaceShell, offlineShellEnabled } from "@/lib/workspace-offline";
 
 vi.mock("@/lib/workspace-offline", () => ({ offlineShellEnabled: vi.fn(() => false), enableWorkspaceShell: vi.fn(async () => {}) }));
@@ -65,6 +65,18 @@ describe("application build notice", () => {
     expect(screen.queryByRole("dialog")).toBeNull(); expect(document.activeElement).toBe(field);
     fireEvent.click(screen.getByRole("button", { name: "Reload" })); expect(reload).toHaveBeenCalledOnce();
     fireEvent.click(screen.getByRole("button", { name: "Later" })); expect(screen.queryByRole("status")).toBeNull();
+  });
+  it.each([["the map", true], ["today's page", false]])("on %s a new version that is saved does not load the page while a text is begun, also hours later", async (_page, quiet) => {
+    vi.useFakeTimers(); vi.mocked(offlineShellEnabled).mockReturnValue(true); vi.mocked(enableWorkspaceShell).mockClear();
+    try {
+      let latest = "old-build"; vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, json: async () => ({ buildId: latest }) })));
+      const reload = vi.fn(); render(<><textarea aria-label="Answer" /><AppUpdateNotice quiet={quiet} reload={reload} buildId="old-build" /></>);
+      const field = screen.getByRole<HTMLTextAreaElement>("textbox"); field.focus(); fireEvent.change(field, { target: { value: "half an ans" } });
+      latest = "new-build"; await act(() => vi.advanceTimersByTimeAsync(3 * APP_UPDATE_CHECK_MS));
+      expect(enableWorkspaceShell).toHaveBeenCalledWith("new-build"); expect(screen.getByRole("button", { name: "Reload" })).toBeTruthy();
+      fireEvent(document, new Event("visibilitychange")); await act(() => vi.advanceTimersByTimeAsync(3 * APP_UPDATE_CHECK_MS));
+      expect(reload).not.toHaveBeenCalled(); expect(field.value).toBe("half an ans");
+    } finally { vi.useRealTimers(); vi.mocked(offlineShellEnabled).mockReturnValue(false); }
   });
   it("opens accessibly, focuses Later, suppresses the build, restores focus, and announces a later build", async () => {
     let latest = "new-build"; const fetcher = vi.fn(async () => ({ ok: true, json: async () => ({ buildId: latest }) }));
