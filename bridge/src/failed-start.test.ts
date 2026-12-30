@@ -241,11 +241,12 @@ test('a program that tmux has not begun yet counts, until it has failed', async 
 });
 
 /** What execFile says about a tmux that refuses. */
-const refused = (stderr: string, code: number | string = 1) => Object.assign(new Error(`Command failed: tmux -L ftown new-session …\n${stderr}`), { stderr, code });
+const refused = (stderr: string, code: number | string = 1) => Object.assign(new Error(`Command failed: tmux -L ftown new-session …\n${stderr}`), { stderr, code, cmd: 'tmux' });
 
 for (const [name, error, gone, words] of [
   ['says why', refused('no space for a terminal\n'), true, 'The program could not be started: no space for a terminal'],
   ['says nothing', refused('', 'ENOENT'), true, 'The program could not be started: tmux gave no reason (ENOENT)'],
+  ['was not asked', Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' }), true, 'The program could not be started: ENOSPC: no space left on device, write'],
   ['may have started it', refused('invalid option: @ftown_run'), false, `${UNREACHABLE} The start was refused: invalid option: @ftown_run`],
 ] as const) test(`a start that tmux refuses later is told in the terminal and in the record: tmux ${name}`, async t => {
   const b = await bench(t), asked: string[] = [];
@@ -276,6 +277,17 @@ test('Stop while tmux refuses the start stays silent', async () => {
   runner.getPreferredRuntime = () => 'tmux'; runner.on('error', (_id, error) => told.push(error));
   runner.run('s', 'zsh'); runner.stop('s'); refuse(); await seen; await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual([told, runner.mayHaveProgram('s')], [[], false]);
+});
+
+test('a refusal that is still looked at does not touch the run that has begun after Stop', async () => {
+  let answer!: (gone: boolean) => void, asked!: () => void;
+  const asks = new Promise<void>(resolve => { asked = resolve; }), told: unknown[] = []; let starts = 0;
+  const runner = new ProcessRunner({ createTmuxSession: () => ++starts === 1 ? Promise.reject(refused('no space')) : new Promise(() => {}), endRefusedStart: () => { asked(); return new Promise(resolve => { answer = resolve; }); }, now: () => 0 });
+  runner.getPreferredRuntime = () => 'tmux'; runner.on('error', (_id, error) => told.push(error));
+  runner.run('s', 'zsh'); await asks;
+  runner.stop('s'); runner.run('s', 'zsh');
+  answer(true); await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual([told, starts, runner.mayHaveProgram('s'), runner.getRuntime('s')], [[], 2, true, 'tmux']);
 });
 
 test('a direct program that cannot be started says it the same way', async () => {

@@ -130,7 +130,21 @@ function envFilePath(sessionId: string): string {
   return join(tmpdir(), `ftown-env-${sessionId}`);
 }
 
+/** The latest start of each session that is going on. After Stop a new one can begin before tmux has answered the one before. */
+const starting = new Map<string, symbol>();
+
 export async function createTmuxSession(options: CreateTmuxSessionOptions): Promise<void> {
+  const start = Symbol(options.sessionId);
+  starting.set(options.sessionId, start);
+  const latest = () => starting.get(options.sessionId) === start;
+  try { await create(options); } catch (error) {
+    // Under these names a newer start has its own files.
+    if (latest()) for (const file of [envFilePath, exitFilePath]) rmSync(file(options.sessionId), { force: true });
+    throw error;
+  } finally { if (latest()) starting.delete(options.sessionId); }
+}
+
+async function create(options: CreateTmuxSessionOptions): Promise<void> {
   const name = tmuxSessionName(options.sessionId);
   // Replace any stale session with the same name (e.g. retry after error).
   await killTmuxSession(options.sessionId);
@@ -181,10 +195,7 @@ export async function createTmuxSession(options: CreateTmuxSessionOptions): Prom
       // The server ends with its last session, which may be the one that was replaced above, and this call can still meet it. The next one starts a
       // new server. A session takes its environment away first, so while that is there no program has begun.
       const { stderr } = error as { stderr?: unknown };
-      if (tries === START_TRIES || !/^server exited( unexpectedly)?$/m.test(String(stderr)) || !existsSync(envFile)) {
-        for (const file of [envFile, exitFilePath(options.sessionId)]) rmSync(file, { force: true });
-        throw error;
-      }
+      if (tries === START_TRIES || !/^server exited( unexpectedly)?$/m.test(String(stderr)) || !existsSync(envFile)) throw error;
     }
   }
   invalidateTmuxSessionCache(options.sessionId);
@@ -467,9 +478,10 @@ export function listFtownTmuxSessions(): string[] {
   }
 }
 
-/** What tmux itself said, or its code. */
+/** What tmux itself said, or its code. If tmux was not called at all, as without space for the files of the start, the fault speaks for itself. */
 export function tmuxRefusal(error: unknown): string {
-  const { stderr, code } = (error ?? {}) as { stderr?: unknown; code?: unknown };
+  const { stderr, code, cmd } = (error ?? {}) as { stderr?: unknown; code?: unknown; cmd?: unknown };
+  if (cmd === undefined) return error instanceof Error ? error.message : String(error);
   return String(stderr ?? '').trim() || `tmux gave no reason${code === undefined || code === null ? '' : ` (${String(code)})`}`;
 }
 
