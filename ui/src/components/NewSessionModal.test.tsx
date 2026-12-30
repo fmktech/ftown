@@ -681,3 +681,16 @@ it("gives the focus back to the task after a failed start", async () => {
   await act(async () => { fireEvent.click(create()); });
   expect(document.activeElement).toBe(task());
 });
+
+it("gives the focus back to the window, not to a field, after a failed start on a touch screen", async () => {
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(pointer: coarse)" }));
+  try {
+  // A browser takes the keyboard from a button that is switched off; jsdom leaves it there.
+  const onSubmit = vi.fn(async () => { (document.activeElement as HTMLElement).blur(); throw new Error("The computer did not answer in time."); });
+  render(<NewSessionModal isOpen onClose={vi.fn()} onSubmit={onSubmit} defaults={{ projectName: "P", shellType: "shell" }} bridges={bridges} sendCommand={vi.fn(async () => ({ requestId: "r", success: true }))} />);
+  fireEvent.change(task(), { target: { value: "npm test" } });
+  create().focus();
+  await act(async () => { fireEvent.click(create()); });
+  expect(document.activeElement).toBe(screen.getByRole("dialog"));
+  } finally { vi.unstubAllGlobals(); }
+});
