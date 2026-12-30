@@ -17,7 +17,7 @@ describe('TerminalManager pre-attachment dimensions', () => {
     const manager = new TerminalManager();
     manager.resize('restored', 126, 35);
     assert.equal(manager.has('restored'), false);
-    assert.equal(manager.getSize('restored'), undefined);
+    assert.deepEqual(manager.getSize('restored'), { cols: 126, rows: 35 }, 'the program is started with it');
     manager.write('restored', tmuxRedraw(35));
     try {
       await new Promise<void>(resolve => manager.whenParsed('restored', resolve));
@@ -91,6 +91,45 @@ describe('TerminalManager.whenParsed', () => {
 });
 
 describe('TerminalManager.getSize', () => {
+  it('knows the size of a program that has ended, for the next one: the last one said, also after the end', async () => {
+    const manager = new TerminalManager();
+    manager.write('s', 'one');
+    manager.resize('s', 126, 38); // while output is unread
+    manager.end('s');
+    assert.equal(manager.has('s'), false);
+    assert.deepEqual(manager.getSize('s'), { cols: 126, rows: 38 });
+    manager.end('s'); // told twice
+    assert.deepEqual(manager.getSize('s'), { cols: 126, rows: 38 });
+    manager.resize('s', 90, 30);
+    assert.deepEqual(manager.getSize('s'), { cols: 90, rows: 30 });
+    manager.write('s', 'two');
+    await new Promise<void>(resolve => manager.whenParsed('s', resolve));
+    assert.deepEqual(manager.getSize('s'), { cols: 90, rows: 30 }, 'the next program has it');
+    manager.destroy('s');
+    assert.equal(manager.getSize('s'), undefined);
+  });
+
+  it('a terminal that is cleared while its program runs keeps its size', async () => {
+    const manager = new TerminalManager();
+    manager.write('s', 'before'); manager.resize('s', 126, 38);
+    manager.clear('s');
+    assert.equal(manager.has('s'), false);
+    manager.write('s', tmuxRedraw(38));
+    try {
+      await new Promise<void>(resolve => manager.whenParsed('s', resolve));
+      assert.deepEqual(manager.getSize('s'), { cols: 126, rows: 38 });
+      assert.equal(manager.getScreen('s').lines.join('').includes('before'), false);
+    } finally { manager.destroy('s'); }
+  });
+
+  it('keeps the size of the last 256 ended programs', () => {
+    const manager = new TerminalManager();
+    for (let i = 0; i <= 256; i++) { manager.write(`s${i}`, 'x'); manager.resize(`s${i}`, 100, 30); manager.end(`s${i}`); }
+    assert.equal(manager.getSize('s0'), undefined);
+    assert.deepEqual(manager.getSize('s1'), { cols: 100, rows: 30 });
+    assert.deepEqual(manager.getSize('s256'), { cols: 100, rows: 30 });
+  });
+
   it('does not allocate for an absent terminal and returns undefined after destroy', () => {
     const manager = new TerminalManager();
     assert.equal(manager.getSize('missing'), undefined);
