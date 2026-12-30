@@ -12,6 +12,8 @@ const map = (page: Page) => page.getByRole("region", { name: "Map of your agents
 const list = (page: Page) => page.getByRole("button", { name: "Create a new session", exact: true });
 const tile = (page: Page, name: string) => page.getByRole("button", { name: new RegExp(`^${name}, `) });
 const line = (page: Page) => page.getByRole("status").filter({ hasText: "This is your map of all agents." });
+/** What the page says at an agent about letters of the page before. Only their number and the time are known. */
+const lost = (page: Page) => page.getByText(/^15 characters from .+ did not arrive\.$/);
 const names = (...words: string[]) => words.map(word => `${word} ${randomUUID().slice(0, 6)}`);
 const unlocked = async (page: Page, there: ReturnType<Page["locator"]>) => {
   const button = page.getByRole("button", { name: "Unlock with passkey", exact: true });
@@ -82,12 +84,12 @@ test("the change from the page before: the map comes without an open agent, each
 
     await tile(page, typed).click();
     await expect(rows(page)).toContainText("begun-line", { timeout: 45_000 });
-    await expect(page.getByText(/characters? (?:did not arrive|not confirmed yet|may not have arrived)/)).toBeVisible({ timeout: 45_000 });
+    await expect(lost(page)).toBeVisible({ timeout: 45_000 });
     await bar(page).getByRole("button", { name: /^Back to the map/ }).click();
     await tile(page, quiet).click();
     await terminalRoundTrip(page);
     await expect(rows(page)).not.toContainText("begun");
-    await expect(page.getByText(/characters? (?:did not arrive|not confirmed yet|may not have arrived)/).filter({ visible: true })).toHaveCount(0);
+    await expect(lost(page).filter({ visible: true })).toHaveCount(0);
     expect(await screen(0)).not.toContain("without-a-line");
     expect(await screen(1)).not.toContain("begun");
   });
