@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { accessSync, constants, statSync } from 'node:fs';
+import { access, stat } from 'node:fs/promises';
 import type { Socket } from 'node:net';
 import type { StartFault } from './types.js';
 
@@ -21,22 +22,27 @@ function faultOf(folder: string, error: unknown): FolderFault {
   return new FolderFault(`the project folder cannot be opened (${code}): ${folder}`);
 }
 
-/** The words of the system for its codes. They end what `ls` says; before them stands the folder, whose name can be anything. */
-const WORDS: [RegExp, string][] = [[/: No such file or directory$/, 'ENOENT'], [/: Not a directory$/, 'ENOTDIR'], [/: Permission denied$/, 'EACCES'], [/: Operation not permitted$/, 'EPERM'], [/: File name too long$/, 'ENAMETOOLONG']];
+/** Says "ok" or the code of the fault. Entering needs a right of its own. */
+const LOOK = `const { accessSync, constants, statSync } = require('fs'), folder = process.argv[1];
+let said = 'ok';
+try { if (statSync(folder).isDirectory()) accessSync(folder, constants.X_OK); else said = 'ENOTDIR'; } catch (error) { said = error.code; }
+process.stdout.write(String(said));`;
 
 /**
  * In a process of its own. A look at a network drive that hangs would hold one of the few threads with which node reads files, and a few such
- * folders would stop ftown for all agents. With "/." at the end it also needs the right to enter.
+ * folders would stop ftown for all agents. Not with `ls` or another program of the system: each has its own words for a fault. `node`: for the tests.
  */
-function lookFromOutside(folder: string): Promise<void> {
+export function lookFromOutside(folder: string, node = process.execPath): Promise<void> {
   return new Promise((there, fails) => {
-    const child = execFile('ls', ['-d', '--', `${folder}/.`], { env: { ...process.env, LC_ALL: 'C' } }, (error, _out, said) => {
+    const { NODE_OPTIONS: _theirs, ...env } = process.env;
+    const child = execFile(node, ['-e', LOOK, '--', folder], { env }, (error, said) => {
       clearTimeout(end);
-      if (!error) { there(); return; }
-      // Without `ls` ftown has to look itself.
-      if (/^spawn\b/.test(String((error as { syscall?: unknown }).syscall ?? ''))) { try { lookHere(folder); there(); } catch (fault) { fails(fault); } return; }
-      const words = said.trim();
-      fails(Object.assign(new Error(words), { code: WORDS.find(([ends]) => ends.test(words))?.[1] }));
+      if (!error && said === 'ok') there();
+      else if (!error && /^E[A-Z0-9]+$/.test(said)) fails(Object.assign(new Error(said), { code: said }));
+      // It hung: a look from here would hang too.
+      else if (child.killed) fails(error);
+      // Node is not in its place any more, as after an update of it, or it could not start: ftown looks itself.
+      else lookFromHere(folder).then(there, fails);
     });
     const end = setTimeout(() => { child.kill('SIGKILL'); }, 2 * FOLDER_LIMIT_MS);
     // One that hangs keeps nobody from ending.
@@ -44,6 +50,11 @@ function lookFromOutside(folder: string): Promise<void> {
     child.unref();
     for (const line of [child.stdin, child.stdout, child.stderr]) (line as Socket | null)?.unref();
   });
+}
+
+async function lookFromHere(folder: string): Promise<void> {
+  if (!(await stat(folder)).isDirectory()) throw fileInstead();
+  await access(folder, constants.X_OK);
 }
 
 function lookHere(folder: string): void {
@@ -55,7 +66,7 @@ function lookHere(folder: string): void {
 const looks = new Map<string, Promise<void>>();
 
 /** tmux starts a program in the home folder when its own is gone, and says nothing. So each start looks first. */
-export async function lookAtFolder(folder: string, look: (folder: string) => Promise<void> = lookFromOutside,
+export async function lookAtFolder(folder: string, look: (folder: string) => Promise<void> = folder => lookFromOutside(folder),
   limit: (over: () => void) => () => void = over => { const timer = setTimeout(over, FOLDER_LIMIT_MS); return () => clearTimeout(timer); }): Promise<void> {
   let seen = looks.get(folder);
   if (!seen) {
