@@ -69,7 +69,9 @@ for (const face of ["classic", "map"] as const) test(`a project board whose code
 
     // It hangs: that is said, it can be left, and a terminal works meanwhile.
     await open();
-    await expect(words).toHaveText("Loading…"); await expect(here).toHaveCount(0); expect(held).toBeGreaterThan(0);
+    await expect(words).toHaveText("Loading…"); await expect(here).toHaveCount(0);
+    await expect.poll(() => held, { message: "the file of the board was asked for and is held back" }).toBeGreaterThan(0);
+    await expect(words).toHaveText("Loading…");
     await board.getByRole("button", { name: "Close", exact: true }).click();
     await expect(board).toHaveCount(0);
     await openSession(page, name); await terminalRoundTrip(page);
