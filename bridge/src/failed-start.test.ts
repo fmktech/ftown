@@ -10,6 +10,7 @@ import { SessionFailureMonitor } from './session-block.js';
 import { SessionController } from './session-controller.js';
 import { SessionStore } from './session-store.js';
 import { TerminalPump } from './terminal-pump.js';
+import { SCREEN_RESET } from './protocol/terminal-screen.js';
 import type { ProgramState } from './tmux.js';
 
 /** The time only ends a test that waits for ever. */
@@ -25,21 +26,21 @@ async function bench(t: TestContext) {
   let clock = 0, says: ProgramState = 'gone';
   const fault: { save?: (status: string) => boolean; start?: boolean; ready?: boolean; wire?: boolean } = {};
   const notices: string[] = [], mail: string[] = [];
-  const heard = new Set<string>();
+  const heard = new Set<string>(), terminals = new Set<string>(), shown: string[] = [];
   let broughtBack = true;
   const hook: { asked?: () => void | Promise<void>; published?: () => Promise<void> } = {};
-  const programs: { end: (code: number) => void; killed: boolean }[] = [], told: string[] = [];
+  const programs: { end: (code: number) => void; writes: (text: string) => void; killed: boolean }[] = [], told: string[] = [];
   const store = new SessionStore(dir), save = store.saveSession.bind(store);
   t.mock.method(store, 'saveSession', async (session: Parameters<typeof save>[0]) => { if (fault.save?.(session.status)) throw new Error('ENOSPC: no space left on device'); await save(session); });
   const runner = new DirectRunner({ now: () => clock, spawn: (() => {
-    let onExit!: (end: { exitCode: number }) => void;
-    const program = { killed: false, end: (code: number) => onExit({ exitCode: code }) };
+    let onExit!: (end: { exitCode: number }) => void, onData!: (text: string) => void;
+    const program = { killed: false, writes: (text: string) => onData(text), end: (code: number) => onExit({ exitCode: code }) };
     programs.push(program);
-    return { pid: 1, onData: () => {}, onExit: (take: typeof onExit) => { onExit = take; }, write: () => {}, resize: () => {}, kill: () => { if (!program.killed) { program.killed = true; onExit({ exitCode: 0 }); } } };
+    return { pid: 1, onData: (take: typeof onData) => { onData = take; }, onExit: (take: typeof onExit) => { onExit = take; }, write: () => {}, resize: () => {}, kill: () => { if (!program.killed) { program.killed = true; onExit({ exitCode: 0 }); } } };
   }) as never });
   runner.on('starting', () => { if (fault.start) throw new Error('\u001b[31mno terminal\u001b[0m left'); });
   runner.on('ready', () => { if (fault.ready) throw new Error('no window'); });
-  const pump = new TerminalPump({ store, terminalManager: { write: () => {}, end: () => {}, has: () => true }, publishTerminalData: () => {}, publishSessionUpdate: async () => {},
+  const pump = new TerminalPump({ store, terminalManager: { write: id => { terminals.add(id); }, end: id => { terminals.delete(id); }, has: id => terminals.has(id) }, publishTerminalData: (_id, data) => { shown.push(data); }, publishSessionUpdate: async () => {},
     publishHookEvent: async () => {}, unregisterSession: () => {}, flushIntervalMs: 3_600_000,
     onOutput: (id, data) => { heard.add(id); monitor.observe(id, data); }, onLifecycle: (id, event) => monitor.settle(id, event) });
   const monitor = new SessionFailureMonitor({ loadSession: id => store.loadSession(id), saveSession: session => store.saveSession(session), publishSession: async () => {},
@@ -49,7 +50,7 @@ async function bench(t: TestContext) {
   const created: string[] = [];
   t.after(() => { for (const id of ['s', ...created]) pump.flush(id); });
   const factory = { store, runner, centrifugo: { publishSessionUpdate: async () => { await hook.published?.(); } }, userId: 'u', bridgeId: 'b', hookPort: 1, hookToken: 't',
-    wireTerminalInput: () => { if (fault.wire) throw new Error('no input'); }, writeTerminal: (id: string, text: string) => { created.push(id); pump.say(id, text); } } as never;
+    wireTerminalInput: () => { if (fault.wire) throw new Error('no input'); }, writeTerminal: (id: string, text: string) => { created.push(id); pump.sayLast(id, text); } } as never;
   const controller = new SessionController({ store, runner, publishSessionUpdate: async () => {}, removeSession: async () => null, sessionFactory: factory,
     withSessionWrite: (id, task) => pump.withSessionWrite(id, task), publishSyntheticStop: () => {}, onSessionEnding: async session => { told.push(session.status); }, unregisterSession: id => { told.push(id); },
     onRerun: id => monitor.newRun(id), programState: programStateOf({ runner, broughtBack: () => broughtBack, tmux: async () => { await hook.asked?.(); return says; } }) });
@@ -58,7 +59,7 @@ async function bench(t: TestContext) {
   return {
     /** The monitor looks a moment after output, and only then. */
     look: async () => { for (const id of heard) await monitor.flush(id); heard.clear(); },
-    notices, mail, store, bringBack: (over: boolean) => { broughtBack = over; }, runner, pump, controller, factory, fault, hook, programs, told, stored, dir,
+    shown, notices, mail, store, bringBack: (over: boolean) => { broughtBack = over; }, runner, pump, controller, factory, fault, hook, programs, told, stored, dir,
     tmux: (state: ProgramState) => { says = state; }, later: (ms: number) => { clock += ms; },
     session: async (id = 's') => (await store.loadSession(id))!, sessions: () => store.listSessions(),
     log: async (id = 's') => { pump.flush(id); return store.loadTerminalTail(id, 1000); },
@@ -97,6 +98,16 @@ for (const parentSessionId of [undefined, 'p']) test(`a failed start is no secon
   await b.look(); await b.quiet();
   assert.equal(told(), 1);
   assert.equal((await b.session()).lastError, 'The program could not be started: no terminal left');
+});
+
+test('the run after a failed start begins with a clean terminal', async t => {
+  const b = await bench(t);
+  await b.stored('error'); await b.controller.retry('s');
+  b.programs[0].writes('\u001b[?1049h full screen'); b.programs[0].end(1); await b.quiet();
+  b.fault.start = true; await assert.rejects(b.controller.retry('s'), /no terminal/); await b.quiet();
+  b.fault.start = false; await b.controller.retry('s');
+  b.shown.length = 0; b.programs[1].writes('hello'); await b.quiet();
+  assert.ok(b.shown.join('').startsWith(SCREEN_RESET), JSON.stringify(b.shown));
 });
 
 test('before ftown has brought its sessions back, neither Rerun nor Stop takes one for ended', async t => {

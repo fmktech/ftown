@@ -1072,7 +1072,7 @@ program
       hookToken: apiToken,
       notifyScriptPath,
       wireTerminalInput,
-      writeTerminal: (sid, text) => pump.say(sid, text),
+      writeTerminal: (sid, text) => pump.sayLast(sid, text),
       getTerminalSize: (sid) => terminalManager.getSize(sid),
       planStore: coordination.plan,
       remotePlanStore: owner => remoteChildPlanStore(peerControl, owner),

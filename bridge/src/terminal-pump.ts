@@ -146,8 +146,14 @@ export class TerminalPump {
     this.take(sessionId, data);
   }
 
-  /** Text of ftown itself. No program wrote it, so nobody may judge the program by it. */
-  say(sessionId: string, text: string): void { this.take(sessionId, text); }
+  /**
+   * Text of ftown itself about a program that did not start. No program wrote it, so nobody may judge the program by it. The terminal ends
+   * with it, as after every end, so that the next run begins with a clean one.
+   */
+  sayLast(sessionId: string, text: string): void {
+    this.take(sessionId, text);
+    this.deps.terminalManager.end(sessionId);
+  }
 
   private take(sessionId: string, data: string): void {
     this.deps.terminalManager.write(sessionId, data);
