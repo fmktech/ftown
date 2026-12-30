@@ -10,12 +10,20 @@ import { promisify } from 'node:util';
 const DEFAULT = realpathSync('/tmp');
 const place = folder => { try { return realpathSync(folder); } catch { return undefined; } };
 
+/** The socket given with -S, among the options before the command. */
+function socketOf(args) {
+  for (let at = 0; args[at]?.startsWith('-'); at++) {
+    if (args[at].startsWith('-S')) return args[at].slice(2) || args[at + 1] || '';
+    if (/^-[cfLT]$/.test(args[at])) at++;
+  }
+}
+
 /** Whether these arguments and this environment can lead to the default place. */
 export function reachesRealTmux(args, env) {
   if (args.length === 1 && args[0] === '-V') return false;
-  const at = args.indexOf('-S');
+  const socket = socketOf(args);
   // <folder>/tmux-<uid>/<name>; a socket elsewhere is one of the test's own.
-  if (at === 0) return place(dirname(dirname(args[1] ?? ''))) === DEFAULT && /^tmux-\d+$/.test(basename(dirname(args[1])));
+  if (socket !== undefined) return place(dirname(dirname(socket))) === DEFAULT && /^tmux-\d+$/.test(basename(dirname(socket)));
   const folder = env.TMUX_TMPDIR && place(env.TMUX_TMPDIR);
   return !folder || folder === DEFAULT;
 }

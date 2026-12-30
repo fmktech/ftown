@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { reachesRealTmux } from '../../scripts/test-env/guard-tmux.mjs';
 import { createTmuxSession, isTmuxAvailable } from './tmux.js';
@@ -21,6 +22,8 @@ test('a call is refused when tmux would take its default place', { skip: windows
     [list, { TMUX_TMPDIR: root }, false], [['-V'], {}, false],
     [['-S', '/tmp/tmux-1/ftown', 'list-sessions'], { TMUX_TMPDIR: root }, true], [['-S', join(link, 'tmux-1/ftown'), 'list-sessions'], {}, true],
     [['-S', join(root, 'tmux-1/ftown'), 'list-sessions'], {}, false], [['-S', join(root, 's'), 'list-sessions'], {}, false],
+    [['-f', '/dev/null', '-S', '/tmp/tmux-1/ftown', 'list-sessions'], { TMUX_TMPDIR: root }, true], [['-S/tmp/tmux-1/ftown', 'list-sessions'], { TMUX_TMPDIR: root }, true],
+    [['-f', '/dev/null', '-S', join(root, 's'), 'list-sessions'], {}, false],
     // -S inside the command of a session is not the socket.
     [['-L', 'ftown', 'new-session', '-S', join(root, 's')], {}, true],
   ] as const) assert.equal(reachesRealTmux(args, env), real, `${args.join(' ')} ${JSON.stringify(env)}`);
@@ -42,7 +45,7 @@ test('other programs are started as always', { skip: windows }, async () => {
   assert.deepEqual(await new Promise(resolve => execFile('sh', args, (error, out, err) => resolve([error, out, err]))), [null, 'out', 'err']);
 });
 
-test('a tmux server that a test forgot ends with it', { skip: windows || (process.env.CI !== 'true' && !isTmuxAvailable() ? 'needs tmux' : false), timeout: 30_000 }, t => {
+test('a tmux server that a test forgot ends with it', { skip: windows || (process.env.CI !== 'true' && !isTmuxAvailable() ? 'needs tmux' : false), timeout: 30_000 }, async t => {
   const isolate = fileURLToPath(new URL('../../scripts/test-env/isolate-process.mjs', import.meta.url));
   const [pid, folder] = JSON.parse(execFileSync(process.execPath, ['--import', isolate, '--input-type=module', '-e', `
     import { execFileSync } from 'node:child_process';
@@ -52,5 +55,7 @@ test('a tmux server that a test forgot ends with it', { skip: windows || (proces
   const lives = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
   t.after(() => { if (lives()) process.kill(pid); });
   assert.notEqual(folder, process.env.TMUX_TMPDIR);
-  assert.deepEqual([lives(), existsSync(folder)], [false, false]);
+  assert.equal(existsSync(folder), false);
+  // tmux answers before the server has gone.
+  while (lives()) await delay(20, undefined, { signal: t.signal });
 });
