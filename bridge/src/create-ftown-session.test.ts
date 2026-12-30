@@ -999,6 +999,19 @@ describe('relaunchFtownSession — retained terminal geometry', () => {
     } finally { manager.destroy(session.id); }
   });
 
+  it('starts a program again with the size of the one that ended, whose terminal is gone', async () => {
+    const h = fakeDeps(), manager = new TerminalManager();
+    const session = { ...fakeSession('ended'), status: 'error' as const };
+    manager.write(session.id, '');
+    manager.resize(session.id, 126, 38);
+    manager.end(session.id);
+    h.deps.getTerminalSize = (id) => manager.getSize(id);
+    try {
+      await relaunchFtownSession(h.deps, session, 'retry');
+      assert.deepEqual({ cols: h.runs[0].cols, rows: h.runs[0].rows }, { cols: 126, rows: 38 });
+    } finally { manager.destroy(session.id); }
+  });
+
   it('omits dimensions with no lookup or when the lookup has no terminal', async () => {
     const h = fakeDeps();
     const session = { ...fakeSession('missing'), status: 'error' as const };

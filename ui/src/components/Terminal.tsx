@@ -275,6 +275,8 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
   /** The run of the program that what is drawn belongs to. An older computer names none: then no screen is the same as one before. */
   const runRef = useRef("");
   const unnamedRef = useRef(0);
+  /** The last run that was named here. */
+  const namedRef = useRef("");
   /** What stands here is from before the computer's last screen, which was empty: it goes with the next output, and nothing is typed for it. */
   const keptRef = useRef(false);
   /** The next screen is the first one after opening the terminal. */
@@ -328,7 +330,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
     term.clear();
     term.reset();
     // Output of the session before may still wait to be drawn.
-    term.write("\x1bc", () => { drawnRef.current = false; });
+    term.write("\x1bc", () => { drawnRef.current = false; namedRef.current = ""; });
   }, [sessionId]);
   // Also while the computer is offline and `transport` is withheld: that is when input has to be held.
   useEffect(() => {
@@ -575,7 +577,15 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
     resizeObserver.observe(containerRef.current);
 
     const container = containerRef.current;
-    const runDisposable = term.parser.registerOscHandler(7717, (data) => { const named = data.startsWith("run="); if (named) runRef.current = data; return named; });
+    const runDisposable = term.parser.registerOscHandler(7717, (data) => {
+      if (!data.startsWith("run=")) return false;
+      const again = !!namedRef.current && namedRef.current !== data;
+      runRef.current = namedRef.current = data;
+      // An older computer starts a program again without the size of this page, and would draw it for another one. Only the page in use
+      // says it: several can show the same program.
+      if (again && container.clientWidth && container.clientHeight && document.visibilityState === "visible" && document.hasFocus()) sendResizeRef.current(term.cols, term.rows);
+      return true;
+    });
     const copyDisposable = term.parser.registerOscHandler(52, (data) => { copyRequestRef.current(data); return true; });
     noteSkippedOutput(term); // ends with the terminal
     replayingRef.current = false;
