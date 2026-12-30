@@ -22,10 +22,9 @@ export function SidebarFormDialog({ title, action, disabled, close, submit, chil
     dialog?.showModal();
     return () => dialog?.close();
   }, []);
-  return createPortal(<dialog ref={ref} aria-labelledby={titleId} className="computers-dialog p-5"
-    style={{ width: "min(26rem, calc(100vw - 2rem))" }}
+  return createPortal(<dialog ref={ref} aria-labelledby={titleId} className="computers-dialog question of-form"
     onCancel={event => { event.preventDefault(); if (!busy) close(); }}>
-    <h2 id={titleId} className="mb-4 text-lg font-semibold">{title}</h2>
+    <h2 id={titleId}>{title}</h2>
     <form onSubmit={async event => {
       event.preventDefault();
       if (busy || disabled) return;
@@ -38,7 +37,7 @@ export function SidebarFormDialog({ title, action, disabled, close, submit, chil
       <fieldset disabled={busy} className="min-w-0 space-y-4">
         {children}
         {error && <p role="alert" className="text-sm text-[var(--status-error)]">{error}</p>}
-        <div className="flex justify-end gap-2">
+        <div className="question-buttons">
           <button className="btn-ghost touch-size" type="button" onClick={close}>Cancel</button>
           <button className="btn-accent touch-size" disabled={disabled} type="submit">{action}</button>
         </div>

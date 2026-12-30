@@ -1,14 +1,9 @@
 "use client";
 
-import { useState, useRef, useEffect, useLayoutEffect, type ReactNode } from "react";
-import { createPortal } from "react-dom";
+import { useEffect, useLayoutEffect, useState } from "react";
 import { safeArea } from "@/lib/safe-area";
 
-/**
- * Shared right-click / kebab context-menu primitives, extracted from the
- * pattern originated in SessionList.tsx so other lists can
- * reuse the same positioning, dismissal, and styling behavior.
- */
+/** What the menus share: where they stand, and when they close. */
 
 export const menuButtonStyle = {
   display: "block" as const,
@@ -43,15 +38,21 @@ export function useDismissContextMenu(onClose: () => void, menuRef: React.RefObj
     function handleKeyDown(e: KeyboardEvent): void {
       if (e.key === "Escape") onClose();
     }
-    function handleScroll(): void {
+    function handleScroll(event: Event): void {
+      // A menu that is higher than the screen scrolls itself.
+      if (event.target instanceof Node && menuRef.current?.contains(event.target)) return;
       onClose();
     }
 
     document.addEventListener("mousedown", handleClickOutside);
     document.addEventListener("touchstart", handleClickOutside);
     document.addEventListener("keydown", handleKeyDown);
-    window.addEventListener("scroll", handleScroll, true);
+    // A scroll that was already under way when the menu opened (the list settling after a section expanded, or the row being
+    // brought into view for the very click that opened it) reports its event on the next frame. That event is not the user
+    // scrolling away from the menu, so scrolls only dismiss from the frame after the one the menu opened in.
+    const armed = requestAnimationFrame(() => window.addEventListener("scroll", handleScroll, true));
     return () => {
+      cancelAnimationFrame(armed);
       document.removeEventListener("mousedown", handleClickOutside);
       document.removeEventListener("touchstart", handleClickOutside);
       document.removeEventListener("keydown", handleKeyDown);
@@ -82,77 +83,4 @@ export function useClampedMenuPosition(
     });
   }, [x, y, menuRef]);
   return pos;
-}
-
-export function ContextMenuButton({
-  label,
-  onClick,
-  color = "var(--text-secondary)",
-  disabled = false,
-}: {
-  label: string;
-  onClick: () => void;
-  color?: string;
-  disabled?: boolean;
-}) {
-  return (
-    <button
-      role="menuitem"
-      onClick={onClick}
-      disabled={disabled}
-      style={{
-        ...menuButtonStyle,
-        color: disabled ? "var(--text-faint)" : color,
-        cursor: disabled ? "not-allowed" : "pointer",
-        opacity: disabled ? 0.5 : 1,
-      }}
-      onMouseEnter={(e) => {
-        if (!disabled) e.currentTarget.style.background = "var(--bg-hover)";
-      }}
-      onMouseLeave={(e) => {
-        e.currentTarget.style.background = "transparent";
-      }}
-    >
-      {label}
-    </button>
-  );
-}
-
-/**
- * Generic positioned, portal-rendered context menu panel. Handles outside
- * click / touch, Escape, and scroll dismissal, plus viewport clamping.
- * Callers supply the menu items as children (typically `ContextMenuButton`).
- */
-export function ContextMenu({
-  x,
-  y,
-  ariaLabel,
-  onClose,
-  children,
-}: {
-  x: number;
-  y: number;
-  ariaLabel: string;
-  onClose: () => void;
-  children: ReactNode;
-}) {
-  const menuRef = useRef<HTMLDivElement>(null);
-  useDismissContextMenu(onClose, menuRef);
-  const pos = useClampedMenuPosition(x, y, menuRef);
-  useEffect(() => {
-    menuRef.current?.focus();
-  }, []);
-
-  return createPortal(
-    <div
-      ref={menuRef}
-      role="menu"
-      aria-label={ariaLabel}
-      tabIndex={-1}
-      style={{ ...contextMenuPanelStyle, top: pos.top, left: pos.left, outline: "none" }}
-    >
-      {children}
-    </div>,
-    document.body
-  );
 }

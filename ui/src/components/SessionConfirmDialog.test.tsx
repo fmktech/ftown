@@ -49,3 +49,13 @@ it("gives the focus to the session's row when the menu that opened it is gone", 
   view.rerender(<><div data-session-row="s1"><button data-session-select="">Row</button></div></>);
   expect(document.activeElement).toBe(screen.getByRole("button", { name: "Row" }));
 });
+
+it("treats a click outside as no, and a click inside as nothing", () => {
+  const onConfirm = vi.fn(), onClose = vi.fn();
+  render(<SessionConfirmDialog {...base} action="stop" onConfirm={onConfirm} onClose={onClose} />);
+  fireEvent.click(screen.getByText("Stop “Payment form”?"));
+  expect(onClose).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("dialog"));
+  expect(onClose).toHaveBeenCalledTimes(1);
+  expect(onConfirm).not.toHaveBeenCalled();
+});
