@@ -22,9 +22,11 @@ async function noteFirstLook(page: Page) {
 const firstLook = (page: Page) => page.evaluate(() => (window as unknown as { firstLook?: string }).firstLook);
 
 test("before signing in the page looks like the device", async ({ page }) => {
+  await noteFirstLook(page);
   await page.emulateMedia({ colorScheme: "light" });
   await page.goto("/workspace/connect");
   await expect(page.getByRole("heading", { name: "Your workspaces", exact: true })).toBeVisible();
+  expect(await firstLook(page)).toBe("device");
   expect(await ground(page)).toBe(LIGHT);
   await page.emulateMedia({ colorScheme: "dark" });
   await expect.poll(() => ground(page)).toBe(DARK);
@@ -38,6 +40,8 @@ test("with the map every window follows the device, also while somebody types", 
   const task = page.getByRole("dialog").first().getByRole("textbox").first();
   await task.fill("Half a sent");
   expect([await ground(page), await card(page)]).toEqual([LIGHT, LIGHT_CARD]);
+  // The edge of a field is darker than the line between two parts.
+  expect(await page.getByRole("dialog").first().getByRole("combobox").first().evaluate(element => getComputedStyle(element).borderTopColor)).toBe("rgb(118, 125, 143)");
   await page.emulateMedia({ colorScheme: "dark" });
   await expect.poll(async () => [await ground(page), await card(page)]).toEqual([DARK, DARK_CARD]);
   await expect(task).toHaveValue("Half a sent");

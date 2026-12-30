@@ -98,7 +98,32 @@ describe("light and dark", () => {
   });
 });
 
+describe("rules that need every name", () => {
+  const rule = (selector: string) => { const at = look.indexOf(`\n${selector} {`); expect(at, selector).toBeGreaterThan(0); return look.slice(at, look.indexOf("}", at)); };
+  const terminal = files.find(file => file.name === "components/Terminal.tsx")!.lines.join("\n"), css = files.find(file => file.name === "app/globals.css")!.lines.join("\n");
+  it("gives what stands on a terminal's ground its own dark values", () => {
+    const from = terminal.indexOf("on-terminal"); expect(from).toBeGreaterThan(0);
+    // All that the terminal shows below its header, and the plain button that stands there.
+    const buttons = [...css.matchAll(/\n\.btn-ghost[^{,]*\{[^}]*\}/g)].map(([text]) => text).join(), colours = /var\((--(?:bg|border|text|accent|on|status|look|m2)-?[\w-]*)/g;
+    const used = new Set([...`${terminal.slice(from)}${buttons}var(--border-muted)`.matchAll(colours)].map(([, name]) => name));
+    expect(used.size).toBeGreaterThan(5);
+    const own = rule(".on-terminal"); expect(own).toContain("color-scheme: dark;");
+    expect([...used].filter(name => !new RegExp(`${name}: #`).test(own))).toEqual([]);
+  });
+  it("gives every kind of field an edge that can be seen", () => {
+    for (const kind of ['input:not([type="checkbox"], [type="radio"])', "select", "textarea"]) expect(look).toMatch(new RegExp(`(^|[\\n,] ?)${kind.replace(/[[\]().*]/g, "\\$&")}(,[^{}]*)? \\{ border-color: var\\(--look-edge\\); \\}`));
+  });
+  it("keeps the buttons around a terminal small, so that it loses no row", () => {
+    expect(terminal).toMatch(/className="small-buttons [^"]*"\s+style=\{\{ background: "var\(--terminal-ground\)"/);
+    expect(look).toMatch(/\.small-buttons \{ --button-text: 400 11px\/1\.5 [^;]+; --button-room: 5px 10px; --button-corner: 6px; --button-edge: 1px; \}/);
+  });
+});
+
 describe("the script in the head", () => {
+  it("stands in the head of every page", () => {
+    const layout = files.find(file => file.name === "app/layout.tsx")!.lines.join("\n"), head = layout.slice(layout.indexOf("<head>"), layout.indexOf("</head>"));
+    expect(head).toMatch(/<script[^>]*dangerouslySetInnerHTML=\{\{ __html: [^}]*lookScript\(/);
+  });
   const WORD = "ftown:map2:";
   beforeEach(() => { localStorage.clear(); delete document.documentElement.dataset.look; });
   it.each<[string, Record<string, string>, boolean]>([
