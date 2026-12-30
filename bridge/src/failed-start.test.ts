@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
 import { test as plainTest, type TestContext } from 'node:test';
 import { ProcessRunner } from './claude-runner.js';
 import { createFtownSession } from './create-ftown-session.js';
@@ -250,7 +252,7 @@ const refused = (stderr: string, code: number | string = 1) => Object.assign(new
 
 for (const [name, error, words, why] of [
   ['says why', refused('no space for a terminal\n'), 'The program could not be started: no space for a terminal', undefined],
-  ['says nothing', refused('', 'ENOENT'), 'The program could not be started: tmux gave no reason (ENOENT)', 'no_tmux'],
+  ['says nothing', refused(''), 'The program could not be started: tmux gave no reason (1)', undefined],
   ['was not asked', Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' }), 'The program could not be started: ENOSPC: no space left on device, write', 'disk_full'],
 ] as const) test(`a start that tmux refuses later is told in the terminal and in the record: tmux ${name}`, async t => {
   const b = await bench(t), asked: string[] = [];
@@ -273,6 +275,18 @@ for (const [name, error, words, why] of [
   assert.doesNotMatch(JSON.stringify(after) + b.notices.join() + b.shown.join(), /Command failed/);
   assert.equal(b.notices.length, 1);
   assert.match(b.notices[0], /could not start/); assert.equal(b.titles.at(-1), 'Could not start');
+});
+
+for (const [name, why] of [['is missing', 'no_tmux'], ['may not be run', 'no_permission']] as const) test(`a tmux that ${name} has started nothing, and nobody has to ask it`, async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'ftown-no-tmux-')), tmux = join(dir, 'tmux'); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.mock.method(console, 'error', () => {});
+  if (why === 'no_permission') writeFileSync(tmux, '#!/bin/sh\n', { mode: 0o600 });
+  const told: unknown[] = [];
+  const runner = new ProcessRunner({ createTmuxSession: async () => { await promisify(execFile)(tmux, ['new-session']); }, endRefusedStart: async () => false, now: () => 0 });
+  runner.getPreferredRuntime = () => 'tmux';
+  const over = new Promise<void>(resolve => { runner.on('error', (_id, error) => { told.push((error as StartFailed).why, error.message); resolve(); }); runner.on('outOfReach', (_id, words) => { told.push(words); resolve(); }); });
+  runner.run('s', 'zsh'); await over;
+  assert.deepEqual([told, runner.mayHaveProgram('s')], [[why, `The program could not be started: ${why === 'no_tmux' ? 'tmux is missing' : 'no permission to run tmux'}`], false]);
 });
 
 test('a refused start that may have left a program is out of reach: no end, no notice, and no second program until tmux is sure', async t => {
