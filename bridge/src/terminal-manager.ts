@@ -91,7 +91,7 @@ export async function renderRawLogToText(raw: string, cols = 120, rows = 40, scr
 
 export class TerminalManager {
   private readonly terminals: Map<string, ManagedTerminal> = new Map();
-  /** Fitted dimensions may precede the first PTY bytes; metadata never creates a terminal. */
+  /** Said before the first output, or left by a program that has ended: the next one begins with it. Never creates a terminal. */
   private readonly pendingSizes = new Map<string, { cols: number; rows: number }>();
   /** Programs that have ended, until their last output is read, and then their last screens, the oldest first. Only in memory. */
   private readonly ending = new Map<string, ManagedTerminal>();
@@ -212,10 +212,10 @@ export class TerminalManager {
     this.feed(managed, rawLog);
   }
 
-  /** The size said last, also while output from before it is still being read. */
+  /** The size said last, also while output from before it is still being read, and also without a program: the next one is started with it. */
   getSize(sessionId: string): { cols: number; rows: number } | undefined {
-    const managed = this.terminals.get(sessionId);
-    if (!managed) return undefined;
+    const managed = this.terminals.get(sessionId), pending = this.pendingSizes.get(sessionId);
+    if (!managed) return pending && { ...pending };
     return managed.next ? { ...managed.next } : { cols: managed.terminal.cols, rows: managed.terminal.rows };
   }
 
@@ -230,17 +230,29 @@ export class TerminalManager {
         if (managed.next === size) managed.next = undefined;
       };
       if (managed.unread) this.feed(managed, '', apply); else apply();
-    } else {
-      this.pendingSizes.delete(sessionId);
-      this.pendingSizes.set(sessionId, { cols, rows });
-      // Sessions that never produce output need only a small, bounded tuple;
-      // keep recent requests without allocating emulator buffers for them.
-      if (this.pendingSizes.size > 256) this.pendingSizes.delete(this.pendingSizes.keys().next().value!);
-    }
+    } else this.keepSize(sessionId, { cols, rows });
   }
 
-  /** The program has ended: its emulator goes, its last screen stays for pages that come later. */
-  end(sessionId: string): void { this.letGo(sessionId, true); }
+  /** A page that stays says its size only when that changes. */
+  private withSize(sessionId: string, change: () => void): void {
+    const size = this.getSize(sessionId);
+    change();
+    if (size) this.keepSize(sessionId, size);
+  }
+
+  private keepSize(sessionId: string, size: { cols: number; rows: number }): void {
+    this.pendingSizes.delete(sessionId);
+    this.pendingSizes.set(sessionId, size);
+    // Sessions that never produce output need only a small, bounded tuple;
+    // keep recent requests without allocating emulator buffers for them.
+    if (this.pendingSizes.size > 256) this.pendingSizes.delete(this.pendingSizes.keys().next().value!);
+  }
+
+  /** The program has ended: its emulator goes, its last screen stays for pages that come later, and its size for the next program. */
+  end(sessionId: string): void { this.withSize(sessionId, () => this.letGo(sessionId, true)); }
+
+  /** Its text goes, and its program can go on. */
+  clear(sessionId: string): void { this.withSize(sessionId, () => this.letGo(sessionId, false)); }
 
   /** Nothing of it stays. */
   destroy(sessionId: string): void { this.letGo(sessionId, false); }
