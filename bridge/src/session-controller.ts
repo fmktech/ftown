@@ -26,6 +26,7 @@ import { PREVIEW_CHAT_AGENT_SHELLS } from './protocol/preview-chat.js';
 import type { PreviewChatErrorCode, PreviewChatInput, PreviewChatPage, PreviewChatWriteResult } from './protocol/preview-chat.js';
 import type { AcceptMailResult } from './mail-delivery.js';
 import { clearSessionBlock } from './session-block.js';
+import { UNREACHABLE } from './program-state.js';
 import type { ProgramState } from './tmux.js';
 
 /**
@@ -147,7 +148,7 @@ export class SessionController {
   }
 
   /** Stop a running session and persist/publish its completed state. */
-  async stop(sessionId: string): Promise<{ stopped: boolean }> {
+  async stop(sessionId: string): Promise<{ stopped: boolean; error?: string }> {
     const stopped = this.deps.runner.stop(sessionId);
     if (stopped) {
       this.require(this.deps.publishSyntheticStop, 'publishSyntheticStop')(sessionId, 'stopped');
@@ -165,26 +166,39 @@ export class SessionController {
       if (ended) await this.noteSessionEnding(ended);
       this.require(this.deps.unregisterSession, 'unregisterSession')(sessionId);
     }
-    return { stopped: stopped || await this.free(sessionId) };
+    return stopped ? { stopped } : this.free(sessionId);
   }
 
   /** There was nothing to stop. If the session is stored as running all the same, it is stopped now, provided its program is certainly gone. */
-  private async free(sessionId: string): Promise<boolean> {
-    if (!this.deps.programState) return false;
+  private async free(sessionId: string): Promise<{ stopped: boolean; error?: string }> {
+    if (!this.deps.programState) return { stopped: false };
+    let state: ProgramState = 'there';
     const freed = await this.withSessionMutation(sessionId, async () => {
       const session = await this.deps.store.loadSession(sessionId);
-      if (session?.status !== 'running' || await this.deps.programState!(sessionId) !== 'gone') return undefined;
+      if (session?.status !== 'running') return undefined;
+      state = await this.deps.programState!(sessionId);
+      if (state !== 'gone') return undefined;
       session.status = 'completed';
       session.updatedAt = new Date().toISOString();
       await this.deps.store.saveSession(session);
       await this.deps.publishSessionUpdate(session);
       return session;
     });
-    if (!freed) return false;
+    if (!freed) return { stopped: false, ...((state as ProgramState) === 'unknown' ? { error: UNREACHABLE } : {}) };
     this.deps.publishSyntheticStop?.(sessionId, 'stopped');
     await this.noteSessionEnding(freed);
     this.deps.unregisterSession?.(sessionId);
-    return true;
+    return { stopped: true };
+  }
+
+  private async outOfReach(session: Session): Promise<boolean> {
+    return (session.status === 'running' || session.status === 'pending') && await this.deps.programState?.(session.id) === 'unknown';
+  }
+
+  /** Before another agent takes over its work. */
+  async assertInReach(sessionId: string): Promise<void> {
+    const session = await this.deps.store.loadSession(sessionId);
+    if (session && await this.outOfReach(session)) throw new Error(UNREACHABLE);
   }
 
   /** Best-effort. A failure here must not block stop or archive. */
@@ -332,7 +346,7 @@ export class SessionController {
     }
     if (existingSession.status === 'running') {
       const state = await this.deps.programState?.(sessionId) ?? 'there';
-      if (state === 'unknown') return { ok: false, code: 'conflict', message: 'This computer cannot tell whether the program still runs. Try again in a moment.' };
+      if (state === 'unknown') return { ok: false, code: 'conflict', message: UNREACHABLE };
       if (state !== 'gone') return { ok: false, code: 'conflict', message: 'Session is already running' };
     }
     if (!existingSession.command) {
@@ -500,8 +514,12 @@ export class SessionController {
     sessionId: string,
     options?: RemoveFtownSessionOptions,
     worktreeMode: WorktreeRemoveMode = 'auto',
+    /** The caller has stopped the program and seen it end. */
+    stopped = false,
   ): Promise<{
     removed: boolean;
+    /** Why it was refused. */
+    error?: string;
     worktreeOutcome?: WorktreeRemoveOutcome;
   }> {
     return this.withSessionMutation(sessionId, async () => {
@@ -515,6 +533,9 @@ export class SessionController {
         const removed = await this.deps.removeSession(sessionId, options);
         return { removed: removed !== null };
       }
+
+      // Its folder must not go while it may still work there.
+      if (!stopped && await this.outOfReach(session)) return { removed: false, error: UNREACHABLE };
 
       let worktreeOutcome: WorktreeRemoveOutcome | undefined;
 

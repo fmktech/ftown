@@ -29,6 +29,7 @@ import {
 import { SessionStore } from './session-store.js';
 import { TerminalManager } from './terminal-manager.js';
 import { saveAccounts } from './accounts.js';
+import { UNREACHABLE } from './program-state.js';
 import { SessionController } from './session-controller.js';
 import { PreviewChatStore } from './preview-chat.js';
 import type { CentrifugoClient } from './centrifugo-client.js';
@@ -2624,6 +2625,17 @@ describe('LocalApiServer coordination routes and attention tree events (via disp
       1,
     );
     assert.equal(f.pushes.filter((key) => key === `question:${event.id}`).length, 1);
+  });
+
+  it('refuses Stop, Rerun and Remove with a reason while the agent may run where nobody reaches it', async t => {
+    const f = await coordFixture(t);
+    f.server.setSessionController(new SessionController({ store: f.store, runner: { stop: () => false }, publishSessionUpdate: async () => {},
+      removeSession: async () => { throw new Error('removed'); }, programState: async () => 'unknown' }));
+    for (const [method, path] of [['POST', '/stop'], ['POST', '/retry'], ['DELETE', '']]) {
+      const answer = await f.call(method, `/api/sessions/root-1${path}`);
+      assert.deepEqual([answer.status, answer.body.error], [409, UNREACHABLE], method + path);
+    }
+    assert.equal((await f.store.loadSession('root-1'))?.status, 'running');
   });
 
   it('serves plan routes beside brief and worktrees', async (t) => {

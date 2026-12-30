@@ -10,7 +10,8 @@ import {
 } from './create-ftown-session.js';
 import { loadProviderEnv } from './provider-env-store.js';
 import { registerSessionWorkspace } from './session-registry.js';
-import { isTmuxAvailable, killTmuxSession, listFtownTmuxSessions } from './tmux.js';
+import { UNREACHABLE } from './program-state.js';
+import { isTmuxAvailable, killTmuxSession, listFtownTmuxSessions, lookUntilSure, type TmuxLook } from './tmux.js';
 
 export const RESURRECTION_SESSION_TIMEOUT_MS = 60_000;
 
@@ -46,6 +47,10 @@ export interface SessionResurrectionDeps {
   withSessionWrite?: (sessionId: string, task: () => Promise<void>) => Promise<void>;
   /** Upper bound on one session's resurrection; a stuck session cannot block the rest. */
   sessionTimeoutMs?: number;
+  /** Which programs tmux may still run. Asked once, and only if a session cannot be attached. */
+  look?: () => Promise<TmuxLook>;
+  /** Writes to the terminal of a session without a program. */
+  writeTerminal?: (sessionId: string, text: string) => void;
   /** Exact dedicated-socket operations; injectable without touching a live tmux server. */
   tmux?: {
     available(): boolean;
@@ -61,6 +66,9 @@ export interface SessionResurrectionDeps {
  */
 export class SessionResurrection {
   private started = false;
+  private seen: TmuxLook | undefined;
+  /** Sessions whose program may still run although ftown cannot reach it. They are neither started a second time nor taken for ended. */
+  readonly unreachable = new Set<string>();
   /**
    * Sessions marked dead inside a per-session write whose onSessionDead hook
    * has not run yet. The hook (failure-monitor settle) takes the SAME
@@ -130,6 +138,18 @@ export class SessionResurrection {
       this.deps.wireTerminalInput(session.id);
       registerSessionWorkspace(session.id, session.workingDir);
       console.log(`[Bridge] Resurrected session ${session.id} via tmux reattach`);
+      return;
+    }
+
+    if (this.seen && (this.seen.unsure || this.seen.here.has(session.id) || this.seen.elsewhere.has(session.id))) {
+      this.unreachable.add(session.id);
+      if (session.status !== 'running') {
+        session.status = 'running';
+        await store.saveSession(session);
+        await this.deps.publishSessionUpdate(session);
+      }
+      this.deps.writeTerminal?.(session.id, `\r\n${UNREACHABLE}\r\n`);
+      console.error(`[Bridge] Session ${session.id} is not started again, its program may still run: ${this.seen.unsure ?? 'it is in another tmux server'}`);
       return;
     }
 
@@ -230,6 +250,9 @@ export class SessionResurrection {
 
     const candidates = sessions.filter(shouldResurrectStoredSession);
     console.log(`[Bridge] Resurrecting ${candidates.length} session(s)`);
+    // Before the first start: the start of one would look like another server to the next.
+    const look = this.deps.look ?? (this.deps.tmux ? undefined : () => lookUntilSure(5));
+    if (look && candidates.some(session => !liveTmuxIds.has(session.id))) this.seen = await look();
     let failed = 0;
     for (const session of candidates) {
       try {

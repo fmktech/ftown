@@ -1131,6 +1131,16 @@ function attentionItem(id: string, route: 'parent' | 'human', resolved = false):
   };
 }
 
+test('a refused Stop or Remove is a failure with its reason', async () => {
+  const responses: CommandResponse[] = [];
+  const handler = createCommandHandler({ bridgeId: 'bridge', publishCommandResponse: async response => { responses.push(response); },
+    sessionController: { get: async () => null, stop: async () => ({ stopped: false, error: 'out of reach' }), remove: async () => ({ removed: false, error: 'out of reach' }) } as unknown as SessionController });
+  for (const type of ['stop_session', 'remove_session'] as const) {
+    await handler({ type, requestId: type, payload: { sessionId: 's' } } as Command);
+    assert.deepEqual(responses.at(-1), { requestId: type, success: false, error: 'out of reach' });
+  }
+});
+
 test('get_session_board returns a read-only snapshot and rejects a bad payload', async () => {
   const responses: CommandResponse[] = [];
   const queries: unknown[] = [];

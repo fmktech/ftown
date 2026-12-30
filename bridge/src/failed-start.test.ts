@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { test as plainTest, type TestContext } from 'node:test';
 import { ProcessRunner } from './claude-runner.js';
 import { createFtownSession } from './create-ftown-session.js';
-import { programStateOf } from './program-state.js';
+import { programStateOf, UNREACHABLE } from './program-state.js';
 import { SessionFailureMonitor } from './session-block.js';
 import { SessionController } from './session-controller.js';
 import { SessionStore } from './session-store.js';
@@ -149,10 +149,10 @@ for (const way of ['Rerun', 'Stop'] as const) test(`an end that could not be sto
 test('nothing is freed when the program is there or nobody knows', async t => {
   const b = await bench(t);
   await b.stored('running');
-  for (const [state, words] of [['there', 'Session is already running'], ['unknown', 'This computer cannot tell whether the program still runs. Try again in a moment.']] as const) {
+  for (const [state, words] of [['there', 'Session is already running'], ['unknown', UNREACHABLE]] as const) {
     b.tmux(state);
     assert.deepEqual(await b.controller.retry('s'), { ok: false, code: 'conflict', message: words });
-    assert.deepEqual(await b.controller.stop('s'), { stopped: false });
+    assert.deepEqual(await b.controller.stop('s'), state === 'there' ? { stopped: false } : { stopped: false, error: UNREACHABLE });
   }
   assert.equal((await b.session()).status, 'running');
   assert.equal(b.programs.length, 0);
