@@ -94,3 +94,21 @@ it("turns boards and discussions on and off, and stays open", () => {
   fireEvent.click(named(/^Show boards/)); fireEvent.click(named(/^Show discussions/));
   expect(actions.toggleBoards).toHaveBeenCalledOnce(); expect(actions.toggleTalks).toHaveBeenCalledOnce(); expect(screen.getByRole("dialog", { name: "Menu" })).toBeTruthy();
 });
+
+describe("the inbox of the map", () => {
+  const never = async (): Promise<never> => { throw new Error("not asked for here"); };
+  function Bar() {
+    const [open, setOpen] = useState(false);
+    return <><button onClick={() => setOpen(true)}>Inbox, 1 waiting</button><div className="xterm"><textarea aria-label="terminal" onKeyDown={() => setOpen(true)} /></div>
+      {open && <InboxPanel entries={[]} onClose={() => setOpen(false)} onOpenSession={never} onDismiss={never} onReply={never} onAnswer={never} />}</>;
+  }
+  it("gives the focus back to its button, although its heading took it first", () => {
+    render(<Bar />); const button = screen.getByText("Inbox, 1 waiting"); button.focus(); fireEvent.click(button);
+    const inbox = screen.getByRole("dialog", { name: "Inbox" }); expect(inbox.contains(document.activeElement)).toBe(true);
+    press("Close inbox"); expect(document.activeElement).toBe(button);
+  });
+  it("leaves it to the page to give the focus to a terminal: on a phone that opens the keys", () => {
+    render(<Bar />); const terminal = screen.getByLabelText("terminal"); terminal.focus(); fireEvent.keyDown(terminal, { key: "q" });
+    press("Close inbox"); expect(document.activeElement).toBe(document.body);
+  });
+});
