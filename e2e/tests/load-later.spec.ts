@@ -47,14 +47,16 @@ test("who opens the Skills page before it is here sees that it loads, and then h
   await expect(skills.getByRole("searchbox")).toBeVisible({ timeout: 45_000 });
 });
 
-for (const face of ["classic", "map"] as const) test(`a project board whose code hangs or fails holds up nothing, and comes with "Try again" (${face})`, async ({ page }) => {
+/** The board brings its own styles too. While they hang, the page goes on and a terminal made meanwhile gets its letters. */
+const BOARD = { code: [SCRIPTS, "project-workspace-identity"], styles: [/\/_next\/static\/css\/.*\.css/, ".project-workspace-tabs"] } as const;
+for (const file of ["code", "styles"] as const) for (const face of ["classic", "map"] as const) test(`a project board whose ${file} hang or fail holds up nothing, and comes with "Try again" (${face})`, async ({ page }) => {
   test.setTimeout(180_000);
   const mark = randomUUID().slice(0, 6), name = `Later ${mark}`, project = `Quarry ${mark}`;
   let now: "hangs" | "fails" | "comes" = "hangs", letGo = () => {}, held = 0;
   const free = new Promise<void>(resolve => { letGo = resolve; });
-  await page.route(SCRIPTS, async route => {
+  await page.route(BOARD[file][0], async route => {
     const response = await route.fetch();
-    if ((await response.text()).includes("project-workspace-identity")) {
+    if ((await response.text()).includes(BOARD[file][1])) {
       if (now === "hangs") { held++; await free; }
       if (now === "fails") { await route.abort(); return; }
     }
@@ -83,6 +85,7 @@ for (const face of ["classic", "map"] as const) test(`a project board whose code
     await expect(words).toHaveText("This could not be loaded. Check the connection.");
     now = "comes"; await board.getByRole("button", { name: "Try again" }).click();
     await expect(here).toBeVisible({ timeout: 45_000 }); await expect(board).toBeFocused();
+    await expect(board.getByRole("navigation", { name: "Project views" })).toHaveCSS("display", "flex"); // It is drawn with its styles.
     await here.click(); await expect(board).toHaveCount(0);
   }, project); } finally { letGo(); await ownerCommand("projects", "delete", made.project.id, "--json"); }
 });
