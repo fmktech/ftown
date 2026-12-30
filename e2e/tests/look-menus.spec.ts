@@ -5,7 +5,7 @@ import { withShells } from "../helpers/pq-transport";
 import { loginWorkspace } from "../helpers/pq-workspace";
 
 /** The menu of an agent and the question before it is stopped (ui/src/app/menus.css). */
-const PHONE = { width: 390, height: 844 }, SMALL = { width: 320, height: 568 }, FLAT = { width: 667, height: 375 }, WIDE = { width: 1280, height: 800 };
+const PHONE = { width: 390, height: 844 }, SMALL = { width: 320, height: 568 }, FLAT = { width: 667, height: 280 }, WIDE = { width: 1280, height: 800 };
 const menu = (page: Page) => page.getByRole("menu", { name: "Session actions" });
 const entry = (page: Page, name: string) => menu(page).getByRole("menuitem", { name, exact: true });
 const question = (page: Page, name: string) => page.getByRole("dialog", { name: `Stop “${name}”?` });
@@ -47,7 +47,7 @@ for (const colorScheme of ["light", "dark"] as const) test(`the menu and the que
       if (size === SMALL) await page.mouse.click(4, 4); else await page.keyboard.press("Escape");
       await expect(question(page, name)).toHaveCount(0);
     }
-    // A phone held sideways: the menu is higher than the screen, and its own scrolling does not close it.
+    // A small phone held sideways, with the browser's own bars: the menu is higher than the screen, and its own scrolling does not close it.
     await page.setViewportSize(FLAT);
     await openMenu(page, name);
     expect(await inside(page, ".action-menu")).toBe(true);
