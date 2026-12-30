@@ -8,6 +8,7 @@ bridge/src/perf/keystroke-latency.perf.test.ts | keystroke latency stays low whi
 bridge/src/skill-cleanup.test.ts | a real link in other letters, on a disk that does not tell them apart
 
 # This job does not build the bridge. The test runs in the job unit-tests.
+bridge/src/rerun-settles-process.test.ts | in a real bridge, Rerun closes the notice of the crash
 bridge/src/test-env.test.ts | setup, start and stop of a test bridge leave the caller's configuration unchanged
 
 # Judges only a long random run, which is started by hand: SKILL_SYNC_RUNS=40. The short run beside it is not skipped.
