@@ -39,6 +39,7 @@ class Raw {
   private nextId = 1;
   private readonly waiting = new Map<number, (reply: Record<string, any>) => void>();
   readonly pushes: Record<string, any>[] = [];
+  private pushed = () => {};
   readonly closed: Promise<{ code: number; reason: string }>;
   private constructor(private readonly socket: WebSocket) {
     this.closed = new Promise(resolve => socket.on('close', (code, reason) => resolve({ code, reason: reason.toString() })));
@@ -47,7 +48,7 @@ class Raw {
         const message = JSON.parse(line);
         if (Object.keys(message).length === 0) { socket.send('{}'); continue; }
         if (message.id) this.waiting.get(message.id)?.(message);
-        else if (message.push) this.pushes.push(message.push);
+        else if (message.push) { this.pushes.push(message.push); this.pushed(); }
       }
     });
   }
@@ -63,50 +64,66 @@ class Raw {
       this.closed.then(close => ({ disconnect: close })),
     ]);
   }
+  /** The first message of the server that fits, or how the connection ended before it. */
+  push(fits: (push: Record<string, any>) => boolean): Promise<Record<string, any>> {
+    return Promise.race([
+      new Promise<Record<string, any>>(resolve => { this.pushed = () => { const push = this.pushes.find(fits); if (push) resolve(push); }; this.pushed(); }),
+      this.closed.then(close => ({ disconnect: close })),
+    ]);
+  }
   async connect(token: string): Promise<Record<string, any>> { return this.call({ connect: { token, name: 'isolation-test' } }); }
   close(): void { this.socket.close(); }
 }
 
 const errorCode = (reply: Record<string, any>) => reply.error?.code ?? reply.disconnect?.code;
 
-let child: ChildProcess | undefined;
 let wsUrl = '';
-let dir = '';
+const relays: { child: ChildProcess; dir: string }[] = [];
 
-test.before(async () => {
-  if (!binary) return;
+/** The relay with the committed configuration of the hosted one. */
+async function startRelay(client: Record<string, unknown> = {}): Promise<string> {
   const config = JSON.parse(await readFile(configPath, 'utf8'));
-  secret = randomBytes(32).toString('base64url');
   config.client.token.hmac_secret_key = secret;
+  for (const name of Object.keys(client)) assert.equal(config.client[name], undefined, `${name} is set in the configuration, so a test may not replace it`);
+  Object.assign(config.client, client);
   audience = config.client.token.audience;
   assert.equal(audience, 'ftown:centrifugo');
   const port = await freePort();
   config.http_server = { address: '127.0.0.1', port };
-  dir = await mkdtemp(join(tmpdir(), 'ftown-relay-isolation-'));
+  const dir = await mkdtemp(join(tmpdir(), 'ftown-relay-isolation-'));
   await writeFile(join(dir, 'config.json'), JSON.stringify(config));
-  child = startWithTest(binary, ['--config', join(dir, 'config.json')]);
+  const child = startWithTest(binary!, ['--config', join(dir, 'config.json')]);
+  relays.push({ child, dir });
   let output = '';
   child.stdout!.on('data', chunk => { output += chunk; });
   child.stderr!.on('data', chunk => { output += chunk; });
-  wsUrl = `ws://localhost:${port}/connection/websocket`;
+  const url = `ws://localhost:${port}/connection/websocket`;
   for (let attempt = 0; ; attempt++) {
-    try { (await Raw.open(wsUrl)).close(); break; } catch {
+    try { (await Raw.open(url)).close(); return url; } catch {
       if (attempt > 100 || child.exitCode !== null) throw new Error(`Centrifugo did not start:\n${output}`);
       await new Promise(resolve => setTimeout(resolve, 50));
     }
   }
+}
+
+test.before(async () => {
+  if (!binary) return;
+  secret = randomBytes(32).toString('base64url');
+  wsUrl = await startRelay();
 });
 
 test.after(async () => {
-  if (child && child.exitCode === null) {
-    child.kill('SIGTERM');
-    await new Promise(resolve => child!.once('exit', resolve));
+  for (const { child, dir } of relays) {
+    if (child.exitCode === null) {
+      child.kill('SIGTERM');
+      await new Promise(resolve => child.once('exit', resolve));
+    }
+    await rm(dir, { recursive: true, force: true });
   }
-  if (dir) await rm(dir, { recursive: true, force: true });
 });
 
-async function connected(sub: string): Promise<Raw> {
-  const raw = await Raw.open(wsUrl);
+async function connected(sub: string, url = wsUrl): Promise<Raw> {
+  const raw = await Raw.open(url);
   const reply = await raw.connect(sign(sub));
   assert.ok(reply.connect, `connect refused: ${JSON.stringify(reply)}`);
   return raw;
@@ -279,19 +296,26 @@ test('relay channel names that are not three canonical addresses are refused eve
 });
 
 test('an expired subscription token is refused and an expiring subscription is ended by the server', { skip, timeout: 90_000 }, async () => {
-  const a = tenant();
-  const target = channelOf(a.browser, a.bridge);
-  const expired = await connected(RELAY_USER);
+  // The server looks for expired subscriptions every 27 s and then waits 25 s more for a new token. A relay of its own that does both
+  // each second shows the same without the wait.
+  const url = await startRelay({ presence_update_interval: '1s', expired_sub_close_delay: '1s' });
+  const [target, lasting] = [tenant(), tenant()].map(({ browser, bridge }) => channelOf(browser, bridge));
+  const expired = await connected(RELAY_USER, url);
   assert.equal(errorCode(await subscribe(expired, target, channelToken(target, RELAY_USER, -10))), 109);
   expired.close();
-  const expiring = await connected(RELAY_USER);
-  assert.ok((await subscribe(expiring, target, channelToken(target, RELAY_USER, 2))).subscribe);
-  let closed: { code: number } | undefined;
-  void expiring.closed.then(close => { closed = close; });
-  const ended = () => expiring.pushes.find(push => push.unsubscribe && push.channel === target);
-  const deadline = Date.now() + 75_000;
-  while (!ended() && !closed && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 100));
-  assert.ok(closed || ended()?.unsubscribe.code === 2501, 'the server did not end the subscription');
+  const expiring = await connected(RELAY_USER, url);
+  assert.ok((await subscribe(expiring, lasting, channelToken(lasting))).subscribe);
+  // On a busy computer a short token can be over before it arrives; then a longer one is used.
+  for (let seconds = 2; ; seconds *= 2) {
+    const reply = await subscribe(expiring, target, channelToken(target, RELAY_USER, seconds));
+    if (reply.subscribe) break;
+    assert.equal(errorCode(reply), 109);
+  }
+  const end = await expiring.push(push => push.unsubscribe);
+  assert.equal(end.channel, target, JSON.stringify(end));
+  assert.equal(end.unsubscribe.code, 2501);
+  // The one with a token that still counts goes on, on the same connection.
+  assert.ok((await expiring.call({ publish: { channel: lasting, data: 'x' } })).publish);
   expiring.close();
 });
 
