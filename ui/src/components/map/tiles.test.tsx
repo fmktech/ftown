@@ -177,8 +177,8 @@ describe("the phone's list", () => {
     expect(screen.queryAllByRole("button", { name: /^Computer / })).toHaveLength(0);
     expect(button(/^Tide tables, offline, Agent, opus, Moss: offline, last seen .*\d\d.*\. Open$/)).toBeTruthy();
   });
-  it("shows the computer of a manager too when it is away", () => {
-    list(); expect(row("Kiosk lead").querySelector(".m2-row-computer")).toBeNull();
+  it("shows the computer of a manager too, also when it is away", () => {
+    list(); expect(row("Kiosk lead").querySelector(".m2-row-computer")!.textContent).toBe("Wren"); expect(button(/^Kiosk lead, .*, 3 workers, Wren.*\. Open$/)).toBeTruthy();
     cleanup();
     const away = model(), tile = away.tiles.get("k0")!;
     (away.tiles as Map<string, MapTile>).set("k0", { ...tile, computer: { ...tile.computer, path: "offline" } });
@@ -201,7 +201,7 @@ describe("the phone's list", () => {
   });
   it("tells an account that is not the usual one, also of a manager", () => {
     list([], demo => { demo.sessions.find(({ id }) => id === "k0")!.account = "studio"; demo.sessions.find(({ id }) => id === "t2")!.account = "default"; });
-    expect(row("Kiosk lead").querySelector(".m2-row-computer")!.textContent).toBe("studio"); expect(button(/^Kiosk lead, .*, account studio\. Open$/)).toBeTruthy(); expect(screen.queryByRole("button", { name: /account default/ })).toBeNull();
+    expect([...row("Kiosk lead").querySelectorAll(".m2-row-computer, .m2-account")].map(part => part.textContent)).toEqual(expect.arrayContaining(["Wren", "studio"])); expect(button(/^Kiosk lead, .*, account studio\. Open$/)).toBeTruthy(); expect(screen.queryByRole("button", { name: /account default/ })).toBeNull();
   });
   it("says when there is nobody", () => {
     render(<PhoneList onShowHidden={showHidden} model={{ projects: [], tiles: new Map(), seenAt: () => undefined, tileOf: () => undefined, waiting: { question: [], review: [], stuck: [] }, hidden: [], news: false }} actions={actions} onOpenNote={openNote} />);

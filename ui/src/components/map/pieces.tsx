@@ -39,6 +39,12 @@ export function StateLine({ tile }: { tile: MapTile }) {
   return <span className={`m2-state${isBad(tile.state) ? " m2-bad" : ""}${tile.state === "stuck" && extra ? " m2-timed" : ""}`} title={text}><Mark state={tile.state} still={!!tile.computer.line} /><b><i>{word}</i><em>{extra}</em>{rest}</b></span>;
 }
 
+/** For its menu: when it was made, and the first text it was given. */
+export function aboutAgent({ createdAt, prompt }: Session): string[] {
+  const made = Date.parse(createdAt), text = prompt?.replace(/\s+/g, " ").trim() ?? "";
+  return [...(Number.isNaN(made) ? [] : [`Made ${new Date(made).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}`]), ...(text ? [`First text: ${text.length > 160 ? `${text.slice(0, 160).trimEnd()}…` : text}`] : [])];
+}
+
 /** The account it runs with, when that is not the usual one. */
 export const accountOf = ({ account }: Session) => account && account !== "default" ? account : undefined;
 export function AccountSign({ session }: { session: Session }) {

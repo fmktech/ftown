@@ -9,6 +9,7 @@ import type { OfflineBridge } from "@/lib/session-reachability";
 import type { Session } from "@/types";
 import { ProjectSettingsDialog } from "./ProjectSettingsDialog";
 import { HandoffDialog } from "./SessionBlockBadge";
+import { managersFor } from "@/lib/session-drop";
 import { SidebarFormDialog } from "./SidebarFormDialog";
 
 type ContextMenuState = { kind: "session"; session: Session; x: number; y: number; /** Lines above the entries. */ details?: readonly string[] };
@@ -168,6 +169,7 @@ function SessionContextMenu({
   canMove,
   onAddChild,
   onMoveToProject,
+  onMoveUnder,
   onReviewPullRequest,
   onStop,
   onRemove,
@@ -184,6 +186,7 @@ function SessionContextMenu({
   canMove: boolean;
   onAddChild?: () => void;
   onMoveToProject: () => void;
+  onMoveUnder?: () => void;
   onReviewPullRequest?: (sessionId: string) => void;
   onStop: (sessionId: string) => void;
   onRemove: (sessionId: string) => void;
@@ -237,6 +240,7 @@ function SessionContextMenu({
       )}
       {onAddChild && <ContextMenuButton largeOnMobile label="Create subsession" disabled={offline} onClick={() => { onAddChild(); onClose(); }} />}
       {canMove && <ContextMenuButton largeOnMobile label="Move to project…" disabled={offline} onClick={() => { onMoveToProject(); onClose(); }} />}
+      {onMoveUnder && <ContextMenuButton largeOnMobile label="Move under…" disabled={offline} onClick={() => { onMoveUnder(); onClose(); }} />}
       <ContextMenuButton largeOnMobile label="Rename" disabled={offline} onClick={() => { onRename(menu.session); onClose(); }} />
       <ContextMenuButton largeOnMobile label="Clone" disabled={offline} onClick={() => { onClone(menu.session); onClose(); }} />
       {isRunning && (
@@ -260,9 +264,14 @@ function SessionContextMenu({
   );
 }
 
+/** In the choice of a manager: none. No id of a session has a space. */
+const NOBODY = "no manager";
+
 /** The menu of a session with the dialogs it opens. `sessionMenu` is what the caller puts on the page. */
-export function useSessionMenu({ groups, onAddSession, onRenameSession, onReviewPullRequest, onStopSession, onRemoveSession, onCloneSession, onHandoff, onDismissBlock, offlineBridges }: {
+export function useSessionMenu({ groups, onAddSession, onRenameSession, onReviewPullRequest, onStopSession, onRemoveSession, onCloneSession, onHandoff, onDismissBlock, offlineBridges, managers }: {
   groups: ProjectGroups;
+  /** With it the menu has "Move under…". Without it a manager is changed by dragging only. */
+  managers?: { of: (session: Session) => ReturnType<typeof managersFor<Session>>; set: (sessionId: string, manager: string | null) => Promise<void> };
   onAddSession?: (project: string, parent?: Session) => void;
   onRenameSession?: (sessionId: string, name: string) => void;
   onReviewPullRequest?: (sessionId: string) => void;
@@ -280,10 +289,13 @@ export function useSessionMenu({ groups, onAddSession, onRenameSession, onReview
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [movingSession, setMovingSession] = useState<Session | null>(null);
   const [destination, setDestination] = useState("");
+  const [underSession, setUnderSession] = useState<Session | null>(null), under = underSession && managers?.of(underSession);
   const closeContextMenu = useCallback(() => {
     setContextMenu(null);
   }, []);
   const openMenu = useCallback((session: Session, x: number, y: number, details?: readonly string[]) => setContextMenu({ kind: "session", session, x, y, details }), []);
+
+  const at = (session: Session) => locations.get(session.id)?.project ?? "";
 
   function startEditing(session: Session): void {
     setEditingSessionId(session.id);
@@ -305,12 +317,22 @@ export function useSessionMenu({ groups, onAddSession, onRenameSession, onReview
             {[...projects.keys()].filter(project => canMoveToProject(movingSession, project)).map(project => <option key={project}>{project}</option>)}
           </select></label>
       </SidebarFormDialog>}
+      {underSession && under && managers && <SidebarFormDialog title={`Move ${underSession.name || "session"} under another agent`} action="Move" disabled={destination === NOBODY ? !under.free : !under.managers.some(({ id }) => id === destination)}
+        close={() => setUnderSession(null)} submit={() => managers.set(underSession.id, destination === NOBODY ? null : destination)}>
+        <label className="block text-sm">Its manager
+          <select className="mt-1 w-full rounded border border-[var(--border-muted)] p-2" value={destination} onChange={event => setDestination(event.target.value)}>
+            <option value="" disabled>Choose an agent</option>
+            {under.free && <option value={NOBODY}>No manager</option>}
+            {[...under.managers].sort((a, b) => Number(at(b) === at(underSession)) - Number(at(a) === at(underSession))).map(session => <option key={session.id} value={session.id}>{session.name || session.prompt?.slice(0, 36) || "Session"}{at(session) && at(session) !== at(underSession) ? ` (${at(session)})` : ""}</option>)}
+          </select></label>
+      </SidebarFormDialog>}
       {contextMenu && onStopSession && onRemoveSession && (
         <SessionContextMenu
           menu={contextMenu}
           onRename={startEditing}
           canMove={Array.from(projects.keys()).some(project => canMoveToProject(contextMenu.session, project))}
           onMoveToProject={() => { setMovingSession(contextMenu.session); setDestination(""); }}
+          onMoveUnder={managers && (({ managers, free }) => free || managers.length > 0)(managers.of(contextMenu.session)) ? () => { setUnderSession(contextMenu.session); setDestination(""); } : undefined}
           onReviewPullRequest={onReviewPullRequest}
           onStop={onStopSession}
           onRemove={onRemoveSession}

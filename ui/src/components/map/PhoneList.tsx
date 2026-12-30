@@ -16,12 +16,11 @@ const waits = (note: MapNote) => WAITS.includes(note.kind);
 interface RowProps { tile: MapTile; actions: MapActions; onOpenNote: NoteProps["onOpen"] }
 const Row = memo(function Row({ tile, actions, onOpenNote }: RowProps) {
   const { session, name, children, below, unfolded, sentence } = tile, folded = below.length > 0 && !unfolded;
-  // The computer of a manager says little, unless it is away or its line is not sure.
-  const computer = !children.length || tile.computer.path === "offline" || tile.computer.line ? tile.computer : undefined, account = accountOf(session);
+  const { computer } = tile, account = accountOf(session);
   return <>
     <div className={`m2-row m2-is-${tile.state}`}>
-      <button type="button" className="m2-row-open" data-open="" aria-label={`${name}, ${tile.stateText}, ${programOf(session)}${children.length ? `, ${workersOf(children.length)}` : ""}${computer ? `, ${computerText(computer)}` : ""}${account ? `, account ${account}` : ""}. Open`} onClick={() => actions.openAgent(session.id)}>
-        <b>{name}</b><span className="m2-row-state"><StateLine tile={tile} /><AgentSign session={session} /></span>{computer && <ComputerName computer={computer} />}{account && <span className="m2-row-computer"><Icon name="key" small /><span>{account}</span></span>}{folded ? <Summary below={below} /> : sentence && <span className="m2-row-sentence">{sentence}</span>}
+      <button type="button" className="m2-row-open" data-open="" aria-label={`${name}, ${tile.stateText}, ${programOf(session)}${children.length ? `, ${workersOf(children.length)}` : ""}, ${computerText(computer)}${account ? `, account ${account}` : ""}. Open`} onClick={() => actions.openAgent(session.id)}>
+        <b>{name}</b><span className="m2-row-state"><StateLine tile={tile} /><AgentSign session={session} /></span><ComputerName computer={computer} />{account && <span className="m2-row-computer"><Icon name="key" small /><span>{account}</span></span>}{folded ? <Summary below={below} /> : sentence && <span className="m2-row-sentence">{sentence}</span>}
       </button>
       <PullRequestSign session={session} actions={actions} />
       <FoldButton tile={tile} actions={actions} />

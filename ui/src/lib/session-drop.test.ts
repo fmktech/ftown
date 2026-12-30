@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { getSessionDropZone, resolveSessionDrop } from "./session-drop";
+import { getSessionDropZone, managersFor, resolveSessionDrop } from "./session-drop";
 
 describe("resolveSessionDrop", () => {
   it("moves a session under another session when dropped in its center", () => {
@@ -137,5 +137,20 @@ describe("getSessionDropZone", () => {
     expect(getSessionDropZone(10, 90)).toBe("above");
     expect(getSessionDropZone(45, 90)).toBe("inside");
     expect(getSessionDropZone(80, 90)).toBe("below");
+  });
+});
+
+describe("managersFor", () => {
+  const at = (id: string, bridgeId = "oak", more = {}) => ({ id, bridgeId, ...more });
+  const here = () => false;
+  it("offers agents of every computer that have no manager themselves, without the agent and its present manager", () => {
+    const own = at("own", "oak", { parentSessionId: "lead" }), all = [own, at("lead"), at("other"), at("far", "birch"), at("worker", "oak", { parentSessionId: "lead" }), at("old", "oak", { lastKnownOnly: true })];
+    expect(managersFor(own, all, here)).toEqual({ free: true, managers: [all[2], all[3]] });
+    expect(managersFor(own, all, id => id === "birch").managers).toEqual([all[2]]);
+  });
+  it("offers nobody to a manager with workers, and nothing while its computer is away", () => {
+    const lead = at("lead"), all = [lead, at("worker", "oak", { parentSessionId: "lead" }), at("other")];
+    expect(managersFor(lead, all, here)).toEqual({ free: false, managers: [] });
+    expect(managersFor(all[1], all, () => true)).toEqual({ free: false, managers: [] });
   });
 });

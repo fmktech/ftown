@@ -1,3 +1,5 @@
+import type { Session } from "@/types";
+
 export interface DraggedSession {
   id: string;
   bridgeId: string;
@@ -70,4 +72,14 @@ export function resolveSessionDrop(
     sessionId: dragged.id,
     parentSessionId: target.id,
   };
+}
+
+type Movable = Pick<Session, "id" | "bridgeId" | "parentSessionId" | "lastKnownOnly">;
+/** Who can become the manager of an agent, by the rules for dropping it onto another one; and whether it can be without one. */
+export function managersFor<T extends Movable>(agent: Movable, sessions: readonly T[], away: (bridgeId: string) => boolean): { managers: T[]; free: boolean } {
+  const still = (session: Movable) => !session.lastKnownOnly && !away(session.bridgeId);
+  if (!still(agent)) return { managers: [], free: false };
+  const dragged = { id: agent.id, bridgeId: agent.bridgeId, parentSessionId: agent.parentSessionId, hasChildren: sessions.some(session => session.parentSessionId === agent.id) };
+  return { free: !!agent.parentSessionId, managers: sessions.filter(session => still(session) && session.id !== agent.parentSessionId
+    && resolveSessionDrop(dragged, { kind: "session", id: session.id, bridgeId: session.bridgeId, parentSessionId: session.parentSessionId, zone: "inside" }) !== null) };
 }

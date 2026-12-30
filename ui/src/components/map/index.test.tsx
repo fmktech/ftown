@@ -17,7 +17,7 @@ function page(change: object = {}, hidden = true) {
   const side = () => ({ sessionActionProps: null, workspaceFocusRef: { current: null }, terminalRef: { current: null }, keyboardAt: { current: null } });
   const known = { userId: "me", sessions: demo.sessions, sessionActivity: demo.activity, lastActivity: new Map(), inbox: demo.inbox, inboxOpen: false, isDesktop: false, selectedSessionId: "l0", openBoard: null, handleSelectSession: none, terminalRef: { current: null },
     hasBridges: true, connecting: false, listing: "done", missingLists: new Map(), refreshSessions: none, bridgeIdentities: names, offlineBridges: new Map(), directlyReachableBridgeIds: new Set(), currentComputerIds: new Set(), securityBridges: [],
-    readyBridges: ["birch", "wren", "heron"].map(bridgeId => ({ bridgeId, hostname: bridgeId })), projectGroups: { projects: byProject, visibleProjects: [...byProject.keys()], hiddenProjects: new Set(), locations: new Map() }, projectBridges: new Map(),
+    readyBridges: ["birch", "wren", "heron"].map(bridgeId => ({ bridgeId, hostname: bridgeId })), projectGroups: { projects: byProject, visibleProjects: [...byProject.keys()], hiddenProjects: new Set(), canMoveToProject: () => false, locations: new Map() }, projectBridges: new Map(),
     sides: { ...NO_SIDES, ids: ["l0", null] }, both: [side(), side()], pair: false, canBeside: false, gone: null, setGone: none, replacing: null, rightStarted: false, restoreSides: none, besideLater: none, computerCount: 4, onlineComputers: 3, updateIds: [], updates: { get: () => ({}) }, sessionClipboard: { copyMode: "auto", setCopyMode: none }, localMode: true, ...change };
   let frame: TerminalFrame | undefined;
   const view = { turnOff: none, setCount: none, wanted: null, wantedPair: null, standing: none, offerIt: none, arrived: none, atMap: false, toMap: none, setFrame: (next: TerminalFrame | undefined) => { frame = next; } };
@@ -91,3 +91,41 @@ describe("a review on the map", () => {
   });
 });
 
+describe("the menu of an agent", () => {
+  const { showModal, close } = HTMLDialogElement.prototype;
+  beforeEach(() => { HTMLDialogElement.prototype.showModal = function () { this.open = true; }; HTMLDialogElement.prototype.close = function () { this.open = false; }; });
+  afterEach(() => { cleanup(); Object.assign(HTMLDialogElement.prototype, { showModal, close }); });
+  const open = (name: string, change: object = {}) => {
+    page({ requestStop: () => {}, requestRemove: () => {}, ...change }, false);
+    fireEvent.click(screen.getByRole("button", { name: `More about ${name}` }));
+  };
+
+  it("says when it was made and its first text, as text and not too long", () => {
+    const sessions = smallDemo().sessions.map(session => session.id === "k0" ? { ...session, createdAt: "2026-12-01T10:00:00Z", prompt: `Read <b>all</b>\n\n${"and more ".repeat(40)}` } : session);
+    open("Kiosk lead", { sessions });
+    expect(screen.getByText(/^Made .*2026/)).toBeTruthy();
+    const first = screen.getByText(/^First text: Read <b>all<\/b> and more /).textContent!;
+    expect(first.endsWith("…")).toBe(true); expect(first.length).toBeLessThan(180);
+  });
+  it("moves an agent under another one, or away from its manager", async () => {
+    const setSessionParent = vi.fn(async () => {}), sessions = smallDemo().sessions.map(session => session.id === "t3" ? { ...session, parentSessionId: "gone" } : session);
+    const ask = async (choose: string) => {
+      open(sessions.find(({ id }) => id === "t3")!.name!, { sessions, setSessionParent });
+      fireEvent.click(screen.getByText("Move under…"));
+      const choice = screen.getByRole("combobox", { name: "Its manager" }); fireEvent.change(choice, { target: { value: choose } });
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Move" })); });
+      expect(screen.queryByRole("combobox")).toBeNull(); cleanup();
+    };
+    await ask("k0"); expect(setSessionParent).toHaveBeenLastCalledWith("t3", "k0");
+    await ask("no manager"); expect(setSessionParent).toHaveBeenLastCalledWith("t3", null);
+  });
+  it("says why a move failed, and keeps the choice", async () => {
+    open(smallDemo().sessions.find(({ id }) => id === "t3")!.name!, { setSessionParent: async () => { throw new Error("Session unavailable."); } });
+    fireEvent.click(screen.getByText("Move under…"));
+    expect(screen.queryByRole("option", { name: "No manager" })).toBeNull();
+    const choice = screen.getByRole<HTMLSelectElement>("combobox", { name: "Its manager" }); fireEvent.change(choice, { target: { value: "k0" } });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Move" })); });
+    expect(screen.getByRole("alert").textContent).toBe("Session unavailable."); expect(choice.value).toBe("k0");
+  });
+  it("does not offer it to a manager with workers", () => { open("Kiosk lead"); expect(screen.queryByText("Move under…")).toBeNull(); expect(screen.getByText("Rename")).toBeTruthy(); });
+});
