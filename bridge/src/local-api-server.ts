@@ -2508,7 +2508,8 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
       const id = lifecycleMatch[1];
       if (!await controller.get(id)) { jsonResponse(res, 404, { error: 'Session not found' }); return; }
       if (lifecycleMatch[2] === 'stop') {
-        jsonResponse(res, 200, await controller.stop(id));
+        const result = await controller.stop(id);
+        jsonResponse(res, result.error ? 409 : 200, result);
       } else {
         const result = await controller.retry(id);
         if (result.ok) jsonResponse(res, 200, { session: toWireSession(result.session) });
@@ -2559,6 +2560,7 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
       }
 
       const removed = await controller.remove(sessionId, undefined, worktreeMode);
+      if (removed.error) { jsonResponse(res, 409, { error: removed.error }); return; }
       this.mail.markSessionEnded(sessionId);
 
       jsonResponse(res, 200, {

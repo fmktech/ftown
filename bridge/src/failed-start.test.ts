@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { test as plainTest, type TestContext } from 'node:test';
 import { ProcessRunner } from './claude-runner.js';
 import { createFtownSession } from './create-ftown-session.js';
-import { programStateOf } from './program-state.js';
+import { programStateOf, STARTING, UNREACHABLE } from './program-state.js';
 import { SessionFailureMonitor } from './session-block.js';
 import { SessionController } from './session-controller.js';
 import { SessionStore } from './session-store.js';
@@ -110,13 +110,28 @@ test('the run after a failed start begins with a clean terminal', async t => {
   assert.ok(b.shown.join('').startsWith(SCREEN_RESET), JSON.stringify(b.shown));
 });
 
+test('Rerun stores how the new program runs, also when that has changed since the first start', async t => {
+  const b = await bench(t);
+  for (const now of ['tmux', 'direct'] as const) {
+    await b.stored('error');
+    await b.store.saveSession({ ...await b.session(), runtime: now === 'tmux' ? 'direct' : 'tmux' });
+    (b.runner as { getPreferredRuntime: () => string }).getPreferredRuntime = () => now;
+    // Only what is stored counts here; no tmux is to be started.
+    t.mock.method(b.runner, 'run', () => {});
+    assert.equal((await b.controller.retry('s')).ok, true);
+    assert.equal((await b.session()).runtime, now);
+  }
+});
+
 test('before ftown has brought its sessions back, neither Rerun nor Stop takes one for ended', async t => {
   const b = await bench(t);
   await b.stored('running'); b.bringBack(false);
   assert.deepEqual(await b.controller.retry('s'), { ok: false, code: 'conflict', message: 'Session is already running' });
   assert.deepEqual(await b.controller.stop('s'), { stopped: false });
+  await assert.rejects(b.controller.assertInReach('s'), { message: STARTING });
   assert.equal((await b.session()).status, 'running');
   b.bringBack(true);
+  await b.controller.assertInReach('s');
   assert.equal((await b.controller.retry('s')).ok, true);
 });
 
@@ -149,10 +164,10 @@ for (const way of ['Rerun', 'Stop'] as const) test(`an end that could not be sto
 test('nothing is freed when the program is there or nobody knows', async t => {
   const b = await bench(t);
   await b.stored('running');
-  for (const [state, words] of [['there', 'Session is already running'], ['unknown', 'This computer cannot tell whether the program still runs. Try again in a moment.']] as const) {
+  for (const [state, words] of [['there', 'Session is already running'], ['unknown', UNREACHABLE]] as const) {
     b.tmux(state);
     assert.deepEqual(await b.controller.retry('s'), { ok: false, code: 'conflict', message: words });
-    assert.deepEqual(await b.controller.stop('s'), { stopped: false });
+    assert.deepEqual(await b.controller.stop('s'), state === 'there' ? { stopped: false } : { stopped: false, error: UNREACHABLE });
   }
   assert.equal((await b.session()).status, 'running');
   assert.equal(b.programs.length, 0);

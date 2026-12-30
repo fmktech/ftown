@@ -88,7 +88,7 @@ import { SessionResurrection, shouldResurrectStoredSession } from './session-res
 import { createTerminalOutput } from './terminal-output.js';
 import { SessionFailureMonitor } from './session-block.js';
 import { handoffSession, waitForSessionHealthy, type HandoffRequest } from './session-handoff.js';
-import { programStateOf } from './program-state.js';
+import { endWithBridge, programStateOf } from './program-state.js';
 import { hasTmuxSession, listFtownTmuxSessions, killTmuxSession, tmuxProgramState } from './tmux.js';
 import { collectSessionUsage } from './usage-collector.js';
 import { AgentSessionIdPersister } from './session-ids.js';
@@ -1137,6 +1137,7 @@ program
 
     // Resurrection engine for sessions left live by a previous bridge process.
     const resurrection = new SessionResurrection({
+      writeTerminal: (sid, text) => pump.sayLast(sid, text),
       store,
       runner,
       bridgeId,
@@ -1219,7 +1220,7 @@ program
       if (!resurrectionComplete || watchReattachInFlight.size) return { direct: 0, settled: false };
       const live = (await store.listSessions()).filter(session => session.status === 'running' || session.status === 'pending');
       const tmuxIds = new Set(live.length ? listFtownTmuxSessions() : []);
-      return { direct: live.filter(session => !tmuxIds.has(session.id) || session.runtime === 'direct').length,
+      return { direct: endWithBridge(live, tmuxIds, resurrection.unreachable, runner),
         settled: runner.canDetachForUpdate(new Set(live.map(session => session.id))) };
     };
     const updateReserved = () => {
@@ -1322,13 +1323,13 @@ program
               || await sessionFactoryDeps.hasRemoteChildren!(session.id)) throw new Error('Hand off the child sessions before their manager');
             if (await remotePlanBlocksHandoff(peerControl, session)) throw new Error('Release the active plan item on the parent bridge before handoff');
           },
-          stopSession: stopHandoffSession,
+          stopSession: async id => { await sessionController.assertInReach(id); await stopHandoffSession(id); },
           isSessionHealthy: (id) => waitForSessionHealthy(async () => {
             const session = await store.loadSession(id);
             return { status: session?.status, processActive: runner.isRunning(id) };
           }),
           archiveSession: async (id) => {
-            const result = await sessionController.remove(id, undefined, 'keep');
+            const result = await sessionController.remove(id, undefined, 'keep', true);
             if (!result.removed) throw new Error(`could not archive session ${id}`);
           },
           plan: coordination.plan,

@@ -3,6 +3,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { SessionController } from './session-controller.js';
+import { STARTING, UNREACHABLE } from './program-state.js';
 import type { SessionControllerDeps, SessionStoreLike } from './session-controller.js';
 import type { SessionWorktree, WorktreeApi, WorktreeRetireDecision, WorktreeStatus } from './coordination/contract-b.js';
 import { WorktreeError } from './coordination/contract-b.js';
@@ -394,6 +395,27 @@ describe('SessionController.remove', () => {
     assert.deepEqual(h.removedCalls, [{ sessionId: 'sess-1', onlyIfFinished: true }]);
 
     assert.deepEqual(await h.controller.remove('sess-1'), { removed: false });
+  });
+
+  it('removes nothing while the program may still run where nobody reaches it', async () => {
+    const worktrees = makeFakeWorktrees({});
+    for (const mode of ['auto', 'keep', 'force'] as const) for (const [state, error] of [['unknown', UNREACHABLE], ['waiting', STARTING]] as const) {
+      const h = setup([makeSession({ status: 'running', worktree: { ...sampleWorktree } })], { worktrees, programState: async () => state });
+      assert.deepEqual(await h.controller.remove('sess-1', undefined, mode), { removed: false, error });
+      assert.equal(h.store.saved.length, 0);
+      assert.ok(await h.controller.get('sess-1'));
+      await assert.rejects(h.controller.assertInReach('sess-1'), { message: error });
+    }
+    assert.equal(worktrees.removeCalls.length, 0);
+  });
+
+  it('removes a session that has ended, or was stopped by the caller, without asking', async () => {
+    const asked = async () => { throw new Error('asked'); };
+    const ended = setup([makeSession({ status: 'completed' })], { programState: asked });
+    await ended.controller.assertInReach('sess-1');
+    assert.equal((await ended.controller.remove('sess-1')).removed, true);
+    const handedOff = setup([makeSession({ status: 'running' })], { programState: asked });
+    assert.equal((await handedOff.controller.remove('sess-1', undefined, 'keep', true)).removed, true);
   });
 
   it('auto-retires a clean merged bridge worktree and deletes the branch', async () => {

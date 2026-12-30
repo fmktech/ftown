@@ -1,42 +1,63 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, renameSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { ftownTmuxServers, isTmuxAvailable, serversInPs, tmuxProgramState } from './tmux.js';
+import { ftownTmuxServers, inContainer, isTmuxAvailable, lookForTmuxPrograms, lookUntilSure, serversInPs, tmuxProgramState } from './tmux.js';
 
 const uid = process.getuid?.() ?? 0, windows = process.platform === 'win32' ? 'POSIX only' : false;
 const server = (pid: number, user = uid, name = 'tmux') => `${String(pid).padStart(7)} ${user} ${name} -L ftown -f /home/me/my files/tmux.conf new-session -d -s ftown-other -c /work\n`;
 const OTHERS = `      1     0 /sbin/init\n     40 ${uid} tmux -L ftown attach-session -t =ftown-other\n     41 ${uid} tmux new-session -s mine\n     42 ${uid} sh -c tmux -L ftown -f x new-session y\n`;
 const failure = (stderr: string, more: object = {}) => Object.assign(new Error('failed'), { code: 1, stderr, ...more });
-const NONE = failure("can't find session: ftown-s\n"), NO_SERVER = failure('no server running on /tmp/tmux-1/ftown\n'),
-  NO_SOCKET = failure('error connecting to /tmp/tmux-1/ftown (No such file or directory)\n'), NO_TMUX = failure('', { code: 'ENOENT' });
+const NO_SERVER = failure('no server running on /tmp/tmux-1/ftown\n'), NO_SOCKET = failure('error connecting to /tmp/tmux-1/ftown (No such file or directory)\n'), NO_TMUX = failure('', { code: 'ENOENT' });
 
-const state = (has: Error | undefined, servers: string[] | Error, pid: string | Error = '7') => tmuxProgramState('s', {
-  tmux: async args => {
-    if (args[0] === 'has-session') { assert.deepEqual(args, ['has-session', '-t', '=ftown-s']); if (has) throw has; return ''; }
-    if (pid instanceof Error) throw pid; return `${pid}\n${pid}\n`;
-  },
+/** `at`: what tmux answers at each place, first at its usual one. `places`: the folder of each server that is not at the usual one. */
+const look = (at: Record<string, string | Error>, servers: string[] | Error, places: Record<string, string> = {}) => lookForTmuxPrograms({
+  list: async where => { const said = at[where.join(' ')] ?? NO_SOCKET; if (said instanceof Error) throw said; return said; },
   servers: async () => { if (servers instanceof Error) throw servers; return servers; },
+  place: async pid => places[pid],
+});
+const USUAL = '-L ftown', state = async (id: string, ...asked: Parameters<typeof look>) => tmuxProgramState(id, () => look(...asked));
+
+test('a program is gone only if no server of ftown is there that nobody can ask', { skip: windows }, async () => {
+  const one = { [USUAL]: '7 ftown-a\n7 ftown-b\n7 other\n' };
+  assert.equal(await state('a', one, ['7']), 'there');
+  assert.equal(await state('c', one, ['7']), 'gone');
+  for (const none of [NO_SERVER, NO_SOCKET, NO_TMUX]) {
+    assert.equal(await state('a', { [USUAL]: none }, []), 'gone');
+    assert.equal(await state('a', { [USUAL]: none }, ['8']), 'unknown', 'a server that has lost its socket');
+  }
+  assert.equal(await state('c', one, ['7', '8']), 'unknown');
+  assert.equal(await state('a', one, ['7', '8']), 'there');
+  assert.equal(await state('c', one, []), 'unknown', 'the list does not show the server that answered');
 });
 
-test('a program is gone only if tmux says so and no other server of ftown is there', { skip: windows }, async () => {
-  assert.equal(await state(undefined, []), 'there');
-  assert.equal(await state(NONE, ['7']), 'gone');
-  for (const none of [NO_SERVER, NO_SOCKET, NO_TMUX]) {
-    assert.equal(await state(none, []), 'gone');
-    assert.equal(await state(none, ['8']), 'unknown', 'a server that has lost its socket');
-  }
-  assert.equal(await state(NONE, ['7', '8']), 'unknown');
-  assert.equal(await state(NONE, []), 'unknown', 'the list does not show the server that answered');
+test('a server at another place is asked there, and only that very one may answer', { skip: windows }, async () => {
+  const at = { [USUAL]: '7 ftown-a\n', '-S /lab/ftown': '8 ftown-b\n' };
+  assert.equal(await state('c', at, ['7', '8'], { 8: '/lab' }), 'gone', 'a second home is harmless');
+  assert.equal(await state('b', at, ['7', '8'], { 8: '/lab' }), 'unknown', 'it runs, but not here');
+  assert.equal(await state('c', { ...at, '-S /lab/ftown': '9 ftown-b\n' }, ['7', '8'], { 8: '/lab' }), 'unknown');
+  assert.equal(await state('c', { [USUAL]: '7 ftown-a\n', '-S /own/ftown': '7 ftown-a\n' }, ['7', '8'], { 8: '/own' }), 'unknown', 'a second server has taken its place');
 });
 
 test('without a clear answer nobody knows', { skip: windows }, async () => {
-  for (const said of [failure('', { killed: true, signal: 'SIGTERM', code: null }), failure('error connecting to /tmp/tmux-1/ftown (Permission denied)\n'), failure('server exited unexpectedly\n'), failure('')]) {
-    assert.equal(await state(said, []), 'unknown');
+  for (const said of [failure('', { killed: true, signal: 'SIGTERM', code: null }), failure('error connecting to /tmp/tmux-1/ftown (Permission denied)\n'), failure('server exited unexpectedly\n'), failure(''), '']) {
+    assert.equal(await state('a', { [USUAL]: said }, []), 'unknown');
   }
-  assert.equal(await state(NONE, new Error('no list')), 'unknown');
-  assert.equal(await state(NONE, ['7'], new Error('gone meanwhile')), 'unknown');
+  assert.equal(await state('a', { [USUAL]: NO_SERVER }, new Error('no list')), 'unknown');
+});
+
+test('an unsure look is taken again, a few times, and a sure one is not', async () => {
+  const run = async (unsure: number) => { let looks = 0; const waits: number[] = [], seen = await lookUntilSure(5, async () => ({ here: new Set<string>(), elsewhere: new Set<string>(), ...(++looks <= unsure ? { unsure: 'busy' } : {}) }), async ms => { waits.push(ms); }); return [looks, waits.length, seen.unsure]; };
+  assert.deepEqual(await run(0), [1, 0, undefined]);
+  assert.deepEqual(await run(2), [3, 2, undefined]);
+  assert.deepEqual(await run(99), [5, 4, 'busy']);
+});
+
+test('a server in a container is not one of this computer', async () => {
+  const spaces: Record<string, string> = { self: 'pid:[1]', 7: 'pid:[1]', 8: 'pid:[2]' };
+  const inside = (pid: string) => inContainer(pid, async of => { if (!spaces[of]) throw new Error('EACCES'); return spaces[of]; });
+  assert.deepEqual([await inside('7'), await inside('8'), await inside('9')], [false, true, false]);
 });
 
 test('servers in the lines of ps: those of this user, however tmux was called, and no clients', () => {
@@ -54,7 +75,7 @@ test('real tmux: there, gone, a server without its socket, and a second one besi
   });
   const tmux = (...args: string[]) => execFileSync('tmux', ['-L', 'ftown', '-f', '/dev/null', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   const start = (id: string) => { tmux('new-session', '-d', '-s', `ftown-${id}`, 'sleep 600'); const pid = tmux('list-sessions', '-F', '#{pid}').split('\n')[0]; if (!pids.includes(pid)) pids.push(pid); };
-  const now = (id: string) => tmuxProgramState(id, { servers: async () => (await ftownTmuxServers()).filter(pid => pids.includes(pid)) });
+  const now = (id: string) => tmuxProgramState(id, () => lookForTmuxPrograms({ servers: async () => (await ftownTmuxServers()).filter(pid => pids.includes(pid)) }));
   assert.equal(await now('one'), 'gone', 'no server yet');
   start('one');
   assert.equal(await now('one'), 'there');
@@ -69,4 +90,13 @@ test('real tmux: there, gone, a server without its socket, and a second one besi
   assert.equal(await now('one'), 'unknown', 'only the second server answers');
   tmux('kill-server');
   assert.equal(await now('one'), 'unknown', 'the second has ended, the first lives');
+  // The first one's socket is back, but at the place of another ftown.
+  if (process.platform === 'linux') {
+    const lab = join(root, 'lab'); mkdirSync(lab);
+    process.env.TMUX_TMPDIR = lab; start('three'); process.env.TMUX_TMPDIR = root;
+    process.kill(Number(pids[0])); pids.shift();
+    while ((await ftownTmuxServers()).some(pid => pid !== pids.at(-1) && pids.includes(pid))) await new Promise(done => setTimeout(done, 20));
+    assert.equal(await now('three'), 'unknown', 'it runs in the other place');
+    assert.equal(await now('four'), 'gone', 'the other place is asked, and does not know it');
+  }
 });

@@ -707,8 +707,8 @@ export function createCommandHandler(deps: CommandRpcDeps): (command: Command, v
             break;
           }
 
-          const { stopped } = await sessionController.stop(payload.sessionId);
-          response = { requestId: command.requestId, success: true, data: { stopped } };
+          const { stopped, error } = await sessionController.stop(payload.sessionId);
+          response = error ? { requestId: command.requestId, success: false, error } : { requestId: command.requestId, success: true, data: { stopped } };
           break;
         }
 
@@ -846,11 +846,11 @@ export function createCommandHandler(deps: CommandRpcDeps): (command: Command, v
             break;
           }
 
-          const { removed } = await sessionController.remove(payload.sessionId, {
+          const { removed, error } = await sessionController.remove(payload.sessionId, {
             onlyIfFinished: payload.onlyIfFinished,
           });
 
-          response = { requestId: command.requestId, success: true, data: { removed } };
+          response = error ? { requestId: command.requestId, success: false, error } : { requestId: command.requestId, success: true, data: { removed } };
           break;
         }
 
