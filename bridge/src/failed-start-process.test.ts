@@ -1,16 +1,17 @@
 import assert from 'node:assert/strict';
-import { rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { executable, installation, LOCAL, skip } from './bridge-process-fixtures.test.js';
+import { installation, LOCAL, skip } from './bridge-process-fixtures.test.js';
 import { SessionStore } from './session-store.js';
 
 /** failed-start.test.ts connects the parts itself. This one sees that the real program does too. */
 test('a real bridge frees a session that is stored as running without a program', { skip, timeout: 240_000 }, async t => {
-  const f = await installation(t), ps = join(f.bin, 'ps'), wait = join(f.root, 'wait');
+  const f = await installation(t), tmux = join(f.ftown, 'cli/dist/tmux.js'), wait = join(f.root, 'wait');
   // Other tests and the person's own ftown have tmux servers too, which this bridge would rightly count.
-  rmSync(ps);
-  writeFileSync(ps, `#!/bin/sh\n${executable('ps')} "$@" | ${executable('grep')} -v 'tmux -L ftown'\n`, { mode: 0o755 });
+  const code = readFileSync(tmux, 'utf8'), servers = 'export async function ftownTmuxServers() {';
+  assert.equal(code.split(servers).length, 2);
+  writeFileSync(tmux, code.replace(servers, `${servers} return [];`));
   const started = await f.cli(['start', '--background', ...LOCAL]);
   assert.equal(started.code, 0, started.output);
   await f.settled();
