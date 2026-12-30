@@ -1,4 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
+import { test } from "../helpers/fixtures";
 import { loginWorkspace } from "../helpers/pq-workspace";
 
 /** The window for a new agent (ui/src/app/new-agent.css): room for a finger, letters that can be read, and nothing cut. */

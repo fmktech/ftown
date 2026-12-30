@@ -5,6 +5,8 @@
   & :is(label, legend, summary, p) { font-size: 16px; line-height: 1.4; color: var(--m2-ink); }
   & label[for], & legend { margin-bottom: 6px; font-weight: 600; text-transform: none; letter-spacing: 0; }
   & :is(label, summary) span, & .text-xs { font-size: 14px; line-height: 1.4; font-weight: 400; color: var(--m2-muted); }
+  /* The name of a variable is one long word. */
+  & label > .font-mono { overflow-wrap: anywhere; }
   & p[role="alert"], & [role="alert"] :is(span, code), & .text-xs[role="status"]:not(p) { font-size: 14px; color: var(--status-pending); }
   & .bg-\[var\(--error-tint\)\] span { color: var(--m2-red); }
   /* Words are written in the letters of the page. Folders, models and variables stay in those of code. */
