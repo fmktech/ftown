@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PING_INTERVAL_MS } from './contract';
-import { INPUT_PING_GAP_MS, INPUT_STALL_MS, InputConfirmation, OUTPUT_MOST_MS, isTypedInput } from './input-confirmation';
+import { INPUT_PING_GAP_MS, INPUT_STALL_MS, INPUT_UNHEARD_MS, InputConfirmation, OUTPUT_MOST_MS, isTypedInput } from './input-confirmation';
 import { PeerHeartbeat } from './peer-heartbeat';
 
 beforeEach(() => { vi.useFakeTimers(); });
@@ -55,10 +55,12 @@ describe('InputConfirmation', () => {
   it('reports a connection as stalled only when nothing at all arrives', () => {
     const c = connection();
     c.inputs.sent('a');
-    for (let i = 0; i < 4; i++) { vi.advanceTimersByTime(INPUT_STALL_MS - 1); c.inputs.received(); } // slow: output still arrives
+    for (let i = 0; i < 4; i++) { vi.advanceTimersByTime(INPUT_UNHEARD_MS - 1); c.inputs.received(); } // slow: output still arrives
     expect(c.events).toEqual([]);
+    vi.advanceTimersByTime(INPUT_UNHEARD_MS); expect(c.events.splice(0)).toEqual(['unheard']);
+    vi.advanceTimersByTime(INPUT_STALL_MS - INPUT_UNHEARD_MS - 1); c.inputs.received(); expect(c.events).toEqual([]);
     vi.advanceTimersByTime(INPUT_STALL_MS);
-    expect(c.events).toEqual(['stalled']);
+    expect(c.events).toEqual(['unheard', 'stalled']); c.events.shift();
     c.inputs.sent('a');
     c.inputs.received();
     expect(c.events).toEqual(['stalled', 'responding']);
@@ -125,7 +127,7 @@ describe('InputConfirmation', () => {
     vi.advanceTimersByTime(INPUT_STALL_MS);
     c.inputs.end(); c.inputs.end();
     vi.advanceTimersByTime(INPUT_STALL_MS);
-    expect(c.events).toEqual(['b confirmed', 'stalled', 'responding', 'a lost']);
+    expect(c.events).toEqual(['b confirmed', 'unheard', 'stalled', 'responding', 'a lost']);
   });
 });
 

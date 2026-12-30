@@ -146,6 +146,8 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
   wanted?: (bridgeId: string) => void;
   /** Typed input of a terminal of this computer gets no answer, or something arrives again. */
   unanswered?: (bridgeId: string, waits: boolean) => void;
+  /** The same, sooner: reason enough to ask the computer. */
+  unheard?: (bridgeId: string) => void;
 
   constructor(private readonly workspaceId?: string) {
     this.notes = workspaceId === undefined || typeof window === 'undefined' ? null : new OwnNotes(workspaceId, {
@@ -363,7 +365,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
   }
 
   /** What the connection says about its input. */
-  private fromConnection(id: string, event: TerminalInputEvent): void {
+  private fromConnection(id: string, event: Exclude<TerminalInputEvent, 'unheard'>): void {
     const { handing } = this;
     if (event !== 'unsent') { this.inputEvent(id, event); return; }
     if (handing?.id === id) { this.handing = undefined; this.dropped(id, [handing.data]); return; }
@@ -371,7 +373,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
   }
 
   /** Belongs to the session, whatever the person looks at meanwhile. */
-  private inputEvent(sessionId: string, event: TerminalInputEvent): void {
+  private inputEvent(sessionId: string, event: Exclude<TerminalInputEvent, 'unheard'>): void {
     if (event === 'confirmed') { this.inputNotices.confirm(sessionId); if (!this.inputNotices.get(sessionId)) this.arrived(sessionId); return; }
     if (event !== 'stalled' && event !== 'responding') {
       // The rest of a line must not be held and sent without its beginning.
@@ -796,6 +798,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
       },
       onScreen: data => { if (current()) { if (readScreen(data).ended) this.shown.get(sessionId)?.held.refuse(); handlers.onScreen(data); this.noteOutput(sessionId); this.screenCame(sessionId, transport); this.compare(sessionId, transport); } },
       onInputEvent: event => {
+        if (event === 'unheard') { this.unheard?.(bridgeId); return; }
         this.fromConnection(sessionId, event);
         if (event === 'stalled' || event === 'responding') this.unanswered?.(bridgeId, event === 'stalled');
       },
