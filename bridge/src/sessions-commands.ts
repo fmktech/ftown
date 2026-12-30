@@ -262,7 +262,7 @@ function sessionProgram(): Command {
     .option('--clear', 'Remove the current pull request association')
     .option('--session-id <id>', 'Target session; defaults to FTOWN_SESSION_ID')
     .action((url: string | undefined, _opts, cmd: Command) => run('pr', url === undefined ? [] : [url], cmd));
-  command('preview [paths...]', 'Preview HTML and Markdown pages. Pass a site directory or list pages and their local assets together (up to 12 pages, 8 MiB per rendered page)')
+  command('preview [paths...]', 'Preview HTML and Markdown pages. Pass a site directory or list pages and their local assets together (up to 12 pages; at most 3 MB for a page with everything it loads, 1 MB for one picture, animation or font, also embedded)')
     .option('--add <paths...>', 'Add files or a site directory to the current preview (matching pages are replaced in place)')
     .option('--remove <names...>', 'Remove pages by their displayed names (removing the last page clears the preview)')
     .addHelpText('after', '\nExamples:\n  ftown sessions preview ./dist\n  ftown sessions preview ./index.html ./notes.md ./theme.css ./app.js ./logo.png')
@@ -438,6 +438,12 @@ function attentionText(value: string, field: string, maxLength: number): string 
   return text;
 }
 
+/** With the note of the bridge, if it has one for the agent. */
+function previewRegistered(id: string, data: unknown): string {
+  const note = (data as { note?: unknown } | null)?.note;
+  return `preview registered for ${id}${typeof note === 'string' ? `\n${note}` : ''}`;
+}
+
 async function requireSessionCapability(id: string, feature: 'attention' | 'pullRequest' | 'preview', needsPrompt = false): Promise<void>  {
   const { data } = await api('GET', `/api/sessions/${id}`);
   const capabilities = (data as { capabilities?: { attention?: { version?: number; request?: boolean; prompt?: boolean }; sessionMetadata?: { pullRequest?: boolean; preview?: boolean } } } | null)?.capabilities;
@@ -496,7 +502,7 @@ async function executeSessionCommand(cmd: SessionCommand, rest: string[], option
           if (!Array.isArray(add) || add.length === 0 || add.some((entry) => typeof entry !== 'string' || entry === '')) throw new Error('--add requires preview paths');
           await requireSessionCapability(id, 'preview');
           const { data } = await api('PUT', `/api/sessions/${id}/preview`, { paths: add.map((entry) => resolve(entry)), mode: 'add' });
-          console.log(jsonOut ? JSON.stringify(data, null, 2) : `preview registered for ${id}`);
+          console.log(jsonOut ? JSON.stringify(data, null, 2) : previewRegistered(id, data));
           break;
         }
         if (removed !== undefined) {
@@ -510,7 +516,7 @@ async function executeSessionCommand(cmd: SessionCommand, rest: string[], option
         if (rest.length === 0 || rest.some((entry) => entry === '')) throw new Error('Pass preview paths or --clear');
         await requireSessionCapability(id, 'preview');
         const { data } = await api('PUT', `/api/sessions/${id}/preview`, { paths: rest.map((entry) => resolve(entry)), mode: 'replace' });
-        console.log(jsonOut ? JSON.stringify(data, null, 2) : `preview registered for ${id}`);
+        console.log(jsonOut ? JSON.stringify(data, null, 2) : previewRegistered(id, data));
         break;
       }
       case 'attention': {

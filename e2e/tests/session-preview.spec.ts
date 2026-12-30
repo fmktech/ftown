@@ -612,6 +612,52 @@ test("a site directory renders local assets, refreshes edited scripts and links 
   }
 });
 
+test("a small page comes by itself, a large one asks and is loaded on a press", async ({ page }, info) => {
+  test.setTimeout(150_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const fixture = await createPreviewFixture();
+  const name = `Large preview ${info.workerIndex}-${Date.now().toString(36)}`;
+  // Random text, so that it stays large when it is compressed.
+  const large = (title: string) => `<h1>${title}</h1><!--${randomBytes(1.5 * 1024 * 1024).toString("base64")}-->`;
+  const small = join(fixture.directory, "small.html");
+  try {
+    await writeFile(small, "<h1>Small</h1>");
+    await writeFile(join(fixture.directory, "large.html"), large("Large"));
+    const sessionId = await fixture.create(name);
+    await login(page);
+    await waitForBridgeOnline(page);
+    await selectSession(page, name);
+    const registration = await fixture.cli(sessionId, ["preview", "./small.html", "./large.html"]);
+    expect(registration.code, registration.stderr).toBe(0);
+
+    const heading = documentFrame(page, "small.html").getByRole("heading");
+    const load = previewRegion(page).getByRole("button", { name: "Load", exact: true });
+    await expect(heading).toHaveText("Small");
+    await atomicHtml(small, large("Grown"));
+    await expect(previewRegion(page).getByText(/^New version, 1\.\d MB\./)).toBeVisible();
+    await expect(heading).toHaveText("Small");
+    await load.click();
+    await expect(heading).toHaveText("Grown");
+    await expect(load).toHaveCount(0);
+
+    await page.getByRole("tablist", { name: "Preview file" }).getByRole("tab", { name: "large.html", exact: true }).click();
+    await expect(previewRegion(page).getByText(/^This page is 1\.\d MB\.$/)).toBeVisible();
+    await expect(iframe(page, "large.html")).toHaveCount(0);
+    await screenshot(page, info, "large-page-asks");
+    await load.click();
+    await expect(documentFrame(page, "large.html").getByRole("heading")).toHaveText("Large");
+
+    // Refused as a whole: what was registered stays in view.
+    await writeFile(join(fixture.directory, "film.html"), `<img src="data:image/webp;base64,${randomBytes(1.2 * 1024 * 1024).toString("base64")}">`);
+    const refused = await fixture.cli(sessionId, ["preview", "./film.html"]);
+    expect(refused.code).not.toBe(0);
+    expect(refused.stdout + refused.stderr).toContain("film.html, line 1: embedded picture 1.2 MB, at most 1 MB.");
+    await expect(documentFrame(page, "large.html").getByRole("heading")).toHaveText("Large");
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
 test("six or more files use a native select to switch the preview", async ({ page, context }, info) => {
   test.setTimeout(240_000);
   await page.setViewportSize({ width: 1440, height: 900 });

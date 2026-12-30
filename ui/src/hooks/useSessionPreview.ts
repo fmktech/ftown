@@ -2,10 +2,10 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { v4 as uuidv4 } from 'uuid';
-import { PREVIEW_POLL_MS, PREVIEW_WAIT_MS, type PreviewUnavailableReason, type SessionPreviewDescriptor, type SessionPreviewFile } from '@ftown/protocol/session-preview';
+import { PREVIEW_POLL_MS, PREVIEW_WAIT_MS, type PreviewUnavailableReason, type SessionPreviewDescriptor, type SessionPreviewFile, type SessionPreviewStatus } from '@ftown/protocol/session-preview';
 import type { MessageClient } from '@/lib/message-client';
 import type { BridgeRpc } from '@/hooks/useBridgeRpc';
-import { isPreviewDescriptor, parseChunk, parseStatus, verifyPreview } from '@/lib/session-preview';
+import { PREVIEW_ASK_BYTES, isPreviewDescriptor, parseChunk, parseStatus, verifyPreview } from '@/lib/session-preview';
 import { sessionAuthority } from '@/lib/session-authority';
 
 /** Nothing to show: checks start at the usual pace and slow down to this one. */
@@ -15,7 +15,10 @@ export type SessionPreviewAuthoritySubscriber = (listener: () => void) => () => 
 type PreviewState =
   | { kind: 'loading' | 'offline' | 'unregistered' | 'error' }
   | { kind: 'unavailable'; reason: PreviewUnavailableReason }
-  | { kind: 'ready'; html: string; revision: string; key: string; updating: boolean; file: SessionPreviewFile };
+  /** Not loaded: so many bytes would travel, and nobody has pressed "Load". */
+  | { kind: 'large'; bytes: number }
+  /** `newer`: a version of so many bytes is there and waits for "Load". */
+  | { kind: 'ready'; html: string; revision: string; key: string; updating: boolean; file: SessionPreviewFile; newer?: number };
 interface Target { bridgeId: string; sessionId: string; preview: SessionPreviewDescriptor; file: SessionPreviewFile }
 interface Options { client: MessageClient | null; userId: string; target: Target | null; visible: boolean; readable: boolean; securityGeneration: number; sendCommand: BridgeRpc['sendCommand']; subscribeAuthority?: SessionPreviewAuthoritySubscriber }
 type Complete = { html: string; revision: string; totalBytes: number; key: string; file: SessionPreviewFile };
@@ -27,13 +30,28 @@ interface Store {
   waitable: boolean;
   /** Checks in a row that found nothing to show. */
   absent: number;
+  /** The large version the person is asked about. */
+  asked: { revision: string; totalBytes: number; bytes: number; /** The person keeps what is shown; "Refresh" asks again. */ away?: boolean } | null;
+  /** "Load" was pressed. It holds until a version is there, also through a lost connection or a change of the file on the way. */
+  allowed: boolean;
   /** The last manual refresh for which "loading" was shown. */
   loadingShown: number;
+}
+
+/** What is shown while no check is running, or null without a page and without a question. */
+function shownNow({ complete, asked, allowed }: Store): PreviewState | null {
+  const waiting = allowed || (complete && asked?.away) ? null : asked;
+  if (complete) return { kind: 'ready', ...complete, updating: false, ...(waiting && { newer: waiting.bytes }) };
+  return waiting && { kind: 'large', bytes: waiting.bytes };
 }
 
 /** The last check ended without a page, and this is what the panel says until something changes. */
 const isAbsent = (state: PreviewState) => state.kind === 'unavailable' || state.kind === 'unregistered' || state.kind === 'error';
 const sameAbsence = (a: PreviewState, b: PreviewState) => a.kind === b.kind && (a.kind !== 'unavailable' || b.kind !== 'unavailable' || a.reason === b.reason);
+
+type ReadyStatus = Extract<SessionPreviewStatus, { totalBytes: number }>;
+const gzipSize = (status: ReadyStatus) => typeof DecompressionStream === 'function' ? status.gzipBytes : undefined;
+const transferSize = (status: ReadyStatus) => gzipSize(status) ?? status.totalBytes;
 
 function isTransient(value: unknown): boolean {
   return typeof value === 'object' && value !== null && 'code' in value
@@ -54,22 +72,23 @@ export function useSessionPreview({ client, userId, target: requestedTarget, vis
   const [documentVisible, setDocumentVisible] = useState(() => typeof document === 'undefined' || document.visibilityState === 'visible');
   const [, redraw] = useState(0);
   const refreshRef = useRef<() => void>(() => {});
+  const loadRef = useRef<() => void>(() => {});
   const authorityCheckRef = useRef<() => void>(() => {});
   const storeRef = useRef<Store>({ identity, client, runtime: client?.securityRuntime, userId, readable, subscriber: subscribeAuthority, visible, documentVisible, securityGeneration,
-    epoch: 0, nonce: 0, manualRequested: 0, manualApplied: 0, hardEpoch: 0, complete: null, status: { kind: 'loading' }, fingerprint: null, waitable: false, absent: 0, loadingShown: 0 });
+    epoch: 0, nonce: 0, manualRequested: 0, manualApplied: 0, hardEpoch: 0, complete: null, status: { kind: 'loading' }, fingerprint: null, waitable: false, absent: 0, asked: null, allowed: false, loadingShown: 0 });
   const store = storeRef.current;
-  const clear = () => { store.hardEpoch++; store.epoch++; store.manualApplied = store.manualRequested; store.complete = null; store.fingerprint = null; store.status = { kind: 'loading' }; store.waitable = false; store.absent = 0; };
+  const clear = () => { store.hardEpoch++; store.epoch++; store.manualApplied = store.manualRequested; store.complete = null; store.asked = null; store.allowed = false; store.fingerprint = null; store.status = { kind: 'loading' }; store.waitable = false; store.absent = 0; };
   if (store.identity !== identity || store.client !== client || store.runtime !== client?.securityRuntime || store.userId !== userId || store.subscriber !== subscribeAuthority) {
     clear(); store.identity = identity; store.client = client; store.runtime = client?.securityRuntime; store.userId = userId; store.subscriber = subscribeAuthority;
   }
   if (store.readable !== readable) {
     store.readable = readable;
     if (!client?.securityRuntime) clear();
-    else { store.epoch++; if (store.complete) store.status = { kind: 'ready', ...store.complete, updating: false }; }
+    else { store.epoch++; store.status = shownNow(store) ?? store.status; }
   }
   if (store.visible !== visible || store.documentVisible !== documentVisible) {
     store.epoch++; store.visible = visible; store.documentVisible = documentVisible;
-    if (store.complete) store.status = { kind: 'ready', ...store.complete, updating: false };
+    store.status = shownNow(store) ?? store.status;
   }
   if (store.securityGeneration !== securityGeneration) {
     store.securityGeneration = securityGeneration;
@@ -77,7 +96,7 @@ export function useSessionPreview({ client, userId, target: requestedTarget, vis
     if (!client?.securityRuntime) clear();
     else {
       store.epoch++;
-      if (store.complete) store.status = { kind: 'ready', ...store.complete, updating: false };
+      store.status = shownNow(store) ?? store.status;
     }
   }
   const epoch = store.epoch;
@@ -110,12 +129,12 @@ export function useSessionPreview({ client, userId, target: requestedTarget, vis
         const changed = !fingerprint || (store.fingerprint !== null && store.fingerprint !== fingerprint);
         if (changed) {
           invalidated = true;
-          store.hardEpoch++; store.epoch++; store.manualApplied = store.manualRequested; store.complete = null; store.status = { kind: 'offline' }; store.fingerprint = fingerprint;
+          store.hardEpoch++; store.epoch++; store.manualApplied = store.manualRequested; store.complete = null; store.asked = null; store.allowed = false; store.status = { kind: 'offline' }; store.fingerprint = fingerprint;
         } else {
           store.fingerprint = fingerprint;
           if (notification) {
             store.epoch++;
-            if (store.complete) store.status = { kind: 'ready', ...store.complete, updating: false };
+            store.status = shownNow(store) ?? store.status;
           }
         }
       } finally { checking = false; }
@@ -144,7 +163,7 @@ export function useSessionPreview({ client, userId, target: requestedTarget, vis
       try { authorized = !!store.fingerprint && sessionAuthority(client, target.bridgeId) === store.fingerprint; } catch { authorized = false; }
       if (!isActive()) return false;
       if (!authorized) {
-        store.hardEpoch++; store.epoch++; store.manualApplied = store.manualRequested; store.complete = null; store.fingerprint = null; store.status = { kind: 'offline' };
+        store.hardEpoch++; store.epoch++; store.manualApplied = store.manualRequested; store.complete = null; store.asked = null; store.allowed = false; store.fingerprint = null; store.status = { kind: 'offline' };
         redraw(value => value + 1); return false;
       }
       return true;
@@ -155,7 +174,7 @@ export function useSessionPreview({ client, userId, target: requestedTarget, vis
     const settle = (status: PreviewState) => {
       store.absent++;
       if (!store.complete && sameAbsence(store.status, status)) return;
-      store.hardEpoch++; store.complete = null; store.status = status;
+      store.hardEpoch++; store.complete = null; store.asked = null; store.status = status;
     };
     const command = async (type: 'session_preview_status' | 'session_preview_chunk', payload: Record<string, unknown>) => {
       const response = await sendCommand({ type, payload, requestId: uuidv4() });
@@ -170,17 +189,20 @@ export function useSessionPreview({ client, userId, target: requestedTarget, vis
       busy = true;
       const manualVersion = store.manualRequested;
       const manual = manualVersion > store.manualApplied;
+      const allowed = store.allowed;
       let shown = store.status;
       try {
         let complete = store.complete;
-        if (complete && manual) { store.status = { kind: 'ready', ...complete, updating: true }; render(); }
-        else if (!complete && (!isAbsent(store.status) || manualVersion > store.loadingShown)) { store.loadingShown = manualVersion; store.status = { kind: 'loading' }; render(); }
+        if (complete && (manual || allowed)) { store.status = { kind: 'ready', ...complete, updating: true }; render(); }
+        else if (!complete && (allowed || store.status.kind !== 'large') && (!isAbsent(store.status) || manualVersion > store.loadingShown)) { store.loadingShown = manualVersion; store.status = { kind: 'loading' }; render(); }
         shown = store.status;
         const base = { bridgeId: target.bridgeId, sessionId: target.sessionId, previewId: target.preview.id, fileId: target.file.id };
         // With content already shown and a bridge that can wait, the request stays open until the file changes (or the wait ends):
         // an idle preview then costs one request per wait instead of one per second.
-        const wait = !!complete && !manual && store.waitable;
-        const request = command('session_preview_status', { ...base, ...(complete ? { knownRevision: complete.revision } : {}), ...(wait ? { waitMs: PREVIEW_WAIT_MS } : {}) });
+        // A large version that waits for the person is known too, so an idle question costs no more than an idle preview.
+        const known = (allowed ? null : store.asked) ?? complete;
+        const wait = !!known && !manual && !allowed && store.waitable;
+        const request = command('session_preview_status', { ...base, ...(known ? { knownRevision: known.revision } : {}), ...(wait ? { waitMs: PREVIEW_WAIT_MS } : {}) });
         let raw: unknown;
         if (wait) {
           raw = await Promise.race([request, new Promise<typeof ABANDONED>(resolve => { abandonWait = () => resolve(ABANDONED); })]);
@@ -194,13 +216,23 @@ export function useSessionPreview({ client, userId, target: requestedTarget, vis
           if (status.state === 'unregistered') store.manualApplied = manualVersion;
           settle(status.state === 'unregistered' ? { kind: 'unregistered' } : { kind: 'unavailable', reason: status.reason });
         } else if (status.state === 'unchanged') {
-          if (!complete || complete.revision !== status.revision || complete.totalBytes !== status.totalBytes) throw new Error('Invalid unchanged response');
-          if (manual) { complete = { ...complete, key: `${identity}:${status.revision}:${++store.nonce}` }; store.manualApplied = manualVersion; }
-          store.complete = complete; store.status = { kind: 'ready', ...complete, updating: false };
+          if (!known || known.revision !== status.revision || known.totalBytes !== status.totalBytes) throw new Error('Invalid unchanged response');
+          // The person allowed a version that is gone again: the next large one asks anew.
+          if (known === complete) { store.asked = null; store.allowed = false; }
+          if (manual) store.manualApplied = manualVersion;
+          if (manual && complete) complete = { ...complete, key: `${identity}:${status.revision}:${++store.nonce}` };
+          store.complete = complete; store.status = shownNow(store) ?? { kind: 'loading' };
+        } else if (complete && store.asked && status.revision === complete.revision) {
+          // The file is again what is shown: nothing to load.
+          store.asked = null; store.allowed = false; store.manualApplied = manualVersion; store.status = shownNow(store)!;
+        } else if (!store.allowed && transferSize(status) > PREVIEW_ASK_BYTES) {
+          store.absent = 0; store.manualApplied = manualVersion;
+          store.asked = { revision: status.revision, totalBytes: status.totalBytes, bytes: transferSize(status) };
+          store.status = shownNow(store)!;
         } else {
           if (complete) { store.status = { kind: 'ready', ...complete, updating: true }; render(); }
-          const gzipBytes = typeof DecompressionStream === 'function' ? status.gzipBytes : undefined;
-          const transferBytes = gzipBytes ?? status.totalBytes;
+          const gzipBytes = gzipSize(status);
+          const transferBytes = transferSize(status);
           const encoding = gzipBytes === undefined ? undefined : 'gzip';
           const bytes = new Uint8Array(transferBytes);
           let offset = 0; let abandoned = false;
@@ -218,8 +250,8 @@ export function useSessionPreview({ client, userId, target: requestedTarget, vis
             if (!mayCommit()) return;
             complete = { html, revision: status.revision, totalBytes: status.totalBytes, key: `${identity}:${status.revision}:${++store.nonce}`, file: target.file };
             if (manual) store.manualApplied = manualVersion;
-            store.absent = 0; store.complete = complete; store.status = { kind: 'ready', ...complete, updating: false };
-          } else if (store.complete) store.status = { kind: 'ready', ...store.complete, updating: false };
+            store.absent = 0; store.complete = complete; store.asked = null; store.allowed = false; store.status = shownNow(store)!;
+          } else store.status = shownNow(store) ?? store.status;
         }
         if (store.status !== shown) render();
       } catch (error) {
@@ -233,7 +265,7 @@ export function useSessionPreview({ client, userId, target: requestedTarget, vis
             try { retain = sessionAuthority(client, target.bridgeId) === store.fingerprint; } catch { retain = false; }
           }
           if (!isActive()) return;
-          if (retain && store.complete) store.status = { kind: 'ready', ...store.complete, updating: false };
+          if (retain && store.complete) store.status = shownNow(store)!;
           else {
             if (isAuthorityDenial(error)) store.manualApplied = store.manualRequested;
             settle({ kind: 'error' });
@@ -242,21 +274,33 @@ export function useSessionPreview({ client, userId, target: requestedTarget, vis
         }
       } finally {
         busy = false;
-        if (isActive()) { if (store.manualRequested > manualVersion) void poll(); else schedule(); }
+        if (isActive()) { if (store.manualRequested > manualVersion || (store.allowed && !allowed)) void poll(); else schedule(); }
       }
     };
     refreshRef.current = () => {
-      store.manualRequested++; store.absent = 0;
+      store.manualRequested++; store.absent = 0; if (store.asked) store.asked.away = false;
       // A quiet check may still be open: the answer to the click must not wait for it.
       if (busy && !store.complete && isAbsent(store.status)) { store.loadingShown = store.manualRequested; store.status = { kind: 'loading' }; render(); }
       if (timer) clearTimeout(timer); if (!busy) void poll(); else abandonWait?.();
     };
+    loadRef.current = () => {
+      if (!store.asked || store.allowed) return;
+      store.allowed = true; store.absent = 0;
+      store.status = store.complete ? { kind: 'ready', ...store.complete, updating: true } : { kind: 'loading' }; render();
+      if (timer) clearTimeout(timer); if (!busy) void poll(); else abandonWait?.();
+    };
     void poll();
-    return () => { active = false; abandonWait = null; clearTimeout(timer); refreshRef.current = () => {}; };
+    return () => { active = false; abandonWait = null; clearTimeout(timer); refreshRef.current = () => {}; loadRef.current = () => {}; };
   }, [client, userId, identity, target?.bridgeId, target?.sessionId, target?.preview.id, target?.file.id, visible, readable, documentVisible, sendCommand, epoch, store]);
   const refresh = useCallback(() => refreshRef.current(), []);
+  const load = useCallback(() => loadRef.current(), []);
   const state: PreviewState = !target ? { kind: 'unregistered' } : !client || (!readable && !store.complete) ? { kind: 'offline' } : store.status;
+  const putAway = useCallback(() => {
+    const store = storeRef.current;
+    if (!store.asked || !store.complete || store.allowed) return;
+    store.asked.away = true; store.status = shownNow(store)!; redraw(value => value + 1);
+  }, []);
   const getHardEpoch = useCallback(() => storeRef.current.hardEpoch, []);
-  return { state, refresh, getHardEpoch };
+  return { state, refresh, load, putAway, getHardEpoch };
 }
 export type SessionPreviewView = ReturnType<typeof useSessionPreview>;
