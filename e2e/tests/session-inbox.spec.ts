@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { expect, type Page } from "@playwright/test";
 import { test } from "../helpers/fixtures";
-import { login, runMarkerInTerminal, reconnectDashboard, waitForBridgeOnline } from "../helpers/app";
+import { backToAgents, login, runMarkerInTerminal, reconnectDashboard, waitForBridgeOnline } from "../helpers/app";
 import { bridgeApiFetch } from "../helpers/bridge-api";
 import { BRIDGE_HOME, E2E_DIR } from "../helpers/config";
 import { createPreviewFixture, previewSimpleHtml } from "../helpers/session-preview";
@@ -12,22 +12,24 @@ import { isolatedEnv } from "../../scripts/test-env/real-config-env.mjs";
 const execute = promisify(execFile);
 /** The Inbox trigger while anything waits. Other sessions of the shared account may wait too, so tests that do not own every session assert on their own entry or row, not on the count. */
 const waitingTrigger = (page: Page) => page.getByRole("button", { name: /^Inbox, [1-9]\d* waiting$/ });
-for (const viewport of [{ name: "desktop", width: 1280, height: 900 }, { name: "mobile", width: 320, height: 844 }]) {
-  test(`inbox queues a durable reply and dismissal survives reload on ${viewport.name}`, async ({ page }, info) => {
-    test.setTimeout(180_000); await page.setViewportSize({ width: viewport.width, height: viewport.height }); await login(page, { face: "classic" }); await waitForBridgeOnline(page);
+for (const face of ["classic", "map"] as const) for (const viewport of [{ name: "desktop", width: 1280, height: 900 }, { name: "mobile", width: 320, height: 844 }]) {
+  test(`inbox queues a durable reply and dismissal survives reload on ${viewport.name} (${face})`, async ({ page }, info) => {
+    test.setTimeout(180_000); await page.setViewportSize({ width: viewport.width, height: viewport.height }); await login(page, { face }); await waitForBridgeOnline(page);
+    const today = face === "classic", phone = today && viewport.name === "mobile";
     const name = `Inbox reply ${Date.now().toString(36)}`; let id = "";
     try {
       const created = await bridgeApiFetch("POST", "/api/sessions", { body: { projectName: "E2E", shellType: "shell", name } }); expect(created.status, JSON.stringify(created.body)).toBe(201);
       id = (created.body as { session: { id: string } }).session.id; expect(id).toBeTruthy();
       const message = `Please review this full request.\n${"LongUnbrokenReference".repeat(25)}`;
       await execute(process.execPath, [join(E2E_DIR, "..", "bridge", "dist", "ftown-cli.js"), "sessions", "attention", "--title", "Review requested", "--message", message], { env: isolatedEnv(BRIDGE_HOME, { FTOWN_SESSION_ID: id }), timeout: 30_000 });
-      if (viewport.name === "mobile") await page.getByRole("tab", { name: "Workspace", exact: true }).click();
-      const trigger = page.getByRole("button", { name: /^Inbox, \d+ (waiting|messages?)$/ }); await expect(trigger).toBeVisible(); await expect(trigger).toHaveAccessibleName(/^Inbox, [1-9]\d* waiting$/);
-      await trigger.click(); const inbox = page.getByRole("region", { name: "Inbox", exact: true }); await expect(page.getByRole("heading", { name: "Inbox", exact: true })).toBeFocused(); await expect(page.getByRole("dialog", { name: "Inbox" })).toHaveCount(0); const item = inbox.locator(`[data-inbox-entry="${id}"]`);
+      if (phone) await page.getByRole("tab", { name: "Workspace", exact: true }).click();
+      const trigger = page.getByRole("button", { name: /^Inbox, (\d+|nothing) (waiting|messages?)$/ }); await expect(trigger).toBeVisible(); await expect(trigger).toHaveAccessibleName(/^Inbox, [1-9]\d* waiting$/);
+      await trigger.click(); const inbox = page.getByRole("region", { name: "Inbox", exact: true }); if (today) await expect(page.getByRole("heading", { name: "Inbox", exact: true })).toBeFocused(); await expect(page.getByRole("dialog", { name: "Inbox" })).toHaveCount(today ? 0 : 1); const item = inbox.locator(`[data-inbox-entry="${id}"]`);
       await expect(item.getByText("Review requested", { exact: true })).toBeVisible(); await expect(item.locator("p.whitespace-pre-wrap")).toHaveText(message);
       const openSession = item.getByRole("button", { name: "Open session" }); await openSession.focus(); await page.keyboard.press("Enter"); await expect(inbox).toBeHidden();
       await expect(page.getByRole("region", { name: `Session workspace: ${name}` })).toBeFocused();
-      if (viewport.name === "mobile") { await expect(page.getByRole("tab", { name: "Waiting", exact: true })).toHaveAttribute("aria-selected", "true"); await page.getByRole("tab", { name: "Workspace", exact: true }).click(); }
+      if (phone) { await expect(page.getByRole("tab", { name: "Waiting", exact: true })).toHaveAttribute("aria-selected", "true"); await page.getByRole("tab", { name: "Workspace", exact: true }).click(); }
+      if (!today) await backToAgents(page, face);
       await trigger.click(); await expect(item).toBeVisible();
       expect(await inbox.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true); expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       await page.screenshot({ path: info.outputPath(`session-inbox-${viewport.name}.png`), fullPage: true });
@@ -38,8 +40,8 @@ for (const viewport of [{ name: "desktop", width: 1280, height: 900 }, { name: "
       expect(messages).toEqual(expect.arrayContaining([expect.objectContaining({ body: reply, from: "browser", fromName: "You" })]));
       // The successful reply re-reads the snapshot, so the item drops without Dismiss.
       await expect(item).toHaveCount(0);
-      await inbox.getByRole("button", { name: "Back to workspace" }).click(); await expect(trigger).toBeFocused();
-      await reconnectDashboard(page); if (viewport.name === "mobile") await page.getByRole("tab", { name: "Workspace", exact: true }).click();
+      await page.getByRole("button", { name: today ? "Back to workspace" : "Close inbox", exact: true }).click(); await expect(trigger).toBeFocused();
+      await reconnectDashboard(page); if (phone) await page.getByRole("tab", { name: "Workspace", exact: true }).click();
       await page.getByRole("button", { name: /^Inbox, / }).click(); await expect(page.getByRole("region", { name: "Inbox" }).locator(`[data-inbox-entry="${id}"]`)).toHaveCount(0);
     } finally { if (id) await bridgeApiFetch("DELETE", `/api/sessions/${id}`).catch(() => undefined); }
   });

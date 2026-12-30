@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { mkdir, symlink, unlink, writeFile } from "node:fs/promises";
 import { expect, type CDPSession, type Locator, type Page, type TestInfo } from "@playwright/test";
 import { test } from "../helpers/fixtures";
-import { login, reconnectDashboard, waitForBridgeOnline, runMarkerInTerminal } from "../helpers/app";
+import { login, openSession, reconnectDashboard, waitForBridgeOnline, runMarkerInTerminal } from "../helpers/app";
 import { bridgeApiFetch } from "../helpers/bridge-api";
 import { UI_BASE_URL } from "../helpers/config";
 import { controlBroker, expectTerminalPath } from "../helpers/pq-transport";
@@ -851,6 +851,32 @@ test.describe("mobile preview", () => {
       await expect(previewTab).toBeVisible();
       await noHorizontalOverflow(page);
       await screenshot(page, info, "preview-compact-desktop");
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+  test("on the map: a new page is offered in the bar, opens, and the terminal behind it is the same one", async ({ page }) => {
+    test.setTimeout(150_000);
+    await page.setViewportSize({ width: 390, height: 844 });
+    const fixture = await createPreviewFixture(), mark = randomBytes(4).toString("hex"), name = `Map preview ${mark}`, fileName = "paper.html";
+    try {
+      await atomicHtml(join(fixture.directory, fileName), previewSimpleHtml(`Paper ${mark}`, 1));
+      const session = await fixture.create(name);
+      await login(page, { face: "map" });
+      await waitForBridgeOnline(page);
+      await openSession(page, name);
+      await page.locator(".xterm").evaluate((element, value) => element.setAttribute("data-made", value), mark);
+      await fixture.register(session, fileName);
+      const bar = page.getByTestId("terminal-header"), document = documentFrame(page, fileName).getByText(`Paper ${mark}`).first();
+      const offered = bar.getByRole("button", { name: "Preview, new", exact: true });
+      await expect(offered).toBeVisible({ timeout: 30_000 });
+      await expect(page.locator(".xterm")).toBeVisible();
+      await offered.tap();
+      await expect(document).toBeVisible({ timeout: 30_000 });
+      await noHorizontalOverflow(page);
+      await page.getByRole("tab", { name: "Terminal", exact: true }).tap();
+      await expect(page.locator(`.xterm[data-made="${mark}"]`)).toBeVisible();
+      await expect(document).toBeHidden();
     } finally {
       await fixture.cleanup();
     }

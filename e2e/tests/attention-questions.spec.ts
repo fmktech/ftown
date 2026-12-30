@@ -91,10 +91,10 @@ async function inboxMessages(sessionId: string): Promise<InboxPage["messages"]> 
   return (mail.body as InboxPage).messages;
 }
 
-test("mail question: pick an option, add a note, answer is mailed and recorded", async ({ page }) => {
+for (const face of ["classic", "map"] as const) test(`mail question: pick an option, add a note, answer is mailed and recorded (${face})`, async ({ page }) => {
   test.setTimeout(180_000);
   await page.setViewportSize({ width: 1280, height: 900 });
-  await login(page, { face: "classic" }); await waitForBridgeOnline(page);
+  await login(page, { face }); await waitForBridgeOnline(page);
   const name = `Attention mail ${Date.now().toString(36)}`; let id = "";
   try {
     id = await createSession(name);
@@ -156,12 +156,12 @@ test("waiting CLI receives a multi-select answer directly and no mail is queued"
   } finally { waiter?.kill(); await waiter?.done.catch(() => undefined); if (id) await bridgeApiFetch("DELETE", `/api/sessions/${id}`).catch(() => undefined); }
 });
 
-for (const waiting of [true, false]) test(waiting
-  ? "AskUserQuestion hook blocks until the dashboard answers it"
+for (const [waiting, face] of [[true, "classic"], [false, "classic"], [true, "map"]] as const) test(waiting
+  ? `AskUserQuestion hook blocks until the dashboard answers it (${face})`
   : "After the AskUserQuestion hook exits, the dashboard answer arrives as a session message", async ({ page }) => {
   test.setTimeout(180_000);
   await page.setViewportSize({ width: 1280, height: 900 });
-  await login(page, { face: "classic" }); await waitForBridgeOnline(page);
+  await login(page, { face }); await waitForBridgeOnline(page);
   const name = `Attention hook ${Date.now().toString(36)}`; let id = ""; let hook: ReturnType<typeof startChild> | undefined;
   try {
     id = await createSession(name);
