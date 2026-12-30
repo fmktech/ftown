@@ -70,6 +70,7 @@ const WRITERS: Array<[place: string, kind: "account" | "shared" | "stays", key: 
   ["components/TodaySidebar.tsx | \"ftown:sidebarWidth\"", "stays", "ftown:sidebarWidth"],
   ["components/pr-review/FilesView.tsx | PR_REVIEW_STORAGE.layout", "stays", "ftown.prReview.layout.v1"],
   ["hooks/useSessionClipboard.ts | \"ftown:terminalCopy\"", "stays", "ftown:terminalCopy"],
+  ["lib/map-loader.ts | TOLD", "stays", "ftown:mapTold"],
   ["lib/workspace-offline.ts | enabledKey", "stays", "ftown.workspace.shell.enabled"],
   ["app/workspace/connect/WorkspaceConnect.tsx | key", "stays", "ftown.workspace.pair.v1.browser"],
   ["app/workspace/connect/WorkspaceConnect.tsx | pairStorageKey()", "stays", "ftown.workspace.pair.v1.browser"],

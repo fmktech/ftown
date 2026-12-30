@@ -5,6 +5,7 @@ import type { DashboardController } from "@/hooks/dashboard/useDashboardControll
 import type { MapFaceProps } from "@/hooks/dashboard/useMapView";
 import { besides, nextPlace, placesOf, type Place } from "@/hooks/dashboard/sides";
 import type { BoardStart } from "@/hooks/useProjectDirectory";
+import { useMapNews } from "@/hooks/dashboard/useMapNews";
 import { acts } from "@/lib/person";
 import { stringSetCodec, usePersistentState } from "@/lib/use-persistent-state";
 import type { Session } from "@/types";
@@ -252,13 +253,16 @@ function WholeMap({ c, view, hidden, inbox }: MapFaceProps) {
   const offerLine = offer && <div className="m2-gone"><p role="status">{offered ? `${nameOf(offered)} is there now.` : "The agent that was asked for is not in the list yet."}</p>
     {offered && <button type="button" className="m2-way" onClick={() => handleSelectSession(offered.id)}>Open it</button>}<CloseLine onClose={dismissOffer} /></div>;
 
+  const { news, close: closeNews } = useMapNews(accountId ?? userId, "first", !hidden && !wanted);
+  const newsLine = news && <div className="m2-gone"><p role="status">This is your map of all agents. For a plain list, choose Classic view in the menu.</p><CloseLine onClose={closeNews} /></div>;
+
   const { gone, setGone } = c, goneLine = gone && <Gone names={gone.names} keyboard={gone.keyboard} onClose={() => { setGone(null); if (hidden && isDesktop) requestAnimationFrame(() => keyboardTo(active)); }} />;
   /** The keyboard goes back to the terminal; on a phone that would open the keys. */
   const closeInbox = () => { inbox.onClose(); if (isDesktop) requestAnimationFrame(() => keyboardTo(active)); };
 
   return <>
     <NoStart.Provider value={c.hasBridges ? null : c.connecting ? "Still connecting to your computers." : "No computer is connected. Start ftown on one first."}>
-    <MapPage model={model} actions={actions} look={look} hidden={hidden} phone={!isDesktop} page={page} surface={surface} camera={camera} onCamera={keepCamera} last={selectedSessionId ?? undefined} about={<>{!c.workspaceComputers && <Line c={c} />}{wanted && <p role="status" className="m2-nothing">Opening the agent that was open…</p>}<ListsNotThere c={c} />{!hidden && offerLine}{!hidden && goneLine}{!hidden && reviews.line}{!hidden && justHidden !== null && <HiddenNow name={justHidden} onUndo={() => projectGroups.setProjectsHidden([justHidden], false)} onClose={() => setJustHidden(null)} />}</>} empty={empty}
+    <MapPage model={model} actions={actions} look={look} hidden={hidden} phone={!isDesktop} page={page} surface={surface} camera={camera} onCamera={keepCamera} last={selectedSessionId ?? undefined} about={<>{!c.workspaceComputers && <Line c={c} />}{newsLine}{wanted && <p role="status" className="m2-nothing">Opening the agent that was open…</p>}<ListsNotThere c={c} />{!hidden && offerLine}{!hidden && goneLine}{!hidden && reviews.line}{!hidden && justHidden !== null && <HiddenNow name={justHidden} onUndo={() => projectGroups.setProjectsHidden([justHidden], false)} onClose={() => setJustHidden(null)} />}</>} empty={empty}
       notes={inbox} onSearch={openSessionJump} onAllWorkers={allWorkers} inboxOpen={c.inboxOpen}
       menu={{ ...glances, computers: c.computerCount, offline: Math.max(0, c.computerCount - (c.workspaceComputers || c.connectionStatus === "connected" ? c.onlineComputers : c.directlyReachableBridgeIds.size)), updates: c.updateIds.filter(id => c.updates.get(id).status?.availability === "available").length,
         hiddenProjects, leaveLabel: c.leaveLabel,

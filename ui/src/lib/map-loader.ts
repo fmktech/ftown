@@ -44,6 +44,16 @@ export const mapFailed = (account: string) => store(account, FAILED);
 export function mapComes(account: string): void {
   try { const word = localStorage.getItem(PREFIX + account); if (word === null || word.startsWith("failed:")) store(account, "default"); } catch { /* As above. */ }
 }
+const TOLD = "ftown:mapTold";
+/** One line, once on this device: that the map is the first page, and where the other one is. Not for who chose. */
+export function mapNews(account: string): "first" | "left" | null {
+  try {
+    if (localStorage.getItem(TOLD)) return null;
+    return localStorage.getItem(PREFIX + account) === "default" ? "first" : mapStart(account) === "left" ? "left" : null;
+  } catch { return null; } // It would come with every load.
+}
+/** It was on the screen. */
+export function newsSeen(): void { try { localStorage.setItem(TOLD, "1"); } catch { /* As above. */ } }
 /** Beside the connection and not after it, and before the account is known. Not in a browser in which every known account starts with today's page. */
 export function preloadMap(): void {
   try {
