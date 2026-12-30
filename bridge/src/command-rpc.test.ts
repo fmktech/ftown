@@ -1366,6 +1366,52 @@ test('dismiss_session_block persists only the incident identified by the caller'
   assert.equal(published.length, 1);
 });
 
+test('a question on a card is put away like a review, and another question comes', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'question-dismiss-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const at = '2026-01-01T00:00:00Z', store = new SessionStore(dir), human = (text: string) => ({ state: 'blocked' as const, headline: 'Waits', blockedOn: { kind: 'human' as const, text } });
+  await store.saveSession({ id: 'child', name: 'child', command: 'claude', status: 'running', bridgeId: 'bridge', createdAt: at, updatedAt: at });
+  const controller = new SessionController({ store, runner: { stop: () => false }, removeSession: async () => null, publishSessionUpdate: async () => {} });
+  const cards = new CardStore({ loadSession: id => store.loadSession(id), saveSession: session => store.saveSession(session), now: () => Date.parse(at) });
+  const card = async () => (await store.loadSession('child'))!.card!;
+  const away = async () => { const id = (await card()).reviewId!; assert.equal((await controller.dismissReview('child', 'bridge', id, true)).ok, true); assert.equal((await card()).reviewDismissed, true); return id; };
+
+  await cards.set('child', human('Which colour?'));
+  const first = await away();
+  await cards.set('child', { ...human('Which colour?'), progress: { done: 1, total: 2 }, next: 'Paint' });
+  assert.deepEqual([(await card()).reviewId, (await card()).reviewDismissed], [first, true]);
+  // Another question, with the state or without it, and the same one under another headline.
+  await cards.set('child', { blockedOn: { kind: 'human', text: 'Which size?' } });
+  assert.notEqual((await card()).reviewId, first);
+  assert.equal((await card()).reviewDismissed, undefined);
+  const second = await away();
+  await cards.set('child', { ...human('Which size?'), headline: 'The next door waits' });
+  assert.notEqual((await card()).reviewId, second);
+  assert.equal((await card()).reviewDismissed, undefined);
+  const third = await away();
+  // Nobody had put this one away. A press on the way was for it, and not for the question that came meanwhile.
+  await cards.set('child', { blockedOn: { kind: 'human', text: 'Which door?' } });
+  const shown = (await card()).reviewId!;
+  assert.notEqual(shown, third);
+  await cards.set('child', { blockedOn: { kind: 'human', text: 'Which window?' } });
+  await controller.dismissReview('child', 'bridge', shown, true);
+  assert.equal((await card()).reviewDismissed, undefined);
+  // More about the same question keeps it.
+  const window = (await card()).reviewId!;
+  await cards.set('child', { state: 'blocked', headline: 'Still waits', next: 'Paint' });
+  assert.equal((await card()).reviewId, window);
+  await away();
+  // A review is no question, and what waits for somebody else wants nothing from the person.
+  await cards.set('child', { state: 'waiting_review' });
+  assert.notEqual((await card()).reviewId, third);
+  assert.equal((await card()).reviewDismissed, undefined);
+  await away();
+  await cards.set('child', human('Which size?'));
+  assert.equal((await card()).reviewDismissed, undefined);
+  await cards.set('child', { blockedOn: { kind: 'parent', text: 'The manager' } });
+  assert.deepEqual([(await card()).reviewId, (await card()).reviewDismissed], [undefined, undefined]);
+});
+
 test('dismiss_review puts away the review that is named, on disk, and never a newer one', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'review-dismiss-'));
   t.after(() => rm(dir, { recursive: true, force: true }));

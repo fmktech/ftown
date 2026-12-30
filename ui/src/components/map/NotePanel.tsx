@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ComponentProps } fro
 import { parsePullRequestUrl } from "@/lib/pull-request-url";
 import { InboxItemBody, inboxItemKey, useKeptDrafts, type SessionInboxPage } from "../SessionInbox";
 import { Icon, Mark } from "./icons";
-import { NOTE_WORDS, noteTitle, reviewsOf } from "./Note";
+import { awayWord, NOTE_WORDS, noteTitle, reviewsOf } from "./Note";
 import type { MapActions, MapModel, MapNote } from "./types";
 import "./bars.css";
 import "./note.css";
@@ -74,7 +74,7 @@ export function NotePanel({ note: opened, opener, model, actions, inbox, phone, 
 
   const go = (way: (id: string) => void) => () => { onClose(); way(note.sessionId); };
   const pr = parsePullRequestUrl(session.pullRequestUrl);
-  const reviews = live?.kind === "review" ? reviewsOf([...model.tiles.values()].flatMap(tile => tile.notes)) : [], putAway = (ids: string[]) => () => { onClose(); actions.dismissReviews(ids); };
+  const reviews = live?.kind === "review" ? reviewsOf([...model.tiles.values()].flatMap(tile => tile.notes)) : [], putAway = (notes: readonly MapNote[]) => () => { onClose(); actions.dismissNotes(notes); };
   return <>
     {phone && <div className="m2-behind-note" onClick={onClose} />}
     <section ref={panel} tabIndex={-1} role="dialog" aria-label={noteTitle(note)} className={`m2-panel m2-open-note m2-open-${done || over ? "finished" : kind}`} style={place}
@@ -97,7 +97,7 @@ export function NotePanel({ note: opened, opener, model, actions, inbox, phone, 
           {pr && <button type="button" className="m2-way" title={`Pull request ${pr.number}`} onClick={go(actions.openReview)}><Icon name="pr" />Look at the changes</button>}
           {session.preview && <button type="button" className="m2-way" onClick={go(actions.openPreview)}><Icon name="preview" />Open the page</button>}
           {!entry && <button type="button" className="m2-way" onClick={go(actions.openAgent)}><Icon name="terminal" />Open the terminal</button>}
-          {reviews.length > 0 && <button type="button" className="m2-way" onClick={putAway([note.sessionId])}>Dismiss</button>}
+          {live && awayWord(live) && <button type="button" className="m2-way" onClick={putAway([live])}>Dismiss</button>}
           {reviews.length > 1 && <button type="button" className="m2-way" onClick={putAway(reviews)}>Dismiss all {reviews.length} reviews</button>}
         </div>}
       </div>

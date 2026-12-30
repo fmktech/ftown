@@ -30,12 +30,17 @@ export function keepColors(projects: ReadonlyArray<{ name: string; id?: string }
   return { colors, store };
 }
 
-/** One review an agent waits for. A computer that gives reviews no id has only the time of the card, so there each change of the card counts as a new one. */
-export const reviewKey = ({ id, card }: Session): string | undefined => card?.state === "waiting_review" ? `review:${id}@${card.reviewId ?? card.updatedAt}` : undefined;
+/** The review or question an agent waits with, by its card. A computer that gives these no id has only the time of the card, so there each change of the card counts as a new one. */
+export const reviewKey = ({ id, card }: Session): string | undefined => {
+  const kind = card?.state === "waiting_review" ? "review" : card?.state === "blocked" && card.blockedOn?.kind === "human" ? "card" : undefined;
+  return kind && `${kind}:${id}@${card!.reviewId ?? card!.updatedAt}`;
+};
+/** What an agent is stuck with. The computer forgets it when it is dismissed. */
+export const stuckKey = ({ id, block }: Session): string | undefined => block && `block:${id}@${block.transitionKey}@${block.detectedAt}`;
 
 /** The same order of urgency as `sessionRowStatus` in the list. */
-function stateOf(session: Session, activity: SessionActivity | undefined, asks: boolean, offline: boolean, worker: boolean, putAway: boolean): TileState {
-  const { block, card, status } = session;
+function stateOf(session: Session, block: Session["block"], activity: SessionActivity | undefined, asks: boolean, offline: boolean, worker: boolean, putAway: boolean): TileState {
+  const { card, status } = session;
   if (offline) return "offline";
   if (asks) return "asks";
   if (block) return "stuck";
@@ -81,7 +86,7 @@ export function buildMapModel({ sessions, activity, inbox, projects, hidden, las
 
   const isPutAway = (session: Session): boolean => !!session.card?.reviewDismissed || seen.has(reviewKey(session) ?? "");
   function read(session: Session, counted = true): void {
-    const { block, card } = session, computer = computerOf(session), away = computer.path === "offline", notes: MapNote[] = [];
+    const { card } = session, block = seen.has(stuckKey(session) ?? "") ? undefined : session.block, computer = computerOf(session), away = computer.path === "offline", notes: MapNote[] = [];
     const note = (kind: NoteKind, key: string, text: string, entry?: InboxEntry) => notes.push({ key, kind, sessionId: session.id, name: agentName(session), session, computer, text: text.trim(), ...(entry && { entry }) });
     for (const entry of entries.get(session.id) ?? []) {
       if (isFinishedNotice(entry.notice) && !isWithParent(entry.notice) && seen.has(inboxItemKey(entry))) continue;
@@ -91,10 +96,10 @@ export function buildMapModel({ sessions, activity, inbox, projects, hidden, las
     }
     let asks = notes.some(item => item.kind === "question");
     // An agent can say on its card that it waits for a person, without having sent a question.
-    if (!asks && !notes.some(item => item.kind === "parent") && session.status === "running" && card?.state === "blocked" && card.blockedOn?.kind === "human") {
-      note("question", `card:${session.id}@${card.updatedAt}`, card.blockedOn.text || card.headline); asks = true;
+    if (!asks && !notes.some(item => item.kind === "parent") && session.status === "running" && card?.state === "blocked" && card.blockedOn?.kind === "human" && !isPutAway(session)) {
+      note("question", reviewKey(session)!, card.blockedOn.text || card.headline); asks = true;
     }
-    const state = stateOf(session, activity.get(session.id), asks, away, !!parentOf(session), isPutAway(session));
+    const state = stateOf(session, block, activity.get(session.id), asks, away, !!parentOf(session), isPutAway(session));
     if (block) note("stuck", `block:${session.id}@${block.transitionKey}`, `${capital(blockReasonLabel(block.reason))}${blockResetClock(block) ? ` until ${blockResetClock(block)}` : ""}`);
     else if (state === "review") note("review", reviewKey(session)!, card!.headline);
     states.set(session.id, state); ownNotes.set(session.id, notes); computers.set(session.id, computer);
@@ -111,6 +116,7 @@ export function buildMapModel({ sessions, activity, inbox, projects, hidden, las
     return { session, project: projectOf.get(id) ?? session.projectName ?? "", name: agentName(session), state, computer: computers.get(id)!, children, below: count(below.map(agentOf)), unfolded: open, ...(progress && { progress }),
       stateText: reset ? `stuck until ${reset}` : state === "working" && progress && progress.total > 1 ? `working, ${progress.done} of ${progress.total}`
         : state === "idle" && session.card?.state === "waiting_review" ? "to review, dismissed"
+        : state === "blocked" && reviewKey(session) && isPutAway(session) ? "asks you, dismissed"
         : state === "idle" && !doing ? "running" : (state === "idle" || state === "done") && ago ? `${WORDS[state]}, ${ago}` : WORDS[state], // Nothing is known of what it does, a plain shell for example.
       sentence: oneLine(session.card?.headline || (state === "blocked" ? session.card?.blockedOn?.text : undefined) || (state === "working" ? doing?.statusText ?? "" : "")),
       // News may not push away what waits: one is enough, the others are in the inbox.

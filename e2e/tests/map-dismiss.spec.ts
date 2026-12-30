@@ -21,7 +21,7 @@ async function asAnotherDevice(page: Page) {
   await expect(list).toBeVisible({ timeout: 45_000 });
 }
 
-test("a review is put away for every device, and the next one comes", async ({ page }) => {
+test("a review and a question on a card are put away for every device, and the next one comes", async ({ page }) => {
   test.setTimeout(240_000);
   const name = `Fig ${randomUUID().slice(0, 6)}`;
   await loginWorkspace(page, { bridge: "writer" });
@@ -51,8 +51,14 @@ test("a review is put away for every device, and the next one comes", async ({ p
     await expect(agent(page, name, "to review, dismissed")).toBeVisible(LIVE);
     await expect(dismiss("review")).toHaveCount(0);
 
-    // The next one comes without a word in between.
+    // The next one comes without a word in between, and so does a question on the card.
     await say({ state: "waiting_review", headline: "Another task" });
     await expect(review("Another task")).toBeVisible(LIVE);
+    await say({ state: "blocked", headline: "Waits", blockedOn: { kind: "human", text: "Which colour?" } });
+    await expect(page.getByRole("button", { name: `${name} asks you: Which colour?`, exact: true })).toBeVisible(LIVE);
+    await dismiss("question").click();
+    await expect(agent(page, name, "asks you, dismissed")).toBeVisible();
+    await say({ blockedOn: { kind: "human", text: "Which size?" } });
+    await expect(page.getByRole("button", { name: `${name} asks you: Which size?`, exact: true })).toBeVisible(LIVE);
   });
 });

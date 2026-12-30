@@ -64,7 +64,7 @@ export function PhoneList({ model, actions, onOpenNote, about, empty, onShowHidd
   const notes = [...model.tiles.values()].flatMap(tile => tile.notes.filter(waits)), waiting = WAITS.flatMap(kind => notes.filter(note => note.kind === kind)), hidden = hiddenWaiting(model.waiting, model.hidden), reviews = reviewsOf(waiting);
   return <div className="m2-phone" role="region" aria-label="List of your agents">
     {about}
-    {waiting.length + hidden.sessions.length > 0 && <section aria-label="Waits for you" className="m2-waiting"><h2>Waits for you</h2>{reviews.length > 1 && <button type="button" className="m2-way m2-all-away" onClick={() => actions.dismissReviews(reviews)}>Dismiss all {reviews.length} reviews</button>}{waiting.map(note => <Note key={note.key} note={note} foreign onOpen={onOpenNote} onDismiss={actions.dismissReviews} />)}<HiddenWaits found={hidden} onShow={onShowHidden} /></section>}
+    {waiting.length + hidden.sessions.length > 0 && <section aria-label="Waits for you" className="m2-waiting"><h2>Waits for you</h2>{reviews.length > 1 && <button type="button" className="m2-way m2-all-away" onClick={() => actions.dismissNotes(reviews)}>Dismiss all {reviews.length} reviews</button>}{waiting.map(note => <Note key={note.key} note={note} foreign onOpen={onOpenNote} onDismiss={actions.dismissNotes} />)}<HiddenWaits found={hidden} onShow={onShowHidden} /></section>}
     {model.projects.map(project => <Project key={project.name} project={project} model={model} actions={actions} onOpenNote={onOpenNote} />)}
     {!model.projects.length && <div className="m2-empty">{empty ?? "No agents yet"}</div>}
   </div>;

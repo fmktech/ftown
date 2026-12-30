@@ -5,6 +5,7 @@ import {
   CARD_LIMITS,
   CARD_STATES,
   CardValidationError,
+  askOf,
   reviewOf,
   type CardBlockedOn,
   type CardPatch,
@@ -156,16 +157,18 @@ function applyParsed(existing: SessionCardDeclared | null, parsed: ParsedPatch, 
   }
 
   const card: SessionCardDeclared = { state, headline, updatedAt };
-  if (state === 'waiting_review') {
-    // Agents often ask for the next review without a word in between. Once the old one is dismissed, asking with another headline is a new one:
-    // a note too many costs one press, a hidden one is lost.
-    const again = existing?.reviewDismissed && parsed.hasState && headline !== existing.headline;
-    card.reviewId = (again ? undefined : reviewOf(existing ?? undefined)) ?? randomUUID();
-    if (!again && existing?.state === 'waiting_review' && existing.reviewDismissed) card.reviewDismissed = true;
-  }
   if (progress !== undefined) card.progress = progress;
   if (blockedOn !== undefined) card.blockedOn = blockedOn;
   if (next !== undefined) card.next = next;
+  const ask = askOf(card);
+  if (ask) {
+    const before = existing && askOf(existing) === ask ? existing : undefined;
+    // Agents often ask for the next thing without a word in between. Once the old one is dismissed, asking with other words is a new one:
+    // a note too many costs one press, a hidden one is lost. A question with another text is always another one: a press on the way was for the old.
+    const again = !!before && ((ask === 'question' && blockedOn?.text !== before.blockedOn?.text) || (before.reviewDismissed && parsed.hasState && headline !== before.headline));
+    card.reviewId = (again ? undefined : reviewOf(before)) ?? randomUUID();
+    if (before?.reviewDismissed && !again) card.reviewDismissed = true;
+  }
   return card;
 }
 

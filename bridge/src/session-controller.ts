@@ -198,7 +198,7 @@ export class SessionController {
     });
   }
 
-  /** Puts one review away, or back. For another review than the one named nothing changes. */
+  /** Puts one review or question of a card away, or back. For another one than the one named nothing changes. */
   async dismissReview(sessionId: string, bridgeId: string, reviewId: string, dismissed: boolean): Promise<SessionControllerResult<{ session: Session }>> {
     return this.withSessionMutation(sessionId, async () => {
       const session = await this.deps.store.loadSession(sessionId);

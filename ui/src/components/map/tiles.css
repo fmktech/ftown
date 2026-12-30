@@ -39,7 +39,9 @@
 .m2 .m2-note-line { display: grid; justify-content: start; }
 .m2 .m2-note-line > * { grid-area: 1 / 1; }
 .m2 .m2-note-line > .m2-note { padding-right: 50px; }
-.m2 .m2-note-away { z-index: 1; justify-self: end; align-self: center; margin-right: 4px; color: var(--m2-on-review); }
+.m2 .m2-note-away { z-index: 1; justify-self: end; align-self: center; margin-right: 4px; color: var(--m2-on-ask); }
+.m2 .m2-away-review { color: var(--m2-on-review); }
+.m2 .m2-away-stuck { color: var(--m2-on-stuck); }
 .m2 .m2-note-away:hover { background: #0002; }
 .m2 .m2-phone .m2-note-line { justify-content: stretch; }
 .m2 .m2-all-away { margin: 0 0 4px; }

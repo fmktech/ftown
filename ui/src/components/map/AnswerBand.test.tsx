@@ -142,8 +142,9 @@ it("does not count something sent long ago as the reason why the item closes", a
 });
 
 it("shows a review from the card while nothing is open, and puts it away with one press", () => {
-  const review = { text: "Three pages, please read them", onDismiss: vi.fn() }, s = show([]); s.again({ entries: [], review });
+  const review = { kind: "review" as const, text: "Three pages, please read them", onDismiss: vi.fn() }, s = show([]); s.again({ entries: [], waits: review });
   expect(screen.getByRole("region", { name: "Open review" }).textContent).toContain(review.text); s.press("Dismiss the review");
   expect(review.onDismiss).toHaveBeenCalledOnce(); expect(s.onTerminal).toHaveBeenCalledOnce();
-  s.again({ entries: [paper], review }); expect(screen.queryByRole("region", { name: "Open review" })).toBeNull(); expect(screen.getByRole("region", { name: "Open question" })).toBeTruthy();
+  s.again({ entries: [], waits: { ...review, kind: "question" } }); expect(screen.getByRole("region", { name: "Open question" })).toBeTruthy(); s.press("Dismiss the question"); expect(review.onDismiss).toHaveBeenCalledTimes(2);
+  s.again({ entries: [paper], waits: review }); expect(screen.queryByRole("region", { name: "Open review" })).toBeNull(); expect(screen.getByRole("region", { name: "Open question" })).toBeTruthy();
 });
