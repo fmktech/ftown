@@ -27,7 +27,9 @@ function page(...agents: Session[]) {
     const [{ command, answer, lose }] = way.splice(place, 1), p = command.payload as unknown as { sessionId: string; name: string; parentSessionId: string | null; projectName: string | null; detach?: boolean };
     if (how === "refused") return answer({ requestId: command.requestId, success: false, error: "Not allowed." });
     if (how === "unsent") return lose(Object.assign(new Error("x"), { code: "unsent" }));
-    const parent = kept.get(p.parentSessionId ?? "");
+    const parent = kept.get(p.parentSessionId ?? ""), leaves = command.type === "update_session_parent" ? parent?.id : p.detach ? undefined : kept.get(p.sessionId)!.parentSessionId;
+    // As the real computer: an agent that has agents keeps its place, and nobody stands under an agent that has a manager.
+    if (leaves !== kept.get(p.sessionId)!.parentSessionId && ([...kept.values()].some(row => row.parentSessionId === p.sessionId) || parent?.parentSessionId)) return answer({ requestId: command.requestId, success: false, error: "Not possible." });
     const next = report(p.sessionId, command.type === "rename_session" ? { name: p.name } : command.type === "stop_session" ? { status: "completed" } : command.type === "retry_session" ? { status: "running" }
       : command.type === "update_session_parent" ? { parentSessionId: parent?.id, parentBridgeId: parent?.bridgeId, ...(parent && { projectName: parent.projectName }) }
         : { projectName: p.projectName ?? undefined, ...(p.detach && { parentSessionId: undefined, parentBridgeId: undefined }) });
@@ -127,6 +129,23 @@ it("both wishes are refused: only the last press says so, and the next agent's t
 it("an agent that joins the tree while it moves goes along, one that has left it does not", async () => {
   const p = await start(...tree()); await p.to("M", "A"); await p.add(agent("w4", { parentSessionId: "M", parentBridgeId: "oak" })); await p.say(p.report("w3", { parentSessionId: undefined, parentBridgeId: undefined }));
   while (p.way.length) await p.arrive(); expect(["M", "w1", "w2", "w3", "w4"].map(id => p.computer(id).projectName)).toEqual(["A", "A", "A", "Old", "A"]);
+});
+const led = () => [agent("Boss"), agent("Fig", { parentSessionId: "Boss", parentBridgeId: "oak" }), agent("Z")];
+for (const first of ["answer", "refused", "lost"] as const) it(`out from under the manager to one project and at once to another, the first is: ${first}`, async () => {
+  const p = await start(...led()); await p.to("Fig", "A"); await p.to("Fig", "B"); expect(p.shown("Fig").parentSessionId).toBeUndefined(); await p.arrive(0, first); expect(p.shown("Fig")).toMatchObject({ projectName: "B", parentSessionId: undefined });
+  await settle(p); expect(p.computer("Fig")).toMatchObject({ projectName: "B", parentSessionId: undefined }); expect(p.sent).toEqual(["move Fig A detached", "move Fig B detached"]);
+});
+for (const way of ["dropped", "nobody"] as const) it(`out from under the manager while another move is on the way, then to a project: ${way}`, async () => {
+  const p = await start(...led()); await p.to("Z", "A"); await (way === "nobody" ? p.under("Fig", null) : p.to("Fig", "A")); await p.to("Fig", "B"); expect(p.shown("Fig").parentSessionId).toBeUndefined();
+  await settle(p); expect(p.sent).toEqual(["move Z A", "move Fig B detached"]); expect(p.computer("Fig")).toMatchObject({ projectName: "B", parentSessionId: undefined });
+});
+it("a project of the same name with another id is another project", async () => {
+  const p = await start(...tree().map(row => ({ ...row, projectId: "old" }))); await act(async () => { void p.view.result.current.list.moveSessionToProject(p.shown("w1"), "Old", false, "new").catch(() => {}); });
+  expect(p.way.map(({ command }) => command.payload)).toEqual([expect.objectContaining({ sessionId: "w1", projectId: "new" })]);
+});
+it("a second Stop or Rerun without an answer to the first says that the computer has not answered yet", async () => {
+  const p = await start(agent("Fig")); await p.stop("Fig"); expect(p.words()).toBe(""); await p.stop("Fig"); expect(p.words()).toBe("“Fig” was told to stop. Its computer has not answered yet."); await p.arrive(); expect(p.words()).toBe("");
+  await p.rerun("Fig"); await p.rerun("Fig"); expect(p.words()).toBe("“Fig” was told to start again. Its computer has not answered yet."); await p.arrive(); expect(p.words()).toBe(""); expect(p.sent).toHaveLength(2);
 });
 it("what waits for an agent that is removed is not sent, and holds nobody up", async () => {
   const p = await start(agent("Fig"), agent("X"), agent("Plum")); await p.rename("Fig", "one"); await p.rename("Fig", "two"); await p.under("Plum", "X"); await p.to("Fig", "A"); await p.rename("X", "new");

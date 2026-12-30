@@ -93,10 +93,14 @@ export function createPlaces({ rows, under, toProject, changed }: Places) {
   };
   return {
     wanted: turns.wanted,
-    ask: (id: string, wanted: Place): Promise<void> => turns.ask(id, wanted, async (place, still) => {
-      if (!("under" in place)) return move(id, place, still);
-      const agent = rows().find(row => row.id === id);
-      if (agent) await under(agent, place.under);
-    }),
+    ask: (id: string, wanted: Place): Promise<void> => {
+      // The list already shows it without its manager, but the wish that took it out may never have been carried out: the new one has to do that too.
+      const before = turns.wanted().get(id), out = !!before && ("under" in before ? !before.under : before.detach);
+      return turns.ask(id, "under" in wanted || !out ? wanted : { ...wanted, detach: true }, async (place, still) => {
+        if (!("under" in place)) return move(id, place, still);
+        const agent = rows().find(row => row.id === id);
+        if (agent) await under(agent, place.under);
+      });
+    },
   };
 }

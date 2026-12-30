@@ -198,7 +198,7 @@ interface UseSessionsResult {
   moveSessionToProject: (session: Session, projectName: string, detach?: boolean, projectId?: string) => Promise<void>;
   renameSession: (sessionId: string, name: string) => void;
   setSessionParent: (sessionId: string, parentSessionId: string | null) => Promise<void>;
-  /** Why the last Stop, Rerun or new name did not work; empty: nothing to say. */
+  /** Why the last Stop, Rerun or new name did not work or was not sent; empty: nothing to say. */
   actionError: string;
   clearActionError: () => void;
   /** Agents whose Rerun waits until their computer has answered Stop. */
@@ -285,7 +285,7 @@ export function useSessions(
       return updated;
     };
     return {
-      client, userId, change, stopping: new Map<string, Promise<void>>(), starting: new Set<string>(), names: createTurns<string>({ changed }),
+      client, userId, change, stopping: new Map<string, Promise<void>>(), starting: new Map<string, Promise<void>>(), names: createTurns<string>({ changed }),
       places: createPlaces({ rows: () => sessionsRef.current, changed,
         under: async ({ id, bridgeId }, manager) => {
           const payload: UpdateSessionParentPayload = { sessionId: id, bridgeId, parentSessionId: manager?.id ?? null, parentBridgeId: manager?.bridgeId };
@@ -899,15 +899,23 @@ export function useSessions(
   const observedOwner = useCallback((sessionId: string) =>
     sessionsRef.current.find(row => row.id === sessionId && !row.lastKnownOnly)?.bridgeId, []);
 
+  /** The first press has no answer yet, and this is another one: it is not sent, and says why. The words go with the answer. */
+  const sayUnanswered = useCallback((sessionId: string, what: string, answer: Promise<unknown>) => {
+    const row = sessionsRef.current.find(({ id }) => id === sessionId); if (!row) return;
+    const words = `“${turns.names.wanted().get(sessionId) || row.name || row.prompt?.slice(0, 36) || "Session"}” was told to ${what}. Its computer has not answered yet.`;
+    setActionError(words); void answer.then(() => setActionError(now => now === words ? "" : now));
+  }, [turns]);
+
   /** Goes at once, whatever else of this agent is on the way. A second one while the first has no answer could come after a Rerun and end the new program. */
   const stopSession = useCallback((sessionId: string) => {
     const bridgeId = observedOwner(sessionId);
-    if (!userId || !bridgeId || turns.stopping.has(sessionId)) return;
+    if (!userId || !bridgeId) return;
+    const first = turns.stopping.get(sessionId); if (first) return sayUnanswered(sessionId, "stop", first);
     setActionError("");
     const done = turns.change({ type: "stop_session", payload: { sessionId, bridgeId }, requestId: uuidv4() }, "The computer refused.")
       .then(() => {}, sayFailed(turns, sessionId, "stopped")).finally(() => { turns.stopping.delete(sessionId); });
     turns.stopping.set(sessionId, done);
-  }, [userId, turns, observedOwner, sayFailed]);
+  }, [userId, turns, observedOwner, sayFailed, sayUnanswered]);
 
   const handoffSession = useCallback(
     (sessionId: string, options?: { shellType?: string; model?: string; name?: string }): Promise<Session> => {
@@ -940,16 +948,18 @@ export function useSessions(
   );
 
   const retrySession = useCallback((sessionId: string) => {
-    if (!userId || !observedOwner(sessionId) || turns.starting.has(sessionId)) return;
-    setActionError(""); turns.starting.add(sessionId);
+    if (!userId || !observedOwner(sessionId)) return;
+    const first = turns.starting.get(sessionId); if (first) return sayUnanswered(sessionId, "start again", first);
+    setActionError("");
     const waits = (on: boolean) => { if (turnsRef.current === turns) setWaitsForStop(before => { const next = new Set(before); if (on) next.add(sessionId); else next.delete(sessionId); return next; }); };
-    void (async () => {
+    const done = (async () => {
       const stop = turns.stopping.get(sessionId);
       if (stop) { waits(true); await stop; waits(false); }
       const bridgeId = observedOwner(sessionId);
       if (bridgeId && turnsRef.current === turns) await turns.change({ type: "retry_session", payload: { sessionId, bridgeId }, requestId: uuidv4() }, "The computer refused.");
     })().catch(sayFailed(turns, sessionId, "started again")).finally(() => { turns.starting.delete(sessionId); });
-  }, [userId, turns, observedOwner, sayFailed]);
+    turns.starting.set(sessionId, done);
+  }, [userId, turns, observedOwner, sayFailed, sayUnanswered]);
 
   const dismissSessionBlock = useCallback(async (session: Session) => {
     if (!session.block) return;
