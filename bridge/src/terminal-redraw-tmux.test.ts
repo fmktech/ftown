@@ -1,6 +1,5 @@
 /** What a viewer gets on opening a session that runs in a real tmux, on a server of its own. */
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -13,6 +12,7 @@ import { TerminalManager } from './terminal-manager.js';
 import { createTerminalOutput } from './terminal-output.js';
 import { isTmuxAvailable } from './tmux.js';
 import { waitUntil } from './wait-until.test.js';
+import { endTmuxServer } from '../../scripts/test-env/tmux-server.mjs';
 
 const skip = !isTmuxAvailable() && process.env.CI !== 'true' ? 'tmux is not installed' : false;
 
@@ -48,7 +48,7 @@ for (const [name, sequence, cursor] of [
   });
   t.after(async () => {
     await output.stop();
-    try { execFileSync('tmux', ['-L', 'ftown', 'kill-server'], { env: process.env, stdio: 'ignore' }); } catch { /* It never started. */ }
+    endTmuxServer(root);
     for (const [name, value] of Object.entries(previous)) if (value === undefined) delete process.env[name]; else process.env[name] = value;
     await rm(root, { recursive: true, force: true });
   });

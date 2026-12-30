@@ -9,6 +9,7 @@ import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 import { CENTRIFUGO_WS_URL, E2E_DIR, UI_BASE_URL } from "./config";
 import { freePorts } from "../scripts/free-ports.mjs";
+import { endTmuxServer } from "../../scripts/test-env/tmux-server.mjs";
 
 const execute = promisify(execFile);
 const cli = join(process.env.E2E_WORKSPACE_BRIDGE_PACKAGE ?? join(E2E_DIR, "../bridge"), "dist/ftown-cli.js");
@@ -129,7 +130,7 @@ export async function withWorkspaceBridges(run: (fixture: {
     });
   } finally {
     await Promise.all(processes.map(stop));
-    await Promise.all(sockets.map(env => execute("tmux", ["-L", "ftown", "kill-server"], { env }).catch(() => {})));
+    for (const env of sockets) endTmuxServer(env.TMUX_TMPDIR);
     await rm(root, { force: true, recursive: true, maxRetries: 3 });
   }
 }

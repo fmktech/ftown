@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -91,4 +95,37 @@ test('a program does not start any more when the test has gone before', { skip, 
   child.disconnect();
   await exit;
   assert.equal(pid(), 0);
+});
+
+const socketIn = (folder: string) => join(folder, `tmux-${process.getuid?.()}`, 'ftown');
+
+/** A stand-in for tmux that only writes down what it is asked. */
+function noted(t: TestContext) {
+  const root = mkdtempSync(join(tmpdir(), 'ftown-ends-')), calls = join(root, 'calls'), folder = join(root, 'tmux');
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, 'bin')); mkdirSync(folder);
+  writeFileSync(join(root, 'bin/tmux'), `#!/bin/sh\nprintf '%s ' "$@" >> '${calls}'\n`, { mode: 0o755 });
+  mkdirSync(join(folder, `tmux-${process.getuid?.()}`)); writeFileSync(socketIn(folder), '');
+  return { folder, path: `${join(root, 'bin')}:${process.env.PATH}`, calls: () => existsSync(calls) ? readFileSync(calls, 'utf8').trim() : '' };
+}
+
+for (const there of [true, false]) test(`only the tmux server in the test's own folder is ended${there ? '' : ', and none when that folder has gone'}`, { skip, timeout: 30_000 }, async t => {
+  const tmux = noted(t);
+  if (!there) rmSync(tmux.folder, { recursive: true });
+  const pids = await killed(t, `
+    const child = spawn(process.execPath, ['-e', "process.on('SIGTERM', () => process.exit()); setInterval(() => {}, 1000)"], { stdio: 'ignore',
+      env: { ...process.env, PATH: ${JSON.stringify(tmux.path)}, TMUX_TMPDIR: ${JSON.stringify(tmux.folder)}, NODE_OPTIONS: endsWithTest() } });
+    await once(child, 'spawn'); console.log(JSON.stringify([child.pid]));`);
+  while (pids.some(alive)) await delay(20, undefined, { signal: t.signal });
+  // Never by its name: tmux would take the server of the person when the folder has gone.
+  assert.equal(tmux.calls(), there ? `-S ${socketIn(tmux.folder)} kill-server` : '');
+});
+
+test('a tmux server is ended only by the helper, or by a socket path of its own', () => {
+  const root = fileURLToPath(new URL('../../', import.meta.url));
+  const files = execFileSync('git', ['grep', '-l', 'kill-server', '--', '*.ts', '*.tsx', '*.mts', '*.mjs', '*.cjs', '*.js', '*.sh', '*.yml'], { cwd: root, encoding: 'utf8' }).trim().split('\n');
+  // Each of these gives tmux the path of its own socket with -S. With `-L ftown` it can be the server of the person.
+  assert.deepEqual(files.filter(file => file !== 'bridge/src/with-test.test.ts').sort(), [
+    'bridge/src/terminal-clipboard-tmux.test.ts', 'e2e/helpers/ledger-bridge.ts', 'e2e/scripts/stop-services.sh', 'scripts/test-env/tmux-server.mjs', 'ui/src/components/Terminal.resize.test.tsx',
+  ]);
 });
