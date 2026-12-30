@@ -1,0 +1,93 @@
+# This job has no tmux and no fish.
+bridge/src/last-words-tmux.test.ts | with fish as the login shell too, the last sentence stays and the end is told
+
+# Measures the speed of a real computer, so it is run by hand: FTOWN_PERF=1.
+bridge/src/perf/keystroke-latency.perf.test.ts | keystroke latency stays low while usage polls large growing transcripts
+
+# Needs a disk that does not tell upper from lower case. The test runs on macOS.
+bridge/src/skill-cleanup.test.ts | a real link in other letters, on a disk that does not tell them apart
+
+# This job does not build the bridge. The test runs in the job unit-tests.
+bridge/src/test-env.test.ts | setup, start and stop of a test bridge leave the caller's configuration unchanged
+
+# Judges only a long random run, which is started by hand: SKILL_SYNC_RUNS=40. The short run beside it is not skipped.
+bridge/src/skill-accounts-random.test.ts | the runs met everything they are for
+bridge/src/skill-sync-random.test.ts | the runs did use earlier versions and bring back removed skills
+
+# Only for Windows, and CI has no Windows. These tests run nowhere.
+bridge/src/direct-shell.test.ts | reports missing commands instead of success
+bridge/src/direct-shell.test.ts | reports native nonzero exits
+bridge/src/direct-shell.test.ts | runs a real Windows PTY with quoted arguments
+
+# This job has no program of the relay. The tests run in the job unit-tests.
+bridge/src/workspace/browser-relay.integration.test.ts | writer approval, replica sessions and independent live revocation over a real relay
+bridge/src/workspace/relay-isolation.test.ts | a bridge renews its scoped channels in bounded batches after adding peers
+bridge/src/workspace/relay-isolation.test.ts | a party gets no presence or history on its own pair channel
+bridge/src/workspace/relay-isolation.test.ts | an account-mode connection is refused on relay channels
+bridge/src/workspace/relay-isolation.test.ts | an expired subscription token is refused and an expiring subscription is ended by the server
+bridge/src/workspace/relay-isolation.test.ts | another tenant cannot subscribe to, publish on, inspect or overhear an exact pair channel
+bridge/src/workspace/relay-isolation.test.ts | relay channel names that are not three canonical addresses are refused even with signed tokens
+bridge/src/workspace/relay-isolation.test.ts | the hosted relay retires account channels for both old account tokens and workspace connections
+bridge/src/workspace/relay-isolation.test.ts | two parties of one tenant exchange 200 KiB each way through the relay client and streams
+bridge/src/workspace/relay-late-confirmation.test.ts | a relay that stands still for 6 s during a large transfer costs neither the stream nor data
+bridge/src/workspace/relay-line-dead.test.ts | away longer than the relay client keeps a frame: the page still hears that its session is over
+bridge/src/workspace/relay-line-dead.test.ts | own address gone, with output running: a new line in seconds, and the page hears that its session is over
+bridge/src/workspace/relay-line-dead.test.ts | woken after a long sleep: a new line in seconds; a line that answers is kept
+
+# This job tests without zsh, tmux and jq on purpose. These tests run in the job unit-tests, on macOS too.
+bridge/src/bridge-restart-process.test.ts | a bridge and its tmux sessions end when the test process that started them is gone
+bridge/src/bridge-restart-process.test.ts | a bridge attached to a terminal is not restarted
+bridge/src/bridge-restart-process.test.ts | a bridge starts and restarts with a notice when the setup record names a newer version, until its command corrects that
+bridge/src/bridge-restart-process.test.ts | a direct session is ended only with --force, and a bridge that cannot start is reported
+bridge/src/bridge-restart-process.test.ts | a restart runs the installed version, and is refused while that version cannot start
+bridge/src/bridge-restart-process.test.ts | a restarted bridge keeps its options, settings and tmux sessions, even if the command is killed
+bridge/src/bridge-restart-process.test.ts | a restarted bridge listens on the saved port forwards again
+bridge/src/bridge-restart-process.test.ts | a start finishes a setup that was stopped between the two names, and runs from the installed folder
+bridge/src/bridge-restart-process.test.ts | the cleanup of these tests also ends a bridge that is just restarting
+bridge/src/card-done-update-process.test.ts | an update does not wait for a card that waits for its pull request
+bridge/src/last-words-tmux.test.ts | Ctrl-Z does not stop a program that is not in a shell with jobs, Ctrl-C ends it
+bridge/src/last-words-tmux.test.ts | a full-screen program that is killed leaves the screen that was seen
+bridge/src/last-words-tmux.test.ts | a history that is too long gives way to the last screen
+bridge/src/last-words-tmux.test.ts | a program that ended before the client was attached is not taken for a running one
+bridge/src/last-words-tmux.test.ts | a program that ended while no bridge was there tells its end and its last words to the next one
+bridge/src/last-words-tmux.test.ts | a program that is started again at its end keeps its new session
+bridge/src/last-words-tmux.test.ts | a session is not started again for ever or by mistake: an end that comes every time
+bridge/src/last-words-tmux.test.ts | a session is not started again for ever or by mistake: an end when its program may have begun
+bridge/src/last-words-tmux.test.ts | a session is not started again for ever or by mistake: another error
+bridge/src/last-words-tmux.test.ts | a session of an older version that runs over an update ends as it did there
+bridge/src/last-words-tmux.test.ts | a session that meets the end of the tmux server is started again, and its program only once: 1 times "server exited unexpectedly"
+bridge/src/last-words-tmux.test.ts | a session that meets the end of the tmux server is started again, and its program only once: 3 times "server exited"
+bridge/src/last-words-tmux.test.ts | a start that a real tmux sends to a server that is just ending gets its program from the next server
+bridge/src/last-words-tmux.test.ts | an end is taken only once, and not from a program that runs or is not there
+bridge/src/last-words-tmux.test.ts | lines above the last screen, colours, line drawing, wide letters and long lines stay as they were
+bridge/src/last-words-tmux.test.ts | nothing of a session stays behind after its own end, a stop and another start
+bridge/src/last-words-tmux.test.ts | the last sentence of a program that ends by KILL stays, and how it ended is told
+bridge/src/last-words-tmux.test.ts | the last sentence of a program that ends with 0 stays, and how it ended is told
+bridge/src/last-words-tmux.test.ts | the last sentence of a program that ends with 1 in the place of its shell stays, and how it ended is told
+bridge/src/last-words-tmux.test.ts | the last sentence of a program that ends with 3 stays, and how it ended is told
+bridge/src/last-words-tmux.test.ts | with zsh as the login shell too, the last sentence stays and the end is told
+bridge/src/last-words-tmux.test.ts | without a tmux that can be called, or after the end of the whole group, a session ends as before and is not held
+bridge/src/mail-stop-process.test.ts | a bridge that is stopped between marking a mail and answering still gives it to its reader
+bridge/src/opencode-launch.test.ts | stays up, receives the prompt, reaches idle, and records a failed launch
+bridge/src/run-name.test.ts | a run keeps its name over a restart of the bridge, and the next run has another one
+bridge/src/session-shell.test.ts | starts a tmux session through the resolved bash login shell
+bridge/src/terminal-clipboard-tmux.test.ts | a copy made like Claude Code does reaches the outer terminal as OSC 52 with an empty selection
+bridge/src/terminal-clipboard-tmux.test.ts | a pasted image path arrives in the program unchanged, as one bracketed paste
+bridge/src/terminal-redraw-tmux.test.ts | opening a session at the size it has brings a bar cursor and the mouse state, and its program sees no change of size
+bridge/src/terminal-redraw-tmux.test.ts | opening a session at the size it has brings a hidden cursor and the mouse state, and its program sees no change of size
+bridge/src/way-back-process.test.ts | a bridge that is back is started once more when it crashes, and never when somebody stops it
+bridge/src/way-back-process.test.ts | a bridge that was started as a local bridge at a terminal updates itself again and again
+bridge/src/way-back-process.test.ts | a bridge that was started in the background updates itself again and again
+bridge/src/way-back-process.test.ts | a bridge that was started in the foreground of a terminal updates itself again and again
+bridge/src/way-back-process.test.ts | a helper that is killed leaves something that starts; with nobody there the old version is back at the second start
+bridge/src/way-back-process.test.ts | an update that is cancelled after the commit changes nothing, and its version can come again
+bridge/src/way-back-process.test.ts | an update that is cancelled before the commit changes nothing, and its version can come again
+bridge/src/way-back-process.test.ts | an update that works leaves the new bridge, the version before it to go back to, and no download
+bridge/src/way-back-process.test.ts | data that a new version has begun to change is never given to the old one: the new one is repaired
+bridge/src/way-back-process.test.ts | in a home that is reached through a link, with a ~/.ftown that others may read, an update works and one that fails goes back
+bridge/src/way-back-process.test.ts | nothing that cannot be written keeps the old bridge from starting
+bridge/src/way-back-process.test.ts | the old bridge is told to end when it hangs, and its folder may be gone
+bridge/src/way-back-process.test.ts | the old bridge runs again when the new bridge ends at once
+bridge/src/way-back-process.test.ts | the old bridge runs again when the new bridge never gets ready and does not listen
+bridge/src/way-back-process.test.ts | the old bridge runs again when the setup fails
+bridge/src/way-back-process.test.ts | the old bridge runs again when the setup hangs, with a child of its own

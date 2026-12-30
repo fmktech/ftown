@@ -18,6 +18,10 @@ Whatever CI fetches from outside goes through `scripts/ci/again.sh <command>`: w
 
 On a runner, `scripts/ci/image-mirror.sh` gives Docker a second source for the images of Docker Hub. The images of the browser tests are named with their digest, so both sources give the same bytes. To take a newer image, read its digest with `docker buildx imagetools inspect <image>`.
 
+## Skipped tests
+
+A test that is skipped does not make a run red, so one that no longer runs by mistake would be seen by nobody. The three jobs that run all tests of the bridge therefore start them with `scripts/ci/bridge-tests.sh <job>`. It compares the skipped tests with `scripts/ci/skipped/linux.txt` (`unit-tests`), `macos.txt` or `minimal.txt` (`unit-minimal`), by file and name. A skipped test that is not on the list is red: either something is missing in the job, or the test needs a line there, under its reason. A test on the list that runs again is only a hint, and its line can go.
+
 ## macOS and stacks of pull requests
 
 The `macos` workflow runs for every commit on `main`, for a single pull request, and for the top of a stack: the pull request on which no other open pull request of this repository is based. **macOS must be green on the top of the stack before the stack is merged, and that run counts only when the head of the top contains the present heads of all layers below.** A push to a lower layer starts no run of the top, which keeps its older green one: merge the layer up to the top first, then macOS runs again there. A fault found there is fixed in the layer it belongs to, and that layer is then merged up.

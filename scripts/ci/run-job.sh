@@ -53,7 +53,7 @@ case "$job" in
     # P0.5: shell scripts and hook assets stay LF, including on a Windows
     # checkout with core.autocrlf=true.
     bash scripts/ci/check-eol.sh
-    node --test scripts/ci/check-eol.test.mjs scripts/ci/reuse-e2e.test.mjs scripts/ci/rerun-macos.test.mjs scripts/ci/macos-stack.test.mjs scripts/ci/workflow-runs.test.mjs scripts/ci/file-names.test.mjs
+    node --test scripts/ci/check-eol.test.mjs scripts/ci/reuse-e2e.test.mjs scripts/ci/rerun-macos.test.mjs scripts/ci/macos-stack.test.mjs scripts/ci/workflow-runs.test.mjs scripts/ci/file-names.test.mjs scripts/ci/skipped-tests.test.mjs
     # The opencode child-launch proof starts the resolved login shell inside
     # tmux. A hosted runner without tmux never runs that regression.
     "${again[@]}" sudo sh -c 'apt-get update && apt-get install -y zsh tmux'
@@ -83,7 +83,7 @@ case "$job" in
     marked=$(mktemp -d)
     fake=$(node scripts/test-env/marked-config.mjs prepare "$marked")
     mapfile -t fake <<<"$fake"
-    (cd bridge && env "${fake[@]}" HOME="$marked/marked" npm_config_cache="$HOME/.npm" npm test)
+    env "${fake[@]}" HOME="$marked/marked" npm_config_cache="$HOME/.npm" bash scripts/ci/bridge-tests.sh linux
     node scripts/test-env/marked-config.mjs verify "$marked"
     (cd bridge && node --test ../scripts/release/*.test.mjs)
     npm --prefix e2e run test:workspace-local
