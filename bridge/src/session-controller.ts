@@ -26,6 +26,7 @@ import { PREVIEW_CHAT_AGENT_SHELLS } from './protocol/preview-chat.js';
 import type { PreviewChatErrorCode, PreviewChatInput, PreviewChatPage, PreviewChatWriteResult } from './protocol/preview-chat.js';
 import type { AcceptMailResult } from './mail-delivery.js';
 import { clearSessionBlock } from './session-block.js';
+import type { ProgramState } from './tmux.js';
 
 /**
  * Transport-agnostic session operations, defined ONCE and shared by the two
@@ -74,6 +75,8 @@ export interface SessionStoreLike {
 export interface SessionControllerDeps {
   store: SessionStoreLike;
   runner: { stop(sessionId: string): boolean };
+  /** Whether a session that is stored as running has a program. 'gone' only if that is certain. Without it no such session is freed. */
+  programState?(sessionId: string): Promise<ProgramState>;
   previewChat?: PreviewChatStore;
   previewChatBridgeId?: string;
   previewChatRunning?(sessionId: string): boolean;
@@ -162,7 +165,26 @@ export class SessionController {
       if (ended) await this.noteSessionEnding(ended);
       this.require(this.deps.unregisterSession, 'unregisterSession')(sessionId);
     }
-    return { stopped };
+    return { stopped: stopped || await this.free(sessionId) };
+  }
+
+  /** There was nothing to stop. If the session is stored as running all the same, it is stopped now, provided its program is certainly gone. */
+  private async free(sessionId: string): Promise<boolean> {
+    if (!this.deps.programState) return false;
+    const freed = await this.withSessionMutation(sessionId, async () => {
+      const session = await this.deps.store.loadSession(sessionId);
+      if (session?.status !== 'running' || await this.deps.programState!(sessionId) !== 'gone') return undefined;
+      session.status = 'completed';
+      session.updatedAt = new Date().toISOString();
+      await this.deps.store.saveSession(session);
+      await this.deps.publishSessionUpdate(session);
+      return session;
+    });
+    if (!freed) return false;
+    this.deps.publishSyntheticStop?.(sessionId, 'stopped');
+    await this.noteSessionEnding(freed);
+    this.deps.unregisterSession?.(sessionId);
+    return true;
   }
 
   /** Best-effort. A failure here must not block stop or archive. */
@@ -309,7 +331,9 @@ export class SessionController {
       return { ok: false, code: AUTOMATION_REMOVED_CODE, message: AUTOMATION_REMOVED_MESSAGE };
     }
     if (existingSession.status === 'running') {
-      return { ok: false, code: 'conflict', message: 'Session is already running' };
+      const state = await this.deps.programState?.(sessionId) ?? 'there';
+      if (state === 'unknown') return { ok: false, code: 'conflict', message: 'This computer cannot tell whether the program still runs. Try again in a moment.' };
+      if (state !== 'gone') return { ok: false, code: 'conflict', message: 'Session is already running' };
     }
     if (!existingSession.command) {
       return { ok: false, code: 'invalid', message: 'Session has no command (created before v0.2.0)' };

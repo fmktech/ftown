@@ -119,6 +119,8 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
   private readonly starts = new Map<string, number>();
   /** Programs that are being started, and since when. */
   private readonly startsBegun = new Map<string, { at: number }>();
+  /** Starts that have not come to `run` yet. Unlike those above without a time limit, as they may wait for their turn, and Stop does not end them. */
+  private readonly announced = new Map<string, { at: number }>();
   /** A tmux generation can attach multiple clients; track each PTY's exit. */
   private readonly exitedProcesses = new WeakSet<IPty>();
   /** Last client-requested size, so tmux reattach does not snap back to creation-time size. */
@@ -154,11 +156,20 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
     this.generations.set(sessionId, generation);
     this.starts.set(sessionId, this.startOf(sessionId) + 1);
     this.expectStart(sessionId);
+    this.announced.delete(sessionId);
     this.activeProcesses.delete(sessionId);
     this.lastSizes.delete(sessionId);
     const run = randomUUID();
     this.runNames.set(sessionId, run);
     this.unnamed.set(sessionId, run);
+    try { this.begin(sessionId, generation, command, env, cwd, cols, rows, options); } catch (error) {
+      // Nothing was started, so nothing may look like it.
+      if (!this.activeProcesses.has(sessionId)) { this.generations.delete(sessionId); this.runtimes.delete(sessionId); this.startsBegun.delete(sessionId); }
+      throw error;
+    }
+  }
+
+  private begin(sessionId: string, generation: ProcessGeneration, command: string, env: Record<string, string>, cwd: string, cols: number, rows: number, options: RunOptions): void {
     this.emit('starting', sessionId);
 
     console.log(`[ProcessRunner] Spawning command in ${cwd} (${this.getPreferredRuntime()}): ${command}`);
@@ -368,6 +379,9 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
   /** No program, and none is being started. */
   hasEnded(sessionId: string): boolean { return !this.activeProcesses.has(sessionId) && !this.generations.has(sessionId); }
 
+  /** Of this runner's own knowledge: false only if it has no program for the session, starts none, and none is announced. */
+  mayHaveProgram(sessionId: string): boolean { return !this.hasEnded(sessionId) || this.announced.has(sessionId); }
+
   isRunning(sessionId: string): boolean {
     return this.activeProcesses.has(sessionId);
   }
@@ -384,8 +398,8 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
   /** Call it before the session is saved as running. The returned function ends it, for a start that never gets to `run`. */
   expectStart(sessionId: string): () => void {
     const start = { at: this.now() };
-    this.startsBegun.set(sessionId, start);
-    return () => { if (this.startsBegun.get(sessionId) === start) this.startsBegun.delete(sessionId); };
+    this.startsBegun.set(sessionId, start); this.announced.set(sessionId, start);
+    return () => { for (const starts of [this.startsBegun, this.announced]) if (starts.get(sessionId) === start) starts.delete(sessionId); };
   }
 
   private now(): number { return (this.dependencies.now ?? (() => performance.now()))(); }

@@ -2244,6 +2244,7 @@ describe('LocalApiServer coordination routes and attention tree events (via disp
       store: f.store, runner, userId: 'user-1', bridgeId: 'bridge-1', hookPort: 0, hookToken: '', notifyScriptPath: '', wireTerminalInput() {},
       // Told between the save and the start: here a child asks.
       centrifugo: { publishSessionUpdate: async (_user: string, manager: Session) => {
+        if (manager.status !== 'running') return;
         await f.store.saveSession({ ...(await f.store.loadSession('child-a'))!, parentSessionId: manager.id });
         asked = await ask(`Question ${++questions}`);
       } },
@@ -2256,7 +2257,7 @@ describe('LocalApiServer coordination routes and attention tree events (via disp
       runner.run = () => { throw new Error('refused'); };
       await assert.rejects(start[how](), /refused/);
       assert.equal(asked!.route, 'parent', `${how}: saved, and its start is under way`);
-      assert.equal((await f.store.loadSession(asked!.routedTo!))?.status, 'running', 'no exit event will come');
+      assert.equal((await f.store.loadSession(asked!.routedTo!))?.status, 'error', 'no exit event will come');
       await sweep();
       assert.equal(await routeOf(asked!), 'human', `${how}: a start that threw`);
       assert.equal((await sweep()).length, 0, 'told once');

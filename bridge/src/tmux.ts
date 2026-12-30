@@ -337,6 +337,39 @@ export function __resetTmuxProbeForTest(): void {
   hasSessionCache.clear();
 }
 
+export type ProgramState = 'there' | 'gone' | 'unknown';
+
+/** What tmux says when it has no such session, as far as it knows. Everything else, such as no answer in time, says nothing. */
+const NO_SESSION = /^(can't find session: |no server running on |error connecting to .* \(No such file or directory\)$)/m;
+/** A server keeps the arguments of the call that started it, which was one for a new session. Clients attach, or are gone at once. */
+const TMUX_SERVER = new RegExp(`^\\s*(\\d+)\\s+(\\d+)\\s+(?:\\S*/)?tmux -L ${TMUX_SOCKET_NAME} (?:-f .*? )?new-session `);
+
+/**
+ * Whether tmux may still run a program for this session. hasTmuxSession also says no when tmux does not answer, and tmux itself only knows
+ * the server at its socket: if /tmp was cleaned, an older server lives on with its programs beside a new one. So it is gone only if no
+ * server of ftown runs but the one that answered.
+ */
+export async function tmuxProgramState(sessionId: string, ask: { tmux?: (args: string[]) => Promise<string>; processes?: () => Promise<string> } = {}): Promise<ProgramState> {
+  if (process.platform === 'win32') return 'gone';
+  const options = { timeout: END_LIMIT_MS, env: { ...process.env, LC_ALL: 'C' }, maxBuffer: 64 * 1024 * 1024 };
+  const tmux = ask.tmux ?? (async args => String((await execFileAsync('tmux', ['-L', TMUX_SOCKET_NAME, ...args], options)).stdout));
+  const processes = ask.processes ?? (async () => String((await execFileAsync('ps', ['-axww', '-o', 'pid=,uid=,args='], options)).stdout));
+  let answered: string | undefined;
+  try { await tmux(['has-session', '-t', `=${tmuxSessionName(sessionId)}`]); return 'there'; } catch (error) {
+    const { code, stderr } = error as { code?: unknown; stderr?: unknown };
+    const said = NO_SESSION.exec(String(stderr ?? ''))?.[1];
+    if (!said && code !== 'ENOENT') return 'unknown';
+    if (said?.startsWith("can't find")) answered = '';
+  }
+  try {
+    if (answered === '') answered = (await tmux(['list-sessions', '-F', '#{pid}'])).split('\n')[0].trim();
+    const uid = String(process.getuid?.());
+    const servers = (await processes()).split('\n').flatMap(line => { const found = TMUX_SERVER.exec(line); return found && found[2] === uid ? [found[1]] : []; });
+    // The one that answered must be in the list too: otherwise the list does not show servers as expected.
+    return servers.join() === (answered ?? '') ? 'gone' : 'unknown';
+  } catch { return 'unknown'; }
+}
+
 /** Session ids of all live ftown-* sessions on the dedicated socket. */
 export function listFtownTmuxSessions(): string[] {
   try {

@@ -1,0 +1,167 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test as plainTest, type TestContext } from 'node:test';
+import { ProcessRunner } from './claude-runner.js';
+import { createFtownSession } from './create-ftown-session.js';
+import { SessionController } from './session-controller.js';
+import { SessionStore } from './session-store.js';
+import { TerminalPump } from './terminal-pump.js';
+import type { ProgramState } from './tmux.js';
+
+/** The time only ends a test that waits for ever. */
+const test = (name: string, run: (t: TestContext) => Promise<void>) => plainTest(name, { timeout: 60_000 }, run);
+
+class DirectRunner extends ProcessRunner { override getPreferredRuntime() { return 'direct' as const; } override hasTmuxSession() { return false; } }
+
+/** Real are the runner, the lock, the log and the store. Stand-ins: the terminal of the program, what tmux says, and faults on demand. */
+async function bench(t: TestContext) {
+  const dir = mkdtempSync(join(tmpdir(), 'ftown-start-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const kind of ['error', 'log', 'warn'] as const) t.mock.method(console, kind, () => {});
+  let clock = 0, says: ProgramState = 'gone';
+  const fault: { save?: (status: string) => boolean; start?: boolean; ready?: boolean; wire?: boolean } = {};
+  const hook: { asked?: () => void | Promise<void>; published?: () => Promise<void> } = {};
+  const programs: { end: (code: number) => void; killed: boolean }[] = [], told: string[] = [];
+  const store = new SessionStore(dir), save = store.saveSession.bind(store);
+  t.mock.method(store, 'saveSession', async (session: Parameters<typeof save>[0]) => { if (fault.save?.(session.status)) throw new Error('ENOSPC: no space left on device'); await save(session); });
+  const runner = new DirectRunner({ now: () => clock, spawn: (() => {
+    let onExit!: (end: { exitCode: number }) => void;
+    const program = { killed: false, end: (code: number) => onExit({ exitCode: code }) };
+    programs.push(program);
+    return { pid: 1, onData: () => {}, onExit: (take: typeof onExit) => { onExit = take; }, write: () => {}, resize: () => {}, kill: () => { if (!program.killed) { program.killed = true; onExit({ exitCode: 0 }); } } };
+  }) as never });
+  runner.on('starting', () => { if (fault.start) throw new Error('\u001b[31mno terminal\u001b[0m left'); });
+  runner.on('ready', () => { if (fault.ready) throw new Error('no window'); });
+  const pump = new TerminalPump({ store, terminalManager: { write: () => {}, end: () => {}, has: () => true }, publishTerminalData: () => {}, publishSessionUpdate: async () => {},
+    publishHookEvent: async () => {}, unregisterSession: () => {}, flushIntervalMs: 3_600_000 });
+  pump.attach(runner);
+  const created: string[] = [];
+  t.after(() => { for (const id of ['s', ...created]) pump.flush(id); });
+  const factory = { store, runner, centrifugo: { publishSessionUpdate: async () => { await hook.published?.(); } }, userId: 'u', bridgeId: 'b', hookPort: 1, hookToken: 't',
+    wireTerminalInput: () => { if (fault.wire) throw new Error('no input'); }, writeTerminal: (id: string, text: string) => { created.push(id); pump.handleData(id, text); } } as never;
+  const controller = new SessionController({ store, runner, publishSessionUpdate: async () => {}, removeSession: async () => null, sessionFactory: factory,
+    withSessionWrite: (id, task) => pump.withSessionWrite(id, task), publishSyntheticStop: () => {}, onSessionEnding: async session => { told.push(session.status); }, unregisterSession: id => { told.push(id); },
+    programState: async id => { if (runner.mayHaveProgram(id)) return 'there'; await hook.asked?.(); return runner.mayHaveProgram(id) ? 'there' : says; } });
+  const at = '2026-01-01T00:00:00.000Z';
+  const stored = (status: 'running' | 'error') => save({ id: 's', name: 's', command: 'zsh', status, bridgeId: 'b', createdAt: at, updatedAt: at, shellType: 'shell', workingDir: dir });
+  return { runner, pump, controller, factory, fault, hook, programs, told, stored, dir,
+    tmux: (state: ProgramState) => { says = state; }, later: (ms: number) => { clock += ms; },
+    session: async (id = 's') => (await store.loadSession(id))!, sessions: () => store.listSessions(),
+    log: async (id = 's') => { pump.flush(id); return store.loadTerminalTail(id, 1000); },
+    /** Until nothing is under way any more. */
+    quiet: async () => { do { await new Promise(resolve => setImmediate(resolve)); pump.flush('s'); } while (!pump.isIdle() && !t.signal.aborted); } };
+}
+
+test('after a failed start the session is stopped, says why, and Rerun works at once', async t => {
+  const b = await bench(t);
+  await b.stored('error'); b.fault.start = true;
+  await assert.rejects(b.controller.retry('s'), /no terminal/);
+  const session = await b.session(), words = 'The program could not be started: no terminal left';
+  assert.deepEqual([session.status, session.errorReason, session.lastError], ['error', words, words]);
+  assert.equal(await b.log(), `\r\n${words}\r\n`);
+  assert.equal(b.runner.mayHaveProgram('s'), false);
+  b.fault.start = false;
+  assert.equal((await b.controller.retry('s')).ok, true);
+  assert.deepEqual([(await b.session()).status, (await b.session()).lastError, b.programs.length], ['running', undefined, 1]);
+});
+
+test('the same for the first start', async t => {
+  const b = await bench(t); b.fault.start = true;
+  await assert.rejects(createFtownSession(b.factory, { name: 'new', projectName: 'P', command: 'zsh', shellType: 'shell', workingDir: b.dir }), /no terminal/);
+  const [session] = await b.sessions();
+  assert.deepEqual([session.status, session.lastError], ['error', 'The program could not be started: no terminal left']);
+});
+
+for (const [fault, words] of [['ready', /no window/], ['wire', /no input/]] as const) test(`a fault after the program has begun does not make it look stopped: ${fault}`, async t => {
+  const b = await bench(t);
+  await b.stored('error'); b.fault[fault] = true;
+  await assert.rejects(b.controller.retry('s'), words);
+  assert.equal((await b.session()).status, 'running');
+  assert.deepEqual(await b.controller.retry('s'), { ok: false, code: 'conflict', message: 'Session is already running' });
+  assert.equal(b.programs.length, 1);
+});
+
+for (const way of ['Rerun', 'Stop'] as const) test(`an end that could not be stored: ${way} frees the session`, async t => {
+  const b = await bench(t);
+  await b.stored('error'); await b.controller.retry('s');
+  b.fault.save = status => status === 'error';
+  b.programs[0].end(1); await b.quiet();
+  assert.equal((await b.session()).status, 'running', 'the fault itself');
+  b.fault.save = undefined;
+  if (way === 'Stop') {
+    assert.deepEqual(await b.controller.stop('s'), { stopped: true });
+    assert.equal((await b.session()).status, 'completed');
+    assert.deepEqual(b.told, ['completed', 's'], 'its children are told, as after every Stop');
+    assert.deepEqual(await b.controller.stop('s'), { stopped: false });
+  }
+  assert.equal((await b.controller.retry('s')).ok, true);
+  assert.equal(b.programs.length, 2);
+});
+
+test('nothing is freed when the program is there or nobody knows', async t => {
+  const b = await bench(t);
+  await b.stored('running');
+  for (const [state, words] of [['there', 'Session is already running'], ['unknown', 'This computer cannot tell whether the program still runs. Try again in a moment.']] as const) {
+    b.tmux(state);
+    assert.deepEqual(await b.controller.retry('s'), { ok: false, code: 'conflict', message: words });
+    assert.deepEqual(await b.controller.stop('s'), { stopped: false });
+  }
+  assert.equal((await b.session()).status, 'running');
+  assert.equal(b.programs.length, 0);
+});
+
+test('a start that waits for its turn is a program, however long it takes and also after a Stop', async t => {
+  const b = await bench(t);
+  await b.stored('running');
+  const over = b.runner.expectStart('s');
+  b.later(10 * 60_000);
+  for (let press = 0; press < 2; press++) {
+    assert.deepEqual(await b.controller.stop('s'), { stopped: false });
+    assert.equal((await b.controller.retry('s')).ok, false);
+  }
+  over();
+  assert.equal(b.runner.mayHaveProgram('s'), false);
+  assert.equal((await b.controller.retry('s')).ok, true);
+});
+
+test('a program that comes while tmux is asked counts', async t => {
+  const b = await bench(t);
+  await b.stored('running');
+  b.hook.asked = () => { b.hook.asked = undefined; b.runner.run('s', 'zsh', { workingDir: b.dir }); };
+  assert.equal((await b.controller.retry('s')).ok, false);
+  assert.equal(b.programs.length, 1);
+});
+
+test('two Reruns at the same time start one program', async t => {
+  const b = await bench(t);
+  await b.stored('running');
+  const answers = await Promise.all([b.controller.retry('s'), b.controller.retry('s')]);
+  assert.deepEqual(answers.map(answer => answer.ok), [true, false]);
+  assert.equal(b.programs.length, 1);
+});
+
+test('the end of the old program that is told late does not mark the new run', async t => {
+  const b = await bench(t);
+  await b.stored('error'); await b.controller.retry('s');
+  // The end waits in the queue of the session behind the Rerun.
+  const rerun = b.controller.retry.bind(b.controller);
+  let go!: () => void; const gate = new Promise<void>(resolve => { go = resolve; });
+  const first = b.pump.withSessionWrite('s', () => gate), second = rerun('s');
+  b.programs[0].end(1); go();
+  await first; assert.equal((await second).ok, true); await b.quiet();
+  assert.equal((await b.session()).status, 'running');
+  assert.equal(b.programs.length, 2);
+});
+
+test('a program that tmux has not begun yet counts, until it has failed', async () => {
+  let fail!: (error: Error) => void;
+  const runner = new ProcessRunner({ createTmuxSession: () => new Promise<void>((_, reject) => { fail = reject; }), now: () => 0 });
+  runner.getPreferredRuntime = () => 'tmux';
+  const failed = new Promise(resolve => runner.on('error', resolve));
+  runner.run('s', 'zsh');
+  assert.equal(runner.mayHaveProgram('s'), true);
+  fail(new Error('no server')); await failed;
+  assert.equal(runner.mayHaveProgram('s'), false);
+});
