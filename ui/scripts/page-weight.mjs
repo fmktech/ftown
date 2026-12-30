@@ -7,7 +7,7 @@ import { gzipSync } from "node:zlib";
 
 const dir = process.argv[2] ?? ".next";
 /** In kB of 1000 bytes. A page over its limit: load the new part later, or raise the limit with the reason in the pull request. */
-const LIMITS = { "/workspace/connect/page": 640, "/local/page": 580 }, MAP_LIMIT = 60;
+const LIMITS = { "/workspace/connect/page": 600, "/local/page": 540 }, MAP_LIMIT = 60;
 const pages = JSON.parse(readFileSync(join(dir, "app-build-manifest.json"), "utf8")).pages;
 const read = file => readFileSync(join(dir, file)), packed = file => gzipSync(read(file), { level: 9 }).length / 1000;
 /** Every class name of the map begins with "m2-". The colours "--m2-" belong to every window. */
@@ -27,7 +27,7 @@ const QR_READER = "invertFirst"; // A word that only jsqr has. Not found at all 
 const reader = readdirSync(join(dir, "static/chunks"), { recursive: true }).map(name => `static/chunks/${name}`).filter(file => file.endsWith(".js") && read(file).includes(QR_READER));
 say(reader.length > 0 && !reader.some(file => first.has(file)), reader.length ? `the QR reader is ${reader.some(file => first.has(file)) ? "on the first page" : "not on the first page"}` : `no file has the word ${QR_READER}, look for another one of jsqr`);
 /** Words that only these parts have. They load after the first terminal. */
-for (const [name, word] of Object.entries({ "the Skills page": "Show managed skills", "the model routing": "Close model routing", "the PR review": "pr-review-raw-notice", "Markdown": "https://github.com/markedjs/marked" })) {
+for (const [name, word] of Object.entries({ "the Skills page": "Show managed skills", "the model routing": "Close model routing", "the PR review": "pr-review-raw-notice", "Markdown": "https://github.com/markedjs/marked", "the project board": "project-workspace-identity" })) {
   const files = readdirSync(join(dir, "static/chunks"), { recursive: true }).map(file => `static/chunks/${file}`).filter(file => file.endsWith(".js") && read(file).includes(word));
   say(files.length > 0 && !files.some(file => first.has(file)), files.length ? `${name} is ${files.some(file => first.has(file)) ? "on the first page" : "not on the first page"}` : `no file has the words ${word}, look for other ones`);
   // Beside the terminal's line they must not ask with the priority of a click.
@@ -57,6 +57,9 @@ say(needed.length > map.length && !missing.length && !other.length, missing.leng
 const styled = Object.entries(JSON.parse(readFileSync(join(dir, "react-loadable-manifest.json"), "utf8"))).filter(([, part]) => part.files.some(file => file.endsWith(".css"))).map(([name]) => name);
 const holding = styled.filter(name => { try { return !readFileSync(new URL(`../src/${name.split(" -> ")[0]}`, import.meta.url), "utf8").includes("withStyles(() => import("); } catch { return true; } });
 say(styled.length > 0 && !holding.length, holding.length ? `a late style file would hold up the whole page: ${holding.join(", ")}` : `${styled.length} late part${styled.length === 1 ? "" : "s"} with styles, beside the page`);
+/** The Skills page, the PR review and the model routing open without waiting for a style file: what has one is a part of its own, as the board. */
+const plain = Object.entries(JSON.parse(readFileSync(join(dir, "react-loadable-manifest.json"), "utf8"))).filter(([name]) => name.endsWith(" -> @/components/management")).flatMap(([, part]) => part.files);
+say(plain.length > 0 && !plain.some(file => file.endsWith(".css")), plain.length ? `the part with the Skills page brings ${plain.some(file => file.endsWith(".css")) ? "a style file, and waits for it" : "no style file"}` : "the part with the Skills page is not in the build");
 const asks = readdirSync(join(dir, "static/chunks")).some(file => /^webpack-.*\.js$/.test(file) && read(`static/chunks/${file}`).includes('"function"==typeof _N_E_STYLE_LOAD'));
 say(asks, asks ? "Next still asks for the function that late-styles.ts replaces" : "Next loads late styles in another way now: look at src/lib/late-styles.ts again");
 /** What the worker saves so that the map opens without internet: all that its import loads and nothing else. */

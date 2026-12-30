@@ -10,6 +10,7 @@ import type { TerminalTransportApi } from "@/lib/direct-transport/contract";
 import type { MessageClient } from "@/lib/message-client";
 import { cloneElement, type ReactNode } from "react";
 import { useBridgeUpdates } from "@/hooks/useBridgeUpdates";
+import { loadBoard } from "@/lib/board-loader";
 import { loadManagement } from "@/lib/management-loader";
 
 const state = vi.hoisted(() => ({
@@ -210,7 +211,7 @@ it("returns the focus to the computer's menu button after its security log", () 
 });
 
 describe("a computer that is away keeps its name", () => {
-  beforeAll(async () => { await loadManagement(); }, 60_000);
+  beforeAll(async () => { await loadManagement(); await loadBoard(); }, 60_000);
   const present = state.bridges;
   afterEach(() => { state.bridges = present; });
   const menu = () => { fireEvent.click(screen.getByRole("button", { name: "Computers" })); };
@@ -890,7 +891,7 @@ describe("coordinator attention", () => {
     const close = () => fireEvent.click(screen.getByRole("button", { name: "Close Overview" })), full = () => { expect(column()).toBeNull(); expect(screen.queryByRole("separator", { name: "Resize terminal and preview" })).toBeNull(); expect(terminalPane().style.flex).toBe(""); };
     const boards = () => state.rpcCommands.filter(type => type === "get_session_board").length;
     const boss = (more: Partial<Session> = {}) => { state.sessions = state.sessions.map(item => item.id === "boss" ? { ...item, ...more } : item); };
-    beforeAll(async () => { await loadManagement(); }, 60_000);
+    beforeAll(async () => { await loadManagement(); await loadBoard(); }, 60_000);
     beforeEach(() => { useLayout("wide"); escalated(); });
 
     it("gives the terminal its room and the keyboard, and the button in the header brings the Overview back with the keyboard", async () => {

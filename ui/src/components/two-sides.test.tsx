@@ -9,9 +9,10 @@ import type { Session } from "@/types";
 import type { InboxEntry } from "./SessionInbox";
 import { PreviewConversation } from "./PreviewConversation";
 import { SessionWorkspace } from "./SessionWorkspace";
+import { loadBoard } from "@/lib/board-loader";
 import { loadManagement } from "@/lib/management-loader";
 
-beforeAll(async () => { await loadManagement(); }, 60_000);
+beforeAll(async () => { await loadManagement(); await loadBoard(); }, 60_000);
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 const agent = (id: string, more: Partial<Session> = {}): Session => ({ id, bridgeId: "bridge", name: id, status: "running", createdAt: "", updatedAt: "", ...more });
