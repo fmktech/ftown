@@ -20,6 +20,10 @@
 /* Wide enough for "99+". While nobody waits, the message about other computers leaves this place free: 68 px and the gap. */
 .m2 .m2-stage-bar .m2-stage-others { flex: none; width: 62px; justify-content: center; background: var(--m2-ask); color: var(--m2-on-ask); font-size: 14px; margin: 0 3px; }
 .m2 .m2-stage-bar:not(:has(.m2-stage-others)) .m2-stage-elsewhere { margin-right: 72px; }
+/* What this agent wants, while somebody types on a phone. Its line comes when the keyboard is gone. */
+.m2 .m2-stage-bar .m2-stage-own { flex: none; gap: 4px; min-width: 44px; justify-content: center; background: var(--m2-ask); color: var(--m2-on-ask); font-size: 14px; }
+.m2 .m2-stage-new { position: relative; }
+.m2 .m2-stage-new::after { content: ""; position: absolute; top: 5px; right: 4px; width: 11px; height: 11px; border: 2px solid var(--m2-on-color); border-radius: 50%; background: var(--m2-ask); }
 .m2 .m2-stage-back { position: relative; }
 .m2 .m2-stage-back b { display: none; position: absolute; top: 2px; right: 0; min-width: 18px; padding: 0 4px; border-radius: 9px; background: var(--m2-ask); color: var(--m2-on-ask); font-size: 12px; line-height: 18px; text-align: center; }
 .m2 .m2-stage-more .m2-icon { stroke-width: 4; }

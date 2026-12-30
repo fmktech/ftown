@@ -1036,6 +1036,18 @@ function expectShown(layout: Layout, key: string) {
   if (layout === "compact") expect(selectedCompactTab()).toEqual(["Waiting"]);
   if (layout === "wide") expect(terminalPane().hidden).toBe(false);
 }
+/** An item came by itself while the terminal was in front. Beside it the pane shows the item; where it would cover the terminal, only its tab says so, and a tap opens it. */
+function expectArrived(layout: Layout, key: string) {
+  if (layout !== "wide") {
+    expect(layout === "mobile" ? selectedPhoneTab() : selectedCompactTab()).toEqual(["Terminal"]);
+    expect(terminalPane().hidden).toBe(false); expect(pane()).toBeNull();
+    const tab = layout === "mobile" ? phoneTab("Waiting") : within(screen.getByRole("tablist", { name: "Session view" })).getByRole("tab", { name: "Waiting" });
+    expect(tab.textContent).toBe("Waiting1"); expect(document.getElementById(tab.getAttribute("aria-describedby")!)?.textContent).toBe("1 waiting");
+    fireEvent.click(tab);
+    expect(tab.textContent).toBe("Waiting"); expect(tab.getAttribute("aria-describedby")).toBeNull();
+  }
+  expectShown(layout, key);
+}
 /** The pane left the item for the session's open preview (`true`) or closed onto the terminal (`false`). */
 function expectFallback(layout: Layout, withPreview: boolean) {
   expect(paneInDom()).toBeNull();
@@ -1098,15 +1110,15 @@ describe.each(cases)("waiting item in the side pane ($label)", ({ layout, withPr
     expectFallback(layout, withPreview);
   });
 
-  it("switches to an item that arrives while the owner is in the session, without taking focus from the terminal", async () => {
+  it("offers an item that arrives while the owner is in the session, without taking focus from the terminal", async () => {
     const { refresh } = mountDashboard();
     enter(/Regular shell/);
     const terminal = screen.getByTestId("terminal");
     terminal.focus();
     waiting({ ordinary: question("a") });
     await refresh();
-    expectShown(layout, "a");
     expect(document.activeElement).toBe(terminal);
+    if (withPreview) expectShown(layout, "a"); else expectArrived(layout, "a");
   });
 
   it("keeps showing the item when the preview set changes underneath it", async () => {
@@ -1138,7 +1150,7 @@ describe.each(cases)("waiting item in the side pane ($label)", ({ layout, withPr
     lookAway(layout, withPreview);
     waiting({ ordinary: question("b") });
     await refresh();
-    expectShown(layout, "b");
+    expectArrived(layout, "b");
   });
 
   it("keeps a closed item closed, then shows the next item after the closed one was resolved", async () => {
@@ -1155,7 +1167,7 @@ describe.each(cases)("waiting item in the side pane ($label)", ({ layout, withPr
     expectFallback(layout, withPreview);
     waiting({ ordinary: question("b") });
     await refresh();
-    expectShown(layout, "b");
+    if (withPreview) expectShown(layout, "b"); else expectArrived(layout, "b");
   });
 
   it("shows a closed item again from the header button and when the session is entered again", () => {
@@ -1323,7 +1335,7 @@ describe.each(cases)("waiting item in the side pane ($label)", ({ layout, withPr
     expect(pane()).toBeNull();
     waiting({ ordinary: { ...question("b"), attentionSequence: 2 } });
     await refresh();
-    expectShown(layout, "a");
+    if (withPreview) expectShown(layout, "a"); else expectArrived(layout, "a");
     expect((within(pane()!).getByLabelText("Reply to Regular shell") as HTMLTextAreaElement).value).toBe("for a");
   });
 
@@ -1422,7 +1434,7 @@ describe.each(["wide", "mobile"] as const)("header Open preview over a shown ite
     fireEvent.click(screen.getByRole("button", { name: "Close preview" }));
     waiting({ ordinary: question("a") });
     await refresh();
-    expectShown(layout, "a");
+    expectArrived(layout, "a");
     if (layout === "mobile") fireEvent.click(phoneTab("Terminal"));
     fireEvent.click(headerAction("Open preview")!);
     expectFallback(layout, true);
@@ -1473,8 +1485,7 @@ describe("waiting item on a phone", () => {
     expect(document.getElementById("session-preview-panel")?.getAttribute("role")).toBe("tabpanel");
     fireEvent.click(phoneTab("Terminal"));
     expect(phoneTabNames()).toEqual(["Workspace", "Terminal", "Waiting"]);
-    fireEvent.click(phoneTab("Waiting"));
-    expectShown("mobile", "a");
+    expectArrived("mobile", "a");
     waiting({});
     await refresh();
     expect(phoneTabNames()).toEqual(withPreview ? ["Workspace", "Terminal", "Preview"] : ["Workspace", "Terminal"]);
@@ -1498,7 +1509,7 @@ describe("waiting item on a phone", () => {
     expect(selectedPhoneTab()).toEqual(["Terminal"]);
     waiting({ ordinary: question("c") });
     await refresh();
-    expectShown("mobile", "c");
+    expectArrived("mobile", "c");
   });
 
   it.each([false, true])("returns from a closed PR review to the item, else to the preview or the terminal (item=%s)", item => {
@@ -1911,6 +1922,120 @@ describe("mobile copy and paste wiring", () => {
   });
 });
 
+describe.each(["compact", "mobile"] as const)("what arrives by itself covers no terminal (%s)", layout => {
+  beforeEach(() => { useLayout(layout); fixtures(false); });
+  const front = () => layout === "mobile" ? selectedPhoneTab() : selectedCompactTab();
+  const tab = (name: string) => layout === "mobile" ? phoneTab(name) : within(screen.getByRole("tablist", { name: "Session view" })).getByRole("tab", { name });
+  const spoken = () => document.querySelector('[aria-live="polite"].inbox-visually-hidden')!.textContent;
+
+  it("an item that loads after the agent was opened stays behind, and a tap on the agent brings it", async () => {
+    const { refresh } = mountDashboard();
+    enter(/Regular shell/);
+    waiting({ ordinary: question("a") }); await refresh();
+    expect(front()).toEqual(["Terminal"]);
+    if (layout === "mobile") fireEvent.click(phoneTab(/^Workspace/));
+    enter(/Regular shell/);
+    expectShown(layout, "a");
+  });
+
+  it("the next item of the same agent stays behind too, but one that is there already takes the place of the answered one", async () => {
+    waiting({ ordinary: question("a") });
+    const { refresh } = mountDashboard();
+    enter(/Regular shell/); expectShown(layout, "a");
+    waiting({ ordinary: question("b") }); await refresh(); expectShown(layout, "b");
+    waiting({}); await refresh(); expectFallback(layout, false);
+    waiting({ ordinary: question("c") }); await refresh(); expectArrived(layout, "c");
+  });
+
+  it("the Overview of a manager stays in front too", async () => {
+    state.sessions = [session("boss", "Boss"), session("child", "Worker", { parentSessionId: "boss" })];
+    const { refresh } = mountDashboard();
+    enter(/Boss/);
+    if (layout === "mobile") fireEvent.click(phoneTab("Overview"));
+    expect(front()).toEqual(["Overview"]);
+    waiting({ boss: question("a") }); await refresh();
+    expect(front()).toEqual(["Overview"]); expect(tab("Waiting").textContent).toBe("Waiting1");
+    state.sessions = state.sessions.map(item => item.id === "boss" ? { ...item, preview: demoPreview } : item); await refresh();
+    expect(front()).toEqual(["Overview"]);
+  });
+
+  it("an item that came while the Inbox page was open does not cover the terminal when that page closes", async () => {
+    const { refresh } = mountDashboard();
+    enter(/Regular shell/);
+    fireEvent.click(screen.getByRole("button", { name: /^Inbox/ }));
+    waiting({ ordinary: question("a") }); await refresh();
+    fireEvent.click(screen.getByRole("button", { name: "Back to workspace" }));
+    expectArrived(layout, "a");
+  });
+
+  it("says once that the open agent waits: not what was there before, not again, and the next one", async () => {
+    waiting({ ordinary: question("old") });
+    const { refresh } = mountDashboard();
+    enter(/Regular shell/); await refresh();
+    expect(spoken()).toBe("");
+    waiting({}); state.activity = new Map([["ordinary", { activity: "idle" as const }]]); await refresh();
+    waiting({ ordinary: question("a") }); await refresh();
+    expect(spoken()).toBe("Regular shell is waiting for you");
+    const words = document.querySelector('[aria-live="polite"].inbox-visually-hidden')!.firstElementChild;
+    waiting({ ordinary: question("a") }); await refresh();
+    expect(document.querySelector('[aria-live="polite"].inbox-visually-hidden')!.firstElementChild).toBe(words);
+    waiting({ ordinary: question("b") }); await refresh();
+    expect(document.querySelector('[aria-live="polite"].inbox-visually-hidden')!.firstElementChild).not.toBe(words);
+    expect(spoken()).toBe("Regular shell is waiting for you");
+  });
+
+  it("does not say what a page that is loaded again hears first", async () => {
+    state.activity = new Map();
+    const { refresh } = mountDashboard();
+    enter(/Regular shell/);
+    waiting({ ordinary: question("a") }); await refresh();
+    expect(spoken()).toBe(""); expect(tab("Waiting").textContent).toBe("Waiting1");
+  });
+
+  it("Open preview brings a preview from behind the terminal", async () => {
+    fixtures(true); mountDashboard();
+    enter(/Regular shell/);
+    fireEvent.click(screen.getByRole("button", { name: "Close preview" }));
+    if (layout === "compact") expect(screen.queryByRole("tablist", { name: "Session view" })).toBeNull(); else expect(front()).toEqual(["Terminal"]);
+    fireEvent.click(headerAction("Open preview")!);
+    expect(front()).toEqual(["Preview"]);
+  });
+
+  describe("an item that a notification names and that loads late", () => {
+    const listeners = new Set<(event: MessageEvent) => void>();
+    beforeEach(() => { listeners.clear(); Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: { addEventListener: (_: string, listener: (event: MessageEvent) => void) => listeners.add(listener), removeEventListener: (_: string, listener: (event: MessageEvent) => void) => listeners.delete(listener) } }); });
+    afterEach(() => { Reflect.deleteProperty(navigator, "serviceWorker"); });
+    const tapped = async () => { const view = mountDashboard(); await act(async () => { for (const listener of [...listeners]) listener({ data: { type: "ftown-open-session", sessionId: "ordinary", attentionId: "att-a" } } as MessageEvent); }); return view; };
+
+    it("comes to the front, once", async () => {
+      const { refresh } = await tapped();
+      expect(screen.getByTestId("terminal").textContent).toBe("ordinary");
+      waiting({ ordinary: question("a") }); await refresh(); expectShown(layout, "a");
+      waiting({}); await refresh(); waiting({ ordinary: question("b") }); await refresh(); expectArrived(layout, "b");
+    });
+    it("stays behind when another item comes first or the person did something since", async () => {
+      const { refresh } = await tapped();
+      waiting({ ordinary: question("b") }); await refresh(); expect(front()).toEqual(["Terminal"]);
+      fireEvent.keyDown(screen.getByTestId("terminal"), { key: "l" });
+      waiting({ ordinary: question("a") }); await refresh(); expect(front()).toEqual(["Terminal"]);
+    });
+  });
+});
+
+it("a window that gets narrow by itself keeps the terminal in front, unless the person chose something else", () => {
+  let tell: ResizeObserverCallback = () => {};
+  const width = (width: number) => act(() => tell([{ contentRect: DOMRect.fromRect({ width }) } as ResizeObserverEntry], null as unknown as ResizeObserver));
+  for (const chooses of [false, true]) {
+    useLayout("compact"); fixtures(true); waiting({ ordinary: question("a") });
+    vi.stubGlobal("ResizeObserver", class { constructor(callback: ResizeObserverCallback) { if (callback.toString().includes("setWidth")) tell = callback; } observe() {} unobserve() {} disconnect() {} });
+    mountDashboard(); width(900); enter(/Regular shell/); expectShown("wide", "a");
+    if (chooses) { fireEvent.click(screen.getByRole("button", { name: "Close waiting" })); fireEvent.click(headerAction("Waiting for you")!); }
+    width(500);
+    expect(selectedCompactTab()).toEqual([chooses ? "Waiting" : "Terminal"]);
+    cleanup();
+  }
+});
+
 describe("preview auto-open rule", () => {
   const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
   it("keeps the selected mobile Terminal tab when the agent republishes a preview", async () => {
@@ -1921,8 +2046,11 @@ describe("preview auto-open rule", () => {
 
     fixtures(false, { preview: demoPreview });
     await refresh();
-    expect(selectedPhoneTab()).toEqual(["Preview"]);
-    fireEvent.click(phoneTab("Terminal"));
+    expect(selectedPhoneTab()).toEqual(["Terminal"]);
+    const said = () => document.getElementById(phoneTab("Preview").getAttribute("aria-describedby") ?? "")?.textContent;
+    expect(said()).toBe("New preview");
+    fireEvent.click(phoneTab("Preview")); expect(said()).toBeUndefined();
+    fireEvent.click(phoneTab("Terminal")); expect(said()).toBeUndefined();
 
     const updated = { id: uuid(2), files: [{ id: uuid(12), fileName: "updated.html", kind: "html" as const }] };
     fixtures(false, { preview: updated });
@@ -1971,6 +2099,10 @@ describe("preview auto-open rule", () => {
     await act(async () => {});
     // a changed revision is new content: it shows again instead of staying hidden
     expect(screen.queryByRole("button", { name: "Open preview" })).toBeNull();
+    // It covers no terminal by itself in this narrow window: its tab says that there is something new.
+    expect(selectedCompactTab()).toEqual(["Terminal"]);
+    const tab = within(screen.getByRole("tablist", { name: "Session view" })).getByRole("tab", { name: "Preview" }); expect(document.getElementById(tab.getAttribute("aria-describedby")!)?.textContent).toBe("New preview");
+    fireEvent.click(tab); expect(tab.getAttribute("aria-describedby")).toBeNull();
     expect(screen.getByRole("button", { name: "Close preview" })).toBeTruthy();
   });
 

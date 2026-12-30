@@ -361,6 +361,7 @@ body {
   font-size: 11px;
   font-weight: 700;
 }
+.mobile-tab-dot { display: inline-block; width: 10px; height: 10px; margin-left: 6px; border-radius: 50%; background: var(--accent); vertical-align: middle; }
 .inbox-visually-hidden {
   position: absolute;
   width: 1px;

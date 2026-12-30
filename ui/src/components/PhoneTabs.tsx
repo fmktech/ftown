@@ -1,15 +1,22 @@
 "use client";
 
+import { useRef } from "react";
 import type { DashboardController } from "@/hooks/dashboard/useDashboardController";
+import { TabMark, TabWords } from "./TabMark";
 
 /** The tabs on a phone. With the map as the page its bar leads back, so they are there only when the agent has more than a terminal. */
 export function PhoneTabs({ c, map = false, count }: { c: DashboardController; map?: boolean; /** What waits, as the page counts it. */ count?: number | null }) {
   const {
-    attentionShown, handleMobileTabSwitch, mobileTab, openAttentionId, openAttentionPane, openBoard, paneItemId, previewOpen, reviewOpen, selectedHasChildren,
-    setOpenAttention, setOpenAttentionFront, sidePaneOpen,
+    attentionShown, handleMobileTabSwitch, mobileTab, openAttentionId, openAttentionPane, openBoard, paneItemId, previewNew, previewOpen, reviewOpen, selectedHasChildren,
+    setOpenAttention, setOpenAttentionFront, sidePaneOpen, selectedSessionId, typing,
   } = c;
   const waitingCount = count ?? c.waitingCount;
-  if (map && mobileTab === "terminal" && !selectedHasChildren && !sidePaneOpen && !reviewOpen) return null;
+  // The row neither comes nor goes while somebody types into the terminal: its size would change.
+  const needed = !map || mobileTab !== "terminal" || selectedHasChildren || sidePaneOpen || reviewOpen, before = useRef({ id: selectedSessionId, row: needed });
+  if (!typing || mobileTab !== "terminal" || before.current.id !== selectedSessionId) before.current = { id: selectedSessionId, row: needed };
+  if (!before.current.row) return null;
+  const waits = attentionShown || openAttentionPane === "shown" || !previewOpen;
+  const mark = mobileTab === "preview" ? null : waits ? { count: 1, words: "1 waiting" } : previewNew ? { words: "New preview" } : null;
   return !openBoard && <div
       className="flex md:hidden shrink-0" role="tablist" aria-label="Workspace navigation" onKeyDown={event => {
         if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
@@ -45,7 +52,11 @@ export function PhoneTabs({ c, map = false, count }: { c: DashboardController; m
       >
         Terminal
       </button>
-      {sidePaneOpen && <button className={`mobile-tab ${mobileTab === "preview" ? "mobile-tab-active" : ""}`} role="tab" tabIndex={mobileTab === "preview" ? 0 : -1} aria-selected={mobileTab === "preview"} aria-controls="session-preview-panel" onClick={() => { if (!previewOpen && !attentionShown) { if (openAttentionId) setOpenAttentionFront(true); else if (paneItemId) setOpenAttention({ id: paneItemId, front: true }); } handleMobileTabSwitch("preview"); }}>{attentionShown || openAttentionPane === "shown" || !previewOpen ? "Waiting" : "Preview"}</button>}
+      {sidePaneOpen && <button className={`mobile-tab ${mobileTab === "preview" ? "mobile-tab-active" : ""}`} role="tab" tabIndex={mobileTab === "preview" ? 0 : -1} aria-selected={mobileTab === "preview"} aria-controls="session-preview-panel" aria-describedby={mark ? "mobile-tab-mark" : undefined}
+        onClick={() => { if (!previewOpen && !attentionShown) { if (openAttentionId) setOpenAttentionFront(true); else if (paneItemId) setOpenAttention({ id: paneItemId, front: true }); } handleMobileTabSwitch("preview"); }}>
+        {waits ? "Waiting" : "Preview"}{mark && <TabMark count={mark.count} />}
+      </button>}
+      {sidePaneOpen && mark && <TabWords id="mobile-tab-mark" words={mark.words} />}
       {reviewOpen && <button className={`mobile-tab ${mobileTab === "review" ? "mobile-tab-active" : ""}`} role="tab" tabIndex={mobileTab === "review" ? 0 : -1} aria-selected={mobileTab === "review"} aria-controls="session-review-panel" onClick={() => handleMobileTabSwitch("review")}>PR review</button>}
     </div>;
 }

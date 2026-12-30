@@ -148,3 +148,11 @@ it("shows a review from the card while nothing is open, and puts it away with on
   s.again({ entries: [], waits: { ...review, kind: "question" } }); expect(screen.getByRole("region", { name: "Open question" })).toBeTruthy(); s.press("Dismiss the question"); expect(review.onDismiss).toHaveBeenCalledTimes(2);
   s.again({ entries: [paper], waits: review }); expect(screen.queryByRole("region", { name: "Open review" })).toBeNull(); expect(screen.getByRole("region", { name: "Open question" })).toBeTruthy();
 });
+
+it("the word that an answer arrived stays while somebody types: its going would change the size of the terminal", async () => {
+  vi.useFakeTimers(); const s = show(); s.press("Answer"); fireEvent.click(screen.getByRole("radio", { name: "80 mm" })); await act(async () => { s.press("Send answer"); });
+  const said = () => s.container.querySelector(".m2-band-result")?.textContent;
+  s.again({ entries: [], hold: "none" }); expect(said()).toBe("Answer delivered to s1.");
+  act(() => vi.advanceTimersByTime(60_000)); expect(said()).toBe("Answer delivered to s1.");
+  s.again({ entries: [] }); expect(said()).toBeUndefined();
+});
