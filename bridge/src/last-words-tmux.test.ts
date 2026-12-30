@@ -236,6 +236,18 @@ for (const file of ['/bin/sh', '/bin/bash']) test(`a program does not start with
   assert.equal(existsSync(join(root, 'started')), false);
 });
 
+for (const file of ['/bin/sh', '/bin/bash']) test(`a variable that the shell does not let be set stops no start: ${file}`, { ...options, skip: options.skip || (existsSync(file) ? false : `${file} is not there`) }, async t => {
+  const { bridge, root } = await tmuxOfItsOwn(t);
+  __setSessionShellResolverForTest(() => ({ file, kind: 'bash' })); t.after(() => __resetSessionShellResolverForTest());
+  // Some people export UID for docker. bash refuses it, wherever it stands.
+  // The server runs already, as it does on a computer: bash says nothing against a variable that it got from the server.
+  execFileSync('tmux', ['-L', 'ftown', '-f', '/dev/null', 'new-session', '-d', '-s', 'before', 'exec sleep 600']);
+  const b = bridge({ createTmuxSession: o => createTmuxSession({ ...o, env: { UID: '502', ...o.env, MARK: 'its own', EUID: '502' } }) });
+  b.run(`echo "$MARK, \${__ftown_env_read-not told}" > '${root}/started'; exit 3`);
+  assert.deepEqual(await b.ended(), ['Process exited with code 3']);
+  assert.equal(readFileSync(join(root, 'started'), 'utf8'), 'its own, not told\n');
+});
+
 test('Ctrl-Z does not stop a program that is not in a shell with jobs, Ctrl-C ends it', options, async t => {
   const { bridge, id } = await tmuxOfItsOwn(t), b = bridge();
   b.run('echo READY; while read -r line; do echo "got $line."; done');

@@ -52,6 +52,8 @@ bridge/src/guard-tmux.test.ts | a tmux server that a test forgot ends with it
 bridge/src/last-words-tmux.test.ts | Ctrl-Z does not stop a program that is not in a shell with jobs, Ctrl-C ends it
 bridge/src/last-words-tmux.test.ts | a full-screen program that is killed leaves the screen that was seen
 bridge/src/last-words-tmux.test.ts | a history that is too long gives way to the last screen
+bridge/src/last-words-tmux.test.ts | a program does not start without its own environment: /bin/bash
+bridge/src/last-words-tmux.test.ts | a program does not start without its own environment: /bin/sh
 bridge/src/last-words-tmux.test.ts | a program that ended before the client was attached is not taken for a running one
 bridge/src/last-words-tmux.test.ts | a program that ended while no bridge was there tells its end and its last words to the next one
 bridge/src/last-words-tmux.test.ts | a program that is started again at its end keeps its new session
@@ -62,6 +64,8 @@ bridge/src/last-words-tmux.test.ts | a session of an older version that runs ove
 bridge/src/last-words-tmux.test.ts | a session that meets the end of the tmux server is started again, and its program only once: 1 times "server exited unexpectedly"
 bridge/src/last-words-tmux.test.ts | a session that meets the end of the tmux server is started again, and its program only once: 3 times "server exited"
 bridge/src/last-words-tmux.test.ts | a start that a real tmux sends to a server that is just ending gets its program from the next server
+bridge/src/last-words-tmux.test.ts | a variable that the shell does not let be set stops no start: /bin/bash
+bridge/src/last-words-tmux.test.ts | a variable that the shell does not let be set stops no start: /bin/sh
 bridge/src/last-words-tmux.test.ts | an end is taken only once, and not from a program that runs or is not there
 bridge/src/last-words-tmux.test.ts | lines above the last screen, colours, line drawing, wide letters and long lines stay as they were
 bridge/src/last-words-tmux.test.ts | nothing of a session stays behind after its own end, a stop and another start
