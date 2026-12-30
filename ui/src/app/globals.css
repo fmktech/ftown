@@ -849,7 +849,7 @@ body {
 .skills-name { overflow-wrap:anywhere; font-weight:600; color:var(--text-primary); }
 .skills-tag { flex:none; max-width:14rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; color:var(--text-muted); }
 .skills-table .skills-row-actions { padding-right:12px; text-align:right; }
-.skills-row-actions button { min-height:36px; padding-inline:10px; border-color:transparent; background:none; color:var(--text-muted); }
+.skills-row-actions button { min-height:36px; padding-inline:8px; border-color:transparent; background:none; color:var(--text-muted); }
 .skills-row-actions button:is(:hover,:focus-visible) { color:var(--status-error,var(--text-primary)); }
 .skills-summary { font-family:var(--font-sans); display:block; margin-top:2px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; color:var(--text-muted); }
 .skills-cell { display:grid; gap:5px; }
@@ -1030,10 +1030,11 @@ body {
 .skill-buttons { position:sticky; bottom:-20px; display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; margin:16px -20px -20px; padding:12px 20px; border-top:1px solid var(--border-muted); background:var(--bg-base); }
 /* The skill keeps at least 18rem and its place at the left; what does not fit beside it scrolls. */
 @media (min-width:761px) {
-  .skills-body[data-details=false] .skills-table { --column:12rem; min-width:calc(23.5rem + var(--columns) * var(--column)); }
+  .skills-body[data-details=false] .skills-table { --column:12rem; min-width:calc(24rem + var(--columns) * var(--column)); }
   .skills-body[data-details=false] .skills-table[data-many=true] { --column:6rem; }
   .skills-table thead th:not(:first-child) { width:var(--column); }
-  .skills-table thead th:last-child { width:5.5rem; }
+  /* Room for the button in it: a column that is too narrow takes what is missing from the skill. */
+  .skills-table thead th:last-child { width:6rem; }
   .skills-table :is(thead th:first-child,tbody th[scope=row]) { position:sticky; left:0; }
   .skills-table thead th:first-child { z-index:3; }
   .skills-table tbody th[scope=row] { z-index:1; padding-right:12px; background:var(--bg-base); }
