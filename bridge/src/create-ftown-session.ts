@@ -1,3 +1,4 @@
+import { sanitizeAttentionText } from './attention-events.js';
 import { resolveSessionParent, type RemoteParentLookup, type SessionHierarchyWrites } from './session-parent.js';
 import { findProject, projectDirectory } from './session-project.js';
 import { assertSessionCanLaunch } from './retired-automation.js';
@@ -78,6 +79,8 @@ export interface CreateFtownSessionDeps {
   notifyScriptPath: string;
   wireTerminalInput: (sessionId: string) => void;
   getTerminalSize?: (sessionId: string) => { cols: number; rows: number } | undefined;
+  /** Shows text in the session's terminal and keeps it in its log. */
+  writeTerminal?: (sessionId: string, text: string) => void;
   worktrees?: Pick<WorktreeApi, 'create' | 'remove'>;
   /** Optional plan store (contract-c): enables `--plan-item` child creation. */
   planStore?: CreatePlanStoreDep;
@@ -469,6 +472,21 @@ export function canResumeStoredSession(
  */
 export type RelaunchMode = 'retry' | 'resume';
 
+/** The session was stored as running already. It must not stay so without a program, or neither Rerun nor Stop would do anything. */
+async function noteFailedStart(deps: CreateFtownSessionDeps, session: Session, error: unknown): Promise<void> {
+  if (deps.runner.mayHaveProgram?.(session.id)) return;
+  const words = `The program could not be started: ${sanitizeAttentionText(error instanceof Error ? error.message : String(error), 300) || 'unknown fault'}`;
+  try {
+    Object.assign(session, { status: 'error', errorReason: words, lastError: words, updatedAt: new Date().toISOString() });
+    await deps.store.saveSession(session);
+    await deps.centrifugo.publishSessionUpdate(deps.userId, session);
+    // Pages show no reason of an error, but they show the terminal.
+    deps.writeTerminal?.(session.id, `\r\n${words}\r\n`);
+  } catch (fault) {
+    console.error(`[Bridge] Failed to note the failed start of ${session.id}:`, fault instanceof Error ? fault.message : fault);
+  }
+}
+
 /**
  * Relaunch an EXISTING session record — the one launch path shared by the
  * retry_session RPC and bridge-restart resurrection. Unlike createFtownSession
@@ -530,6 +548,8 @@ async function relaunchFtownSessionImpl(
     });
   } catch (error) {
     noStart?.();
+    // The start of ftown marks what it could not bring back itself.
+    if (mode === 'retry') await noteFailedStart(deps, session, error);
     throw error;
   }
 
@@ -743,6 +763,7 @@ async function createFtownSessionImpl(
 
   let remotePlanChild: Session | undefined;
   let launched = false;
+  let stored: Session | undefined;
   let noStart: (() => void) | undefined;
   try {
     const effectiveInput: CreateFtownSessionInput = { ...effectiveBaseInput, workingDir };
@@ -787,6 +808,7 @@ async function createFtownSessionImpl(
 
     noStart = deps.runner.expectStart?.(sessionId);
     await deps.store.saveSession(session);
+    stored = session;
     // The owning bridge verifies the persisted edge before binding. Bind before
     // launching so a fast child cannot finish ahead of its plan assignment.
     if (planItem && parent && parent.bridgeId !== deps.bridgeId && parentPlan) {
@@ -919,6 +941,7 @@ async function createFtownSessionImpl(
         console.warn(`[Bridge] Failed to clean up worktree at ${worktree.path}:`, cleanupErr);
       }
     }
+    if (stored && !launched && !remotePlanChild) await noteFailedStart(deps, stored, err);
     throw err;
   }
 }

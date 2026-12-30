@@ -88,7 +88,8 @@ import { SessionResurrection, shouldResurrectStoredSession } from './session-res
 import { createTerminalOutput } from './terminal-output.js';
 import { SessionFailureMonitor } from './session-block.js';
 import { handoffSession, waitForSessionHealthy, type HandoffRequest } from './session-handoff.js';
-import { hasTmuxSession, listFtownTmuxSessions, killTmuxSession } from './tmux.js';
+import { programStateOf } from './program-state.js';
+import { hasTmuxSession, listFtownTmuxSessions, killTmuxSession, tmuxProgramState } from './tmux.js';
 import { collectSessionUsage } from './usage-collector.js';
 import { AgentSessionIdPersister } from './session-ids.js';
 import { HookUsagePersister } from './hook-usage.js';
@@ -672,6 +673,8 @@ program
     if (updateRestart) updateAdmission.freeze();
     const updateEffects = new UpdateEffects(updateAdmission);
     let resurrectionComplete = false;
+    /** Before that, a session stored as running without a program is only waiting for its turn. */
+    let broughtBack = false;
     // Reconnect and coordination callbacks may run while later services are
     // bootstrapping. Keep their roots until the shared snapshot source is ready.
     let boardPublisher: ReturnType<typeof createSessionBoardPublisher> | undefined;
@@ -1069,6 +1072,7 @@ program
       hookToken: apiToken,
       notifyScriptPath,
       wireTerminalInput,
+      writeTerminal: (sid, text) => pump.sayLast(sid, text),
       getTerminalSize: (sid) => terminalManager.getSize(sid),
       planStore: coordination.plan,
       remotePlanStore: owner => remoteChildPlanStore(peerControl, owner),
@@ -1175,6 +1179,7 @@ program
       publishSyntheticStop: (sid, reason) => pump.publishSyntheticStop(sid, reason),
       withSessionWrite: (sid, task) => pump.withSessionWrite(sid, task),
       unregisterSession: handleSessionExit,
+      programState: programStateOf({ runner, broughtBack: () => broughtBack, tmux: id => tmuxProgramState(id) }),
       onRerun: async (id) => { await failureMonitor?.newRun(id); },
       onSessionEnding: (session) => coordination.onSessionExit(session.id, session),
       flushTerminalBuffer: (sid) => pump.flush(sid),
@@ -1589,7 +1594,7 @@ program
           }
         }
         try {
-          try { await resurrection.resurrectSessions(); } finally { endRestore(); }
+          try { await resurrection.resurrectSessions(); } finally { broughtBack = true; endRestore(); }
           if (shutdownRun) return;
           resurrectionComplete = true;
           // Start-up sweep: parents already dead (or removed) before this

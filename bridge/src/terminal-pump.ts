@@ -143,6 +143,19 @@ export class TerminalPump {
     // A new run in a terminal that has gone here with the one before: a page may still show that one's text, and has to begin anew too.
     if (namesRun(data) && !this.deps.terminalManager.has(sessionId)) data = SCREEN_RESET + data;
     this.deps.onOutput?.(sessionId, data);
+    this.take(sessionId, data);
+  }
+
+  /**
+   * Text of ftown itself about a program that did not start. No program wrote it, so nobody may judge the program by it. The terminal ends
+   * with it, as after every end, so that the next run begins with a clean one.
+   */
+  sayLast(sessionId: string, text: string): void {
+    this.take(sessionId, text);
+    this.deps.terminalManager.end(sessionId);
+  }
+
+  private take(sessionId: string, data: string): void {
     this.deps.terminalManager.write(sessionId, data);
 
     let pending = this.pending.get(sessionId);

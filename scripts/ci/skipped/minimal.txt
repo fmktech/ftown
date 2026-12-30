@@ -8,6 +8,7 @@ bridge/src/perf/keystroke-latency.perf.test.ts | keystroke latency stays low whi
 bridge/src/skill-cleanup.test.ts | a real link in other letters, on a disk that does not tell them apart
 
 # This job does not build the bridge. The test runs in the job unit-tests.
+bridge/src/failed-start-process.test.ts | a real bridge frees a session that is stored as running without a program
 bridge/src/rerun-settles-process.test.ts | in a real bridge, Rerun closes the notice of the crash
 bridge/src/test-env.test.ts | setup, start and stop of a test bridge leave the caller's configuration unchanged
 
@@ -76,6 +77,7 @@ bridge/src/terminal-clipboard-tmux.test.ts | a copy made like Claude Code does r
 bridge/src/terminal-clipboard-tmux.test.ts | a pasted image path arrives in the program unchanged, as one bracketed paste
 bridge/src/terminal-redraw-tmux.test.ts | opening a session at the size it has brings a bar cursor and the mouse state, and its program sees no change of size
 bridge/src/terminal-redraw-tmux.test.ts | opening a session at the size it has brings a hidden cursor and the mouse state, and its program sees no change of size
+bridge/src/tmux-program-state.test.ts | real tmux: there, gone, a server without its socket, and a second one beside it
 bridge/src/way-back-process.test.ts | a bridge that is back is started once more when it crashes, and never when somebody stops it
 bridge/src/way-back-process.test.ts | a bridge that was started as a local bridge at a terminal updates itself again and again
 bridge/src/way-back-process.test.ts | a bridge that was started in the background updates itself again and again
