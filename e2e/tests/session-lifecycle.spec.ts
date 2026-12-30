@@ -72,8 +72,14 @@ async function removeSessionQuietly(sid: string): Promise<void> {
   await bridgeApiFetch("DELETE", `/api/sessions/${sid}`).catch(() => undefined);
 }
 
-/** The list keeps a project until it is deleted, and the tests after this one share the list. */
-async function deleteProjects(names: string[]): Promise<void> {
+/**
+ * The list keeps a project until it is deleted, and the tests after this one share the list. `fine`: the test itself has passed. If it has not,
+ * an error in here is only written down, so that it does not take the place of the test's own.
+ */
+async function deleteProjects(names: string[], fine: boolean): Promise<void> {
+  try { await deleteNow(names); } catch (error) { if (fine) throw error; console.warn("Projects stay behind:", error); }
+}
+async function deleteNow(names: string[]): Promise<void> {
   const cli = async (...args: string[]) => (await promisify(execFile)(process.execPath, [join(E2E_DIR, "../bridge/dist/ftown-cli.js"), "projects", ...args], { env: isolatedEnv(BRIDGE_HOME, {}), timeout: 45_000 })).stdout;
   const { projects } = JSON.parse(await cli("list", "--json")) as { projects: { id: string; name: string }[] };
   for (const project of projects) if (names.includes(project.name)) await cli("delete", project.id);
@@ -224,6 +230,7 @@ test.describe("session lifecycle", () => {
   test("drag project headings to reorder and retain the order after reload", async ({ page }) => {
     await login(page);
     const names = ["A", "B", "C"].map(prefix => prefix + randomUUID());
+    let fine = false;
     try {
       for (const name of names) {
         await page.getByRole("button", { name: "+ Create project", exact: true }).click();
@@ -231,13 +238,14 @@ test.describe("session lifecycle", () => {
         await page.getByRole("button", { name: "Create", exact: true }).click();
       }
       const heading = (name: string) => page.getByRole("button", { name, exact: true });
-      await heading(names[2]).dragTo(heading(names[0]));
+      await dragInList(page, heading(names[2]), heading(names[0]));
       const regions = page.locator("#dashboard-sidebar section").filter({ has: page.getByRole("button", { name: new RegExp(names.join("|")) }) });
       const order = () => regions.evaluateAll(nodes => nodes.map(node => node.getAttribute("aria-label")));
       await expect.poll(order).toEqual([names[2], names[0], names[1]]);
       await reconnectDashboard(page);
       await expect.poll(order).toEqual([names[2], names[0], names[1]]);
-    } finally { await deleteProjects(names); }
+      fine = true;
+    } finally { await deleteProjects(names, fine); }
   });
 
   test("move a legacy No project session into a new empty project", async ({ page }) => {
@@ -367,7 +375,7 @@ test.describe("session lifecycle", () => {
       left = [];
     } finally {
       await rm(directory, { recursive: true, force: true });
-      await deleteProjects(left);
+      await deleteProjects(left, !left.length);
     }
   });
 
@@ -451,6 +459,7 @@ test.describe("session lifecycle", () => {
     await waitForBridgeOnline(page);
     const suffix = randomUUID().slice(0, 8), names = ["manager", "first", "second"].map(name => `${name}-${suffix}`), projects = ["One", "Two"].map(name => `${name} ${suffix}`);
     const ids: string[] = [];
+    let fine = false;
     try {
       for (const name of names) ids.push(await createGroupedSession(name, ids[0]));
       for (const project of projects) {
@@ -473,9 +482,10 @@ test.describe("session lifecycle", () => {
       await expect.poll(async () => Promise.all(ids.map(projectOf)), { timeout: 45_000 }).toEqual(ids.map(() => projects[1]));
       for (const name of names) await expect(section(projects[1]).getByRole("button", { name: new RegExp(name) })).toBeVisible();
       await expect(section(projects[0]).getByRole("button", { name: new RegExp(names[0]) })).toHaveCount(0);
+      fine = true;
     } finally {
       for (const id of ids.reverse()) await removeSessionQuietly(id);
-      await deleteProjects(projects);
+      await deleteProjects(projects, fine);
     }
   });
 
