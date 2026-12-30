@@ -2,7 +2,7 @@
 
 import { useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
-import type { BlockReason, SessionBlock, ShellType } from "@/types";
+import type { BlockReason, SessionBlock, ShellType, StartFault } from "@/types";
 
 const SHELLS: ShellType[] = [
   "claude", "cursor", "codex", "grok", "muse", "antigravity", "opencode", "pi", "omp", "kimi-code", "shell",
@@ -17,8 +17,16 @@ const REASONS: Record<BlockReason, string> = {
   exited: "exited",
 };
 
-export function blockReasonLabel(reason: BlockReason): string {
-  return REASONS[reason];
+const START_FAULT: Record<StartFault, string> = { disk_full: "the disk is full", no_tmux: "tmux is missing", no_permission: "no permission" };
+
+/** In few words, for a narrow place. */
+export function blockLabel(block: SessionBlock): string {
+  return block.start ? "could not start" : REASONS[block.reason];
+}
+
+/** The same with the reason of a start that failed, where it is known. */
+export function blockText(block: SessionBlock): string {
+  return `${blockLabel(block)}${block.start?.why ? `: ${START_FAULT[block.start.why]}` : ""}`;
 }
 
 function clock(iso: string): string {
@@ -33,13 +41,13 @@ export function blockResetClock(block: SessionBlock): string {
 }
 
 export function SessionBlockBadge({ block }: { block: SessionBlock }) {
-  const label = blockReasonLabel(block.reason);
+  const label = blockLabel(block);
   const reset = blockResetClock(block);
   const text = reset ? `${label} · resets ${reset}` : label;
   return (
     <span
-      aria-label={`Blocked: ${label}`}
-      title={block.resetAt ? `${text} (${block.resetAt})` : text}
+      aria-label={`Blocked: ${blockText(block)}`}
+      title={block.resetAt ? `${text} (${block.resetAt})` : blockText(block)}
       style={{
         flexShrink: 0,
         fontSize: 12,
