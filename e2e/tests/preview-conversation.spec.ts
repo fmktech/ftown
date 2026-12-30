@@ -90,8 +90,9 @@ test("two agents beside each other: a message begun on the left and sent on the 
   await page.keyboard.press(beside ? "Shift+Enter" : "Enter"); await expect(side(name)).toBeVisible();
  };
  const input = side(fig).getByRole("textbox", { name: "Message the agent" });
- const openMessage = async () => {
-  await side(fig).getByRole("tab", { name: "Preview", exact: true }).click();
+ /** `half`: another agent has the other half. Only then terminal and preview take turns, with tabs; with the whole window they stand beside each other. */
+ const openMessage = async (half: boolean) => {
+  if (half) await side(fig).getByRole("tab", { name: "Preview", exact: true }).click();
   // How far the half was open when it was last used stays with it.
   await expect(async () => {
    for (const name of ["Expand preview", "Open conversation"]) { const button = side(fig).getByRole("button", { name, exact: true }); if (await button.isVisible()) await button.click(); }
@@ -104,13 +105,13 @@ test("two agents beside each other: a message begun on the left and sent on the 
   const arrived = async () => { const mail = await bridgeApiFetch("GET", `/api/sessions/${session}/inbox?peek=1&all=1`); return (mail.body as { messages: { body: string }[] }).messages.filter(message => message.body.includes(text)).length; };
   await withShells([plum, pear], async () => {
    await login(page, { face: "map" }); await waitForBridgeOnline(page);
-   await jump(fig); await openMessage(); await input.fill(text);
+   await jump(fig); await openMessage(false); await input.fill(text);
    await jump(plum); await expect(side(fig)).toHaveCount(0);
-   await jump(fig, true); await openMessage(); await expect(input).toHaveValue(text);
+   await jump(fig, true); await openMessage(true); await expect(input).toHaveValue(text);
    await side(fig).locator(".preview-chat-send").click(); await expect(input).toHaveValue(""); await expect.poll(arrived).toBe(1);
    await jump(pear); await expect(side(fig)).toHaveCount(0);
    await side(plum).locator(".xterm-screen").click(); await expect(side(plum)).toHaveAttribute("data-side", "keys");
-   await jump(fig); await expect(side(plum)).toHaveCount(0); await openMessage();
+   await jump(fig); await expect(side(plum)).toHaveCount(0); await openMessage(true);
    await expect(side(fig).locator(".preview-chat-user").getByText(text, { exact: true })).toHaveCount(1); await expect(input).toHaveValue(""); expect(await arrived()).toBe(1);
   });
  } finally { await fixture.cleanup(); }
