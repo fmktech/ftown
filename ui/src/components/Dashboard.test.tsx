@@ -10,6 +10,7 @@ import type { TerminalTransportApi } from "@/lib/direct-transport/contract";
 import type { MessageClient } from "@/lib/message-client";
 import { cloneElement, type ReactNode } from "react";
 import { useBridgeUpdates } from "@/hooks/useBridgeUpdates";
+import { BegunReplies } from "@/lib/begun-replies";
 import { loadBoard } from "@/lib/board-loader";
 import { loadManagement } from "@/lib/management-loader";
 
@@ -103,7 +104,7 @@ function dashboard(localMode = false, accountId: string | null = null, workspace
     snapshot: () => [], onChange: () => () => {}, bridge: () => ({ permissions: ["read", "control"], endpoint: { id: "bridge-key" } }), identity: { endpoint: { id: "approved-browser" } } } } as unknown as MessageClient;
   const shown = <Dashboard client={client} connectionStatus="connected" connectionError={null}
     userId="user" token="test" centrifugoUrl="ws://localhost" transport={null} onDisconnect={vi.fn()} localMode={localMode} accountId={accountId} workspaceComputers={workspaceComputers} onConnectWorkspaceBridge={onConnectWorkspaceBridge} leaveLabel={workspaceComputers && "Return to computers"} />;
-  return { ...render(shown), shown };
+  return { ...render(shown), shown, client };
 }
 
 beforeEach(() => {
@@ -357,6 +358,15 @@ describe("dashboard after recurring automation retirement", () => {
     expect(state.removeSession).not.toHaveBeenCalled();
     fireEvent.click(within(screen.getByRole("dialog", { name: "Remove “Regular shell”?" })).getByRole("button", { name: "Remove session" }));
     expect(state.removeSession).toHaveBeenCalledWith("ordinary", undefined, expect.any(Boolean));
+  });
+
+  it("removing a session here takes its begun message along, no other one's", async () => {
+    const { client } = dashboard(), kept = new BegunReplies(client, "user", new Map());
+    for (const sessionId of ["ordinary", "worker"]) kept.writeMessage({ bridgeId: "bridge-a", sessionId }, { text: `for ${sessionId}`, sent: null });
+    fireEvent.contextMenu(await screen.findByRole("button", { name: /Regular shell/ })); fireEvent.click(screen.getByRole("menuitem", { name: "Remove" }));
+    expect(kept.readMessage({ bridgeId: "bridge-a", sessionId: "ordinary" })).not.toBeNull();
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Remove “Regular shell”?" })).getByRole("button", { name: "Remove session" }));
+    expect(["ordinary", "worker"].map(sessionId => kept.readMessage({ bridgeId: "bridge-a", sessionId })?.text)).toEqual([undefined, "for worker"]);
   });
 
   it("closes the stop question when the session ends by itself", async () => {

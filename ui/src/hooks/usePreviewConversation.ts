@@ -31,18 +31,31 @@ function page(value: unknown, sessionId: string, previous?: string): PreviewChat
 }
 interface Pending { id: string; text: string; revision: number; mode: 'uncertain' | 'unconfirmed' }
 interface Entry { draft: string; revision: number; turns: PreviewChatTurn[]; cursor?: string; readSequence: number; fingerprint: string; epoch: number; pending?: Pending; pendingByText: Map<string, Pending>; sending: boolean; error: string | null; /** What this browser has kept was asked for. */ asked?: boolean }
+/**
+ * What the page knows of the messages of each session. Both halves of the window share it, so that there is one text and one state of
+ * sending for each agent, wherever it is shown. It belongs to the store, which is another one for another account or connection.
+ */
+interface Memory { records: Map<string, Entry>; shown: Set<() => void>; unsaved: Map<Entry, () => void>; /** How often entries were dropped for want of an authority. */ losses: number; timer?: ReturnType<typeof setTimeout> }
+const memories = new WeakMap<BegunReplies, Memory>();
+const newMemory = (): Memory => ({ records: new Map(), shown: new Set(), unsaved: new Map(), losses: 0 });
+function memoryOf(kept: BegunReplies): Memory {
+  const known = memories.get(kept) ?? newMemory(); memories.set(kept, known); return known;
+}
 interface Options { client: MessageClient | null; userId: string; session: Session | null; sessions: Session[]; enabled: boolean; readable: boolean; sendCommand: BridgeRpc['sendCommand']; subscribeAuthority?: SessionPreviewAuthoritySubscriber; /** This browser's store: the text outlives a reload. */ kept?: BegunReplies }
 export function usePreviewConversation({ client, userId, session, sessions, enabled, readable, sendCommand, subscribeAuthority, kept }: Options) {
   const [, redraw] = useState(0); const [documentVisible, setDocumentVisible] = useState(() => typeof document === 'undefined' || document.visibilityState === 'visible');
-  const records = useRef(new Map<string, Entry>()); const boundary = useRef({ client, runtime: client?.securityRuntime, userId, subscribeAuthority });
+  const own = useRef<Memory | null>(null); const memory = kept ? memoryOf(kept) : own.current ??= newMemory(); const { records } = memory;
+  const boundary = useRef({ client, runtime: client?.securityRuntime, userId, subscribeAuthority });
   const key = session ? JSON.stringify([session.bridgeId, session.id]) : '';
   if (boundary.current.client !== client || boundary.current.runtime !== client?.securityRuntime || boundary.current.userId !== userId || boundary.current.subscribeAuthority !== subscribeAuthority) {
-    records.current.clear(); boundary.current = { client, runtime: client?.securityRuntime, userId, subscribeAuthority };
+    records.clear(); boundary.current = { client, runtime: client?.securityRuntime, userId, subscribeAuthority };
   }
   const validKeys = new Set(sessions.map(row => JSON.stringify([row.bridgeId, row.id])));
-  for (const old of records.current.keys()) if (!validKeys.has(old)) records.current.delete(old);
+  for (const old of records.keys()) if (!validKeys.has(old)) records.delete(old);
   const selectedRef = useRef(key); selectedRef.current = key;
-  const set = () => redraw(n => n + 1);
+  const set = useCallback(() => { for (const draw of memory.shown) draw(); }, [memory]);
+  /** Counts how often the authority came back after it was lost: the text is asked for again, and the conversation too. */
+  const [back, setBack] = useState(0); const losses = useRef(memory.losses);
   useEffect(() => { const change = () => setDocumentVisible(document.visibilityState === 'visible'); document.addEventListener('visibilitychange', change); return () => document.removeEventListener('visibilitychange', change); }, []);
   useEffect(() => {
     if (!client?.securityRuntime) return;
@@ -53,32 +66,36 @@ export function usePreviewConversation({ client, userId, session, sessions, enab
       checking = true; let changed = false;
       try {
         nested = false;
-        for (const [entryKey, entry] of records.current) {
+        for (const [entryKey, entry] of records) {
           const [bridgeId] = JSON.parse(entryKey) as [string, string];
           let fingerprint: string | null = null;
           try { fingerprint = sessionAuthority(client, bridgeId); } catch { /* fail closed */ }
-          if (!fingerprint || entry.fingerprint !== fingerprint || nested) { entry.epoch++; records.current.delete(entryKey); changed = true; }
+          if (!fingerprint || entry.fingerprint !== fingerprint || nested) { entry.epoch++; records.delete(entryKey); changed = true; }
         }
-        if (nested) { for (const entry of records.current.values()) entry.epoch++; records.current.clear(); changed = true; }
+        if (nested) { for (const entry of records.values()) entry.epoch++; records.clear(); changed = true; }
       } finally { checking = false; }
+      if (changed) memory.losses++;
       if (changed && active) set();
+      if (losses.current !== memory.losses && active && selectedRef.current) {
+        try { if (sessionAuthority(client, (JSON.parse(selectedRef.current) as [string, string])[0])) { losses.current = memory.losses; setBack(n => n + 1); } } catch { /* Still lost. */ }
+      }
     };
     const offRuntime = client.securityRuntime.onChange(check); const offAccount = subscribeAuthority?.(check); check();
     const timer = setInterval(check, 1000);
     return () => { active = false; clearInterval(timer); offRuntime(); offAccount?.(); };
-  }, [client, userId, subscribeAuthority]);
+  }, [client, userId, subscribeAuthority, memory, set]);
   const entryFor = useCallback((): Entry | null => {
     if (!client || !session || !client.securityRuntime) return null;
     let fingerprint: string | null = null; try { fingerprint = sessionAuthority(client, session.bridgeId); } catch { return null; }
     if (!fingerprint) return null;
-    const current = records.current.get(key);
-    if (current && current.fingerprint === fingerprint) { records.current.delete(key); records.current.set(key, current); return current; }
+    const current = records.get(key);
+    if (current && current.fingerprint === fingerprint) { records.delete(key); records.set(key, current); return current; }
     if (current) current.epoch++;
     const next: Entry = { draft: '', revision: 0, turns: [], readSequence: 0, fingerprint, epoch: 0, pendingByText: new Map(), sending: false, error: null };
-    records.current.delete(key); records.current.set(key, next);
-    while (records.current.size > 32) records.current.delete(records.current.keys().next().value!);
+    records.delete(key); records.set(key, next);
+    while (records.size > 32) records.delete(records.keys().next().value!);
     return next;
-  }, [client, session?.bridgeId, session?.id, key]);
+  }, [client, session?.bridgeId, session?.id, key, records]);
   const merge = (entry: Entry, incoming: PreviewChatTurn[]) => {
     const byId = new Map(entry.turns.map(item => [item.id, item]));
     for (const item of incoming) {
@@ -95,7 +112,7 @@ export function usePreviewConversation({ client, userId, session, sessions, enab
     const entry = entryFor(); if (!entry) return;
     let active = true; let timer: ReturnType<typeof setTimeout> | undefined; const epoch = entry.epoch;
     const valid = () => {
-      if (!active || records.current.get(key) !== entry || entry.epoch !== epoch || selectedRef.current !== key) return false;
+      if (!active || records.get(key) !== entry || entry.epoch !== epoch || selectedRef.current !== key) return false;
       try { return sessionAuthority(client, session.bridgeId) === entry.fingerprint; } catch { return false; }
     };
     const poll = async () => {
@@ -115,35 +132,35 @@ export function usePreviewConversation({ client, userId, session, sessions, enab
       if (valid()) { set(); timer = setTimeout(() => void poll(), PREVIEW_CHAT_POLL_MS); }
     };
     void poll(); return () => { active = false; clearTimeout(timer); };
-  }, [enabled, documentVisible, readable, client, userId, session?.id, session?.bridgeId, key, sendCommand, entryFor]);
-  const unsaved = useRef(new Map<Entry, () => void>()); const saveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined); const left = useRef(false);
+  }, [enabled, documentVisible, readable, client, userId, session?.id, session?.bridgeId, key, sendCommand, entryFor, back]);
   const flush = useCallback(() => {
-    clearTimeout(saveTimer.current); saveTimer.current = undefined;
-    const waiting = [...unsaved.current.values()]; unsaved.current.clear(); for (const write of waiting) write();
-  }, []);
+    clearTimeout(memory.timer); memory.timer = undefined;
+    const waiting = [...memory.unsaved.values()]; memory.unsaved.clear(); for (const write of waiting) write();
+  }, [memory]);
   const sameComputer = (entry: Entry) => { try { return !!client && !!session && sessionAuthority(client, session.bridgeId) === entry.fingerprint; } catch { return false; } };
   /** `now`: before a message goes out, and when it is known what became of it. */
   const save = useCallback((entry: Entry, now = false) => {
     if (!kept || !session) return;
     const place = { bridgeId: session.bridgeId, sessionId: session.id };
-    unsaved.current.set(entry, () => {
+    memory.unsaved.set(entry, () => {
       const sent = entry.pending?.text === entry.draft ? { id: entry.pending.id, mode: entry.pending.mode } : null;
       if (!entry.draft.trim()) kept.writeMessage(place, null);
-      // Once the page is left nothing comes into the store any more: it may just have been cleared. Nor under the key of another computer.
-      else if (!left.current && sameComputer(entry)) kept.writeMessage(place, { text: entry.draft, sent });
+      // Once no half is there any more the page is left, and nothing comes into the store any more: it may just have been cleared. Nor under the key of another computer.
+      else if (memory.shown.size && sameComputer(entry)) kept.writeMessage(place, { text: entry.draft, sent });
     });
-    if (now || !entry.draft.trim()) flush(); else saveTimer.current ??= setTimeout(flush, SAVE_AFTER_MS);
-  }, [client, kept, session?.bridgeId, session?.id, flush]);
+    if (now || !entry.draft.trim()) flush(); else memory.timer ??= setTimeout(flush, SAVE_AFTER_MS);
+  }, [client, kept, session?.bridgeId, session?.id, memory, flush]);
   useEffect(() => {
-    left.current = false;
+    const draw = () => redraw(n => n + 1); memory.shown.add(draw);
     const hidden = () => { if (document.visibilityState === 'hidden') flush(); };
     window.addEventListener('pagehide', flush); document.addEventListener('visibilitychange', hidden);
-    return () => { window.removeEventListener('pagehide', flush); document.removeEventListener('visibilitychange', hidden); flush(); left.current = true; };
-  }, [flush]);
+    return () => { window.removeEventListener('pagehide', flush); document.removeEventListener('visibilitychange', hidden); flush(); memory.shown.delete(draw); };
+  }, [memory, flush]);
   useEffect(() => {
     if (!enabled || !readable || !kept || !session) return;
     const entry = entryFor(); if (!entry || entry.asked) return;
     entry.asked = true;
+    flush();
     // What was typed on this page is newer.
     if (entry.revision) return;
     const begun = kept.readMessage({ bridgeId: session.bridgeId, sessionId: session.id }); if (!begun) return;
@@ -153,14 +170,14 @@ export function usePreviewConversation({ client, userId, session, sessions, enab
       entry.error = mode === 'uncertain' ? UNCERTAIN : UNCONFIRMED;
     }
     set();
-  }, [enabled, readable, kept, session?.bridgeId, session?.id, entryFor]);
+  }, [enabled, readable, kept, session?.bridgeId, session?.id, entryFor, back, flush, set]);
   const setDraft = useCallback((value: string) => { const entry = entryFor(); if (!entry) return; entry.draft = value; entry.revision++; entry.pending = entry.pendingByText.get(value); entry.error = null; save(entry); set(); }, [entryFor, save]);
   const send = useCallback(async () => {
     const entry = entryFor(); if (!entry || !client || !session || !readable || session.status !== 'running' || !session.shellType || !PREVIEW_CHAT_AGENT_SHELLS.some(shell => shell === session.shellType) || !client.securityRuntime?.bridge(session.bridgeId)?.permissions.includes('control') || entry.sending || !textValid(entry.draft)) return;
     const pending = entry.pending?.mode === 'uncertain' && entry.pending.text === entry.draft ? entry.pending : { id: uuidv4(), text: entry.draft, revision: entry.revision, mode: 'uncertain' as const };
     entry.pending = pending; entry.pendingByText.set(pending.text, pending); entry.sending = true; entry.error = null; const epoch = entry.epoch; save(entry, true); set();
     const valid = () => {
-      if (records.current.get(key) !== entry || entry.epoch !== epoch) return false;
+      if (records.get(key) !== entry || entry.epoch !== epoch) return false;
       try { return sessionAuthority(client, session.bridgeId) === entry.fingerprint; } catch { return false; }
     };
     try {
@@ -190,7 +207,7 @@ export function usePreviewConversation({ client, userId, session, sessions, enab
     } catch { if (valid()) { entry.pendingByText.set(pending.text, pending); if (entry.draft === pending.text) entry.pending = pending; entry.error = UNCERTAIN; } }
     finally { if (valid()) { entry.sending = false; save(entry, true); set(); } }
   }, [client, session, readable, sendCommand, entryFor, key, save]);
-  const entry = records.current.get(key);
+  const entry = records.get(key);
   const canSend = !!client && !!session && readable && session.status === 'running' && !!session.shellType && PREVIEW_CHAT_AGENT_SHELLS.some(shell => shell === session.shellType) && !!client.securityRuntime?.bridge(session.bridgeId)?.permissions.includes('control');
   return { draft: entry?.draft ?? '', turns: entry?.turns ?? [], error: entry?.error ?? null, sending: entry?.sending ?? false, pendingMode: entry?.pending && entry.pending.text === entry.draft ? entry.pending.mode : null, draftValid: textValid(entry?.draft ?? ''), canSend, setDraft, send };
 }
