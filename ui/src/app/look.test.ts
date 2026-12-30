@@ -93,6 +93,9 @@ describe("light and dark", () => {
   it("shows a page of an agent on white, whatever the look", () => {
     expect(readFileSync(path.join(root, "app/globals.css"), "utf8")).toMatch(/\.session-preview-content iframe \{[^}]*background: white;/);
   });
+  it("names no class of the map in the styles that every page loads: they would count as the map's own", () => {
+    expect(places(/(?<![\w-])m2-[a-z]/).filter(place => /^app\/|^components\/[^/]*\.css:/.test(place))).toEqual([]);
+  });
   it("is decided in one file", () => {
     expect(places(/prefers-color-scheme|data-look|--m2-(ink|card|paper):/).filter(place => !place.startsWith("app/look.css:"))).toEqual([]);
   });
@@ -115,7 +118,8 @@ describe("rules that need every name", () => {
   });
   it("makes the fields of windows and of the board high enough for a finger, and not those beside a terminal", () => {
     const [, media] = look.match(/@media \(max-width: 767px\), \(pointer: coarse\) \{\s*([^{}]*\{[^{}]*\})/)!;
-    expect(media).toMatch(/^:is\(dialog, \.window, \.m2-panel, \.ticket-board\) :is\(input:not\(\[type="checkbox"\], \[type="radio"\]\), select, textarea\) \{ min-height: 44px; \}$/);
+    expect(media).toMatch(/^:is\(dialog, \.window, \.ticket-board\) :is\(input:not\(\[type="checkbox"\], \[type="radio"\]\), select, textarea\) \{ min-height: 44px; \}$/);
+    expect(files.find(file => file.name === "components/map/bars.css")!.lines.join("\n")).toMatch(/\(pointer: coarse\) \{ \.m2 \.m2-panel :is\(input[^{]*, select, textarea\) \{ min-height: 44px; \} \}/);
     const board = files.find(file => file.name === "components/project-workspace.css")!.lines.join("\n");
     for (const rule of [".project-workspace-tabs button {", "  .project-header-action {"]) expect(board.slice(board.lastIndexOf(rule)).split("}")[0], rule).toContain("min-height: 2.75rem;");
   });

@@ -4,9 +4,12 @@ import { safeArea } from "@/lib/safe-area";
 import { useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { contextMenuPanelStyle, menuButtonStyle } from "./ContextMenu";
 import { HeaderTooltip } from "./HeaderTooltip";
+import { WAITS_FOR_STOP } from "@/lib/session-relaunch";
 
 export interface SessionHeaderActionsProps {
   hasPreview: boolean; previewOpen: boolean; running: boolean; relaunchLabel: string | null;
+  /** It was pressed and goes as soon as the computer has answered Stop. */
+  relaunchWaits?: boolean;
   onPreview: () => void; onStop: () => void; onRelaunch: () => void; hasReview?: boolean; onReview?: () => void; hasWaiting?: boolean; onWaiting?: () => void;
   /** The computer is offline: stop and relaunch need it, so they are disabled. */
   offline?: boolean;
@@ -16,6 +19,8 @@ interface SessionAction {
   /** Accessible name of the icon button. */
   name: string;
   tooltip: string;
+  /** For a button whose name changes: it stays the same button and keeps the focus. */
+  key?: string;
   /** Wording in the menu. */
   text: string;
   kind: "ghost" | "danger" | "warn";
@@ -28,7 +33,7 @@ interface SessionAction {
 const stroke = { "aria-hidden": true, width: 18, height: 18, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.8, strokeLinecap: "round", strokeLinejoin: "round" } as const;
 
 /** What can be done with the selected session now, for the icon buttons and for the phone's menu. */
-function sessionActions({ hasPreview, previewOpen, running, relaunchLabel, onPreview, onStop, onRelaunch, hasReview, onReview, hasWaiting, onWaiting, offline }: SessionHeaderActionsProps): SessionAction[] {
+function sessionActions({ hasPreview, previewOpen, running, relaunchLabel, relaunchWaits, onPreview, onStop, onRelaunch, hasReview, onReview, hasWaiting, onWaiting, offline }: SessionHeaderActionsProps): SessionAction[] {
   const actions: Array<SessionAction | false | null | undefined | ""> = [
     hasWaiting && { name: "Waiting for you", tooltip: "Waiting for you", text: "Waiting for you", kind: "ghost", run: onWaiting,
       icon: <svg {...stroke}><path d="M4 4h16v16H4zM4 14h5l2 3h2l2-3h5"/></svg> },
@@ -38,7 +43,7 @@ function sessionActions({ hasPreview, previewOpen, running, relaunchLabel, onPre
       icon: <svg {...stroke}><circle cx="6" cy="4" r="2"/><circle cx="6" cy="20" r="2"/><circle cx="18" cy="4" r="2"/><path d="M6 6v12M18 6v5a4 4 0 0 1-4 4H9m0 0 3-3m-3 3 3 3"/></svg> },
     running && { name: "Stop", tooltip: "Stop session", text: "Stop session…", kind: "danger", run: onStop, disabled: offline,
       icon: <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><rect x="2" y="2" width="12" height="12" rx="2"/></svg> },
-    relaunchLabel && { name: relaunchLabel, tooltip: `${relaunchLabel} session`, text: `${relaunchLabel} session`, kind: "warn", run: onRelaunch, disabled: offline, title: "Relaunch this session using the same command",
+    relaunchLabel && { key: relaunchLabel, name: relaunchWaits ? `${relaunchLabel}. ${WAITS_FOR_STOP}` : relaunchLabel, tooltip: relaunchWaits ? WAITS_FOR_STOP : `${relaunchLabel} session`, text: relaunchWaits ? WAITS_FOR_STOP : `${relaunchLabel} session`, kind: "warn", run: onRelaunch, disabled: offline, title: relaunchWaits ? WAITS_FOR_STOP : "Relaunch this session using the same command",
       icon: <svg {...stroke}><path d="M20 7v5h-5"/><path d="M19 12a7 7 0 1 0-1.6 4.5M20 12a8 8 0 0 0-2.3-5.7L15 4"/></svg> },
   ];
   return actions.filter(action => !!action);
@@ -47,7 +52,7 @@ function sessionActions({ hasPreview, previewOpen, running, relaunchLabel, onPre
 export function SessionHeaderActions(props: SessionHeaderActionsProps) {
   const size = "flex h-11 min-h-11 w-11 items-center justify-center md:h-8 md:min-h-8 md:w-8";
   return <div role="group" aria-label="Selected session actions" className="flex items-center gap-2">
-    {sessionActions(props).map(action => <HeaderTooltip key={action.name} label={action.tooltip}>
+    {sessionActions(props).map(action => <HeaderTooltip key={action.key ?? action.name} label={action.tooltip}>
       <button type="button" className={`btn-${action.kind} ${size}`} style={{ padding: 0 }} aria-label={action.name} title={action.title} disabled={action.disabled} onClick={action.run}>{action.icon}</button>
     </HeaderTooltip>)}
   </div>;
@@ -127,7 +132,7 @@ export function SessionBarMenu({ details, ...props }: SessionHeaderActionsProps 
         {details.map((line, index) => <p key={index}>{line}</p>)}
       </div>}
       <div ref={menu} id={`${id}-menu`} role="menu" tabIndex={-1} aria-label="Session actions" aria-describedby={details.length ? `${id}-details` : undefined} style={{ outline: "none" }}>
-        {sessionActions(props).map(action => <button key={action.name} type="button" role="menuitem" tabIndex={-1} disabled={action.disabled}
+        {sessionActions(props).map(action => <button key={action.key ?? action.name} type="button" role="menuitem" tabIndex={-1} disabled={action.disabled}
           className="min-h-11 focus-visible:bg-[var(--bg-hover)] focus-visible:outline-none disabled:opacity-50" style={{ ...menuButtonStyle, background: undefined, fontSize: 13, color: MENU_COLORS[action.kind] }}
           onClick={() => { close(); action.run?.(); }}>{action.text}</button>)}
       </div>

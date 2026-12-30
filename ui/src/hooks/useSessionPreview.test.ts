@@ -808,3 +808,154 @@ it('answers Retry at once while a quiet check is still open', async () => {
   await act(async () => { answers.shift()!(missing); });
   expect(hook.result.current.state.kind).toBe('unavailable');
 });
+
+/** A computer with one file. `current` can be replaced at any time; `wait` as a newer ftown announces it, held requests are answered by `release`. */
+function computerWith(text: string, { wait = false, gzipBytes, auth }: { wait?: boolean; gzipBytes?: number; auth?: ReturnType<typeof authorityFixture> } = {}) {
+  Object.defineProperty(globalThis.crypto, 'subtle', { configurable: true, value: { digest: async (_algorithm: string, bytes: Uint8Array) => Uint8Array.from(createHash('sha256').update(bytes).digest()).buffer } });
+  const revisionOf = (value: string) => createHash('sha256').update(value).digest('hex');
+  const held: Array<() => void> = [];
+  const computer = { current: text, statuses: [] as Record<string, unknown>[], chunks: 0, fail: null as unknown, beforeChunk: null as null | (() => Promise<void> | void), release: () => { for (const go of held.splice(0)) go(); } };
+  const sendCommand = vi.fn(async (command: Command): Promise<CommandResponse> => {
+    const payload = command.payload as Record<string, unknown>;
+    const reply = (data: unknown): CommandResponse => ({ requestId: 'x', success: true, data });
+    if (command.type === 'session_preview_status') {
+      computer.statuses.push(payload);
+      if (payload.waitMs) await new Promise<void>(resolve => { held.push(resolve); });
+      if (computer.fail) throw computer.fail;
+      const revision = revisionOf(computer.current); const same = payload.knownRevision === revision;
+      return reply({ state: same ? 'unchanged' : 'ready', previewId: id, fileId: payload.fileId, revision, totalBytes: computer.current.length, ...(wait && { wait: true }), ...(gzipBytes && !same && { gzipBytes }) });
+    }
+    computer.chunks++;
+    await computer.beforeChunk?.();
+    if (computer.fail) throw computer.fail;
+    if (payload.revision !== revisionOf(computer.current)) return reply({ state: 'stale_revision' });
+    const offset = payload.offset as number; const part = computer.current.slice(offset, offset + 98_304);
+    return reply({ state: 'chunk', previewId: id, fileId: payload.fileId, revision: payload.revision, totalBytes: computer.current.length, offset, dataBase64: btoa(part), done: offset + part.length === computer.current.length });
+  });
+  const hook = renderHook((props: { file: SessionPreviewFile; visible: boolean }) => useSessionPreview({ client: auth?.client ?? client, subscribeAuthority: auth?.subscribeAuthority, userId: 'user', target: { ...target, file: props.file }, visible: props.visible, readable: true, securityGeneration: 0, sendCommand }), { initialProps: { file: fileA, visible: true } });
+  const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  const load = () => act(async () => { hook.result.current.load(); await vi.advanceTimersByTimeAsync(0); });
+  return { computer, hook, pass, load, state: () => hook.result.current.state };
+}
+const MB = 1024 * 1024;
+const large = (letter: string, bytes = 1.2 * MB) => letter.repeat(Math.ceil(bytes));
+
+it('loads a page of 1 MB by itself and asks before a larger one', async () => {
+  const small = computerWith(large('a', MB)); await small.pass(0);
+  expect(small.state()).toMatchObject({ kind: 'ready' });
+  small.hook.unmount();
+  const big = computerWith(large('a', MB + 1)); await big.pass(5000);
+  expect(big.state()).toEqual({ kind: 'large', bytes: MB + 1 });
+  expect(big.computer.chunks).toBe(0);
+  await big.load();
+  expect(big.state()).toMatchObject({ kind: 'ready', html: big.computer.current, updating: false });
+});
+it('decides by what travels, not by the size of the page', async () => {
+  vi.stubGlobal('DecompressionStream', class {});
+  const { computer, state, pass } = computerWith(large('a', 3 * MB), { gzipBytes: 1.5 * MB }); await pass(0);
+  expect(state()).toEqual({ kind: 'large', bytes: 1.5 * MB });
+  cleanup();
+  const less = computerWith(computer.current, { gzipBytes: MB }); await less.pass(0);
+  expect(less.computer.chunks).toBe(1);
+});
+it('keeps the page in view when a large version comes, and asks for each such version', async () => {
+  const { computer, state, pass, load } = computerWith('<p>first</p>'); await pass(0);
+  computer.current = large('b'); await pass(3000);
+  expect(state()).toMatchObject({ kind: 'ready', html: '<p>first</p>', updating: false, newer: computer.current.length });
+  await load();
+  expect(state()).toMatchObject({ kind: 'ready', html: computer.current }); expect(state()).not.toHaveProperty('newer');
+  const loaded = computer.chunks; const second = computer.current;
+  computer.current = large('c', 1.3 * MB); await pass(3000);
+  expect(state()).toMatchObject({ kind: 'ready', html: second, newer: computer.current.length });
+  expect(computer.chunks).toBe(loaded);
+});
+it('takes the question back when the file is again what is shown, and the next large version asks anew', async () => {
+  const { computer, state, pass, load } = computerWith('<p>first</p>'); await pass(0);
+  computer.current = large('b'); await pass(1000);
+  const loaded = computer.chunks;
+  computer.current = '<p>first</p>'; await pass(1000);
+  expect(state()).not.toHaveProperty('newer'); expect(computer.chunks).toBe(loaded);
+  computer.current = large('b'); await pass(1000);
+  // Pressed, but the version is gone before the first piece is asked for.
+  computer.current = '<p>first</p>'; await load();
+  expect(state()).toMatchObject({ html: '<p>first</p>', updating: false });
+  computer.current = large('c'); await pass(1000);
+  expect(state()).toMatchObject({ html: '<p>first</p>', newer: computer.current.length });
+});
+it('a press holds while the file changes on the way and through a lost connection', async () => {
+  const { computer, state, pass, load } = computerWith(large('a')); await pass(0);
+  computer.beforeChunk = () => { if (computer.chunks === 3) computer.current = large('b'); };
+  await load();
+  expect(state()).toEqual({ kind: 'loading' });
+  computer.beforeChunk = () => { if (computer.chunks === 6) computer.fail = { code: 'no_data_connection' }; };
+  await pass(1000);
+  computer.fail = null; await pass(3000);
+  expect(state()).toMatchObject({ kind: 'ready', html: computer.current });
+});
+it('asks again for the same file after another one, and not after the panel was hidden', async () => {
+  const { computer, hook, state, pass, load } = computerWith(large('a')); await pass(0);
+  await load();
+  hook.rerender({ file: fileA, visible: false }); hook.rerender({ file: fileA, visible: true }); await pass(0);
+  expect(state()).toMatchObject({ kind: 'ready', html: computer.current });
+  hook.rerender({ file: fileB, visible: true }); await pass(0);
+  hook.rerender({ file: fileA, visible: true }); await pass(0);
+  expect(state()).toEqual({ kind: 'large', bytes: computer.current.length });
+});
+it('a press for one file does not count for the next one', async () => {
+  const { computer, hook, state, pass, load } = computerWith(large('a')); await pass(0);
+  computer.beforeChunk = () => new Promise<void>(() => {});
+  await load();
+  expect(computer.chunks).toBe(1);
+  hook.rerender({ file: fileB, visible: true }); await pass(0);
+  expect(state()).toEqual({ kind: 'large', bytes: computer.current.length });
+  expect(computer.chunks).toBe(1);
+});
+it.each(['said at once', 'found when a piece arrives'])('a press does not outlast a change of the access to the computer, %s', async way => {
+  const auth = authorityFixture();
+  const { computer, state, pass, load } = computerWith(large('a'), { auth }); await pass(0);
+  let arrive = () => {};
+  computer.beforeChunk = () => new Promise<void>(resolve => { arrive = resolve; });
+  await load();
+  expect(computer.chunks).toBe(1);
+  if (way === 'said at once') act(() => auth.account(false)); else auth.expire();
+  arrive(); await pass(0);
+  act(() => auth.account(true)); await pass(3000);
+  expect(state()).toEqual({ kind: 'large', bytes: computer.current.length });
+  expect(computer.chunks).toBe(1);
+});
+it('a new version can be put away: the next one asks again, and so does a refresh', async () => {
+  const { computer, hook, state, pass, load } = computerWith('<p>first</p>'); await pass(0);
+  computer.current = large('b'); await pass(1000);
+  act(() => hook.result.current.putAway());
+  expect(state()).toMatchObject({ html: '<p>first</p>' }); expect(state()).not.toHaveProperty('newer');
+  await pass(3000); expect(state()).not.toHaveProperty('newer');
+  await act(async () => { hook.result.current.refresh(); }); await pass(0);
+  expect(state()).toMatchObject({ html: '<p>first</p>', newer: computer.current.length });
+  act(() => hook.result.current.putAway());
+  computer.current = large('c', 1.3 * MB); await pass(1000);
+  expect(state()).toMatchObject({ html: '<p>first</p>', newer: computer.current.length });
+  await load(); expect(state()).toMatchObject({ html: computer.current });
+});
+it('a refresh does not load a large page', async () => {
+  const { computer, hook, state, pass } = computerWith(large('a')); await pass(0);
+  await act(async () => { hook.result.current.refresh(); }); await pass(0);
+  expect(state()).toMatchObject({ kind: 'large' }); expect(computer.chunks).toBe(0);
+});
+it('while it asks, a waiting computer is asked once per wait, and a press does not wait for that answer', async () => {
+  const { computer, state, pass, load } = computerWith(large('a'), { wait: true }); await pass(1000);
+  expect(computer.statuses.at(-1)).toMatchObject({ waitMs: 20_000, knownRevision: createHash('sha256').update(computer.current).digest('hex') });
+  const asked = computer.statuses.length; await pass(10_000);
+  expect(computer.statuses).toHaveLength(asked);
+  expect(state()).toMatchObject({ kind: 'large' });
+  await load();
+  expect(state()).toMatchObject({ kind: 'ready', html: computer.current });
+});
+it('a press during a check of an older computer loads right after it', async () => {
+  const { computer, hook, state, pass } = computerWith(large('a')); await pass(0);
+  const count = computer.statuses.length;
+  await act(async () => { vi.advanceTimersByTime(1000); hook.result.current.load(); });
+  expect(state()).not.toMatchObject({ kind: 'large' });
+  await pass(0);
+  expect(computer.statuses.length).toBeGreaterThan(count);
+  expect(state()).toMatchObject({ kind: 'ready', html: computer.current });
+});

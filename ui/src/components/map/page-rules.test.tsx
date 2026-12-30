@@ -19,7 +19,7 @@ const state = vi.hoisted(() => ({
 }));
 vi.mock("@/hooks/useSessions", () => ({ useSessions: (_client: unknown, _user: unknown, _rpc: unknown, usage: string | null) => {
   state.usage = usage;
-  return { sessions: state.sessions, listing: "done", missingLists: new Map(), createSession: vi.fn(), handoffSession: vi.fn(), stopSession: vi.fn(), retrySession: vi.fn(), removeSession: vi.fn(), renameSession: vi.fn(), setSessionParent: vi.fn(), refreshSessions: vi.fn() };
+  return { sessions: state.sessions, listing: "done", missingLists: new Map(), createSession: vi.fn(), handoffSession: vi.fn(), stopSession: vi.fn(), actionError: "", clearActionError: vi.fn(), waitsForStop: new Set(), retrySession: vi.fn(), removeSession: vi.fn(), renameSession: vi.fn(), setSessionParent: vi.fn(), refreshSessions: vi.fn() };
 } }));
 vi.mock("@/hooks/useBridgeRpc", () => {
   const rpc = { bridgeExec: vi.fn(async () => ({ stdout: "", stderr: "", exitCode: 0 })), sendCommand: vi.fn(async () => ({ success: false, error: "not here" })), onSubscribed: () => () => {}, onResponse: () => () => {} };

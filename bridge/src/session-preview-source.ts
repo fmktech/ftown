@@ -3,6 +3,13 @@ import { PREVIEW_MAX_FILES, type SessionPreviewKind } from './protocol/session-p
 export const PREVIEW_MAX_ASSETS = 64;
 export const PREVIEW_MAX_INPUTS = PREVIEW_MAX_FILES + PREVIEW_MAX_ASSETS;
 
+/**
+ * What may be registered. Reading and showing go up to PREVIEW_MAX_BYTES: a preview from before these limits, or one that has
+ * grown since, goes on working.
+ */
+export const PREVIEW_ASSET_LIMIT_BYTES = 1024 * 1024;
+export const PREVIEW_PAGE_LIMIT_BYTES = 3 * 1024 * 1024;
+
 export const PREVIEW_MAX_CONCURRENT_READS = 4;
 
 /** How often a held request looks at the file: a local stat, never a read or a network round trip. */

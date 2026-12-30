@@ -9,6 +9,10 @@ const reasons: PreviewUnavailableReason[] = ['missing', 'too_large', 'invalid_ut
 const record = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
 const size = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= PREVIEW_MAX_BYTES;
 
+/** A larger transfer is not begun by itself: the person is told the size and decides. */
+export const PREVIEW_ASK_BYTES = 1024 * 1024;
+export const previewSize = (bytes: number): string => `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+
 export { PREVIEW_MAX_FILES } from '@ftown/protocol/session-preview';
 export type { SessionPreviewKind, SessionPreviewFile, SessionPreviewDescriptor } from '@ftown/protocol/session-preview';
 

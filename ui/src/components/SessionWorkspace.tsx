@@ -21,7 +21,7 @@ import { InboxItemBody, inboxItemKey, useKeptDrafts, type DescribeClosed, type I
 import { SessionOverview, childSessionsOf, type OpenAttentionCount } from './SessionOverview';
 import { childSessionPrompts, mergeChildAttentionItems, type ChildAttentionItem } from './child-attention';
 import { useSessionBoard } from "@/hooks/useSessionBoard";
-import { clampPreviewRatio, isPreviewDescriptor, previewDocument, previewRatioBounds } from '@/lib/session-preview';
+import { clampPreviewRatio, isPreviewDescriptor, previewDocument, previewRatioBounds, previewSize } from '@/lib/session-preview';
 import { previewScrollOwnerKey } from '@/lib/preview-scroll-protocol';
 
 /** One slot of the workspace view switcher. "overview" only exists for sessions with children. */
@@ -304,7 +304,7 @@ export function SessionWorkspace({ session, computerName, client, userId, readab
   const mountedChildItems = childActions
     ? paneChildItems.filter(item => item === childItem || visitedChildItems.has(item.eventId)).sort((a, b) => a.eventId.localeCompare(b.eventId))
     : [];
-  const { state, refresh, getHardEpoch } = useSessionPreview({ client, userId, target, visible: previewVisible, readable, securityGeneration, sendCommand, subscribeAuthority });
+  const { state, refresh, load, putAway, getHardEpoch } = useSessionPreview({ client, userId, target, visible: previewVisible, readable, securityGeneration, sendCommand, subscribeAuthority });
   const owner = target ? previewScrollOwnerKey({ userId, bridgeId: target.bridgeId, sessionId: target.sessionId, previewId: target.preview.id, fileId: target.file.id }) : '';
 
   const onSwitchFile = useCallback((fileName: string) => {
@@ -629,6 +629,13 @@ export function SessionWorkspace({ session, computerName, client, userId, readab
           </button>
           </>}
         </div>
+        {showPreview && !attentionShown && state.kind === 'ready' && state.newer !== undefined && <div className="session-preview-toolbar" role="status">
+          <span className="session-preview-filename">New version, {previewSize(state.newer)}.</span>
+          <button type="button" className="btn-ghost" style={{ minWidth: 44, minHeight: 44 }} onClick={load}>Load</button>
+          <button type="button" className="btn-ghost session-preview-icon" aria-label="Keep this version" title="Keep this version" onClick={putAway}>
+            <svg aria-hidden="true" focusable="false" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M5 5l14 14M19 5 5 19" /></svg>
+          </button>
+        </div>}
         {/* The item body stays mounted, hidden, while its item exists, so a reply draft or half-filled answer survives a peek at a file. It is keyed by the item: nothing typed for one item can reach another. */}
         {attention && <div key={inboxItemKey(attention.entry)} hidden={!ownShown} role={ownShown ? 'region' : undefined} aria-label={ownShown ? 'Waiting for you' : undefined} className="session-preview-content p-3" style={{ overflowY: 'auto' }} onKeyDown={event => { if (event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); attention.onHide(true); } }}>
           <div className="min-w-0 space-y-2">
@@ -652,7 +659,8 @@ export function SessionWorkspace({ session, computerName, client, userId, readab
               ? later.parts.markdownPreviewDocument(html, selectedFile.fileName, docId, fileNames, bundledPage)
               : previewDocument(html, docId, fileNames, bundledPage);
             return <><iframe ref={scroll.iframeRef} key={scroll.display.key} title={`Preview: ${selectedFile?.fileName ?? ''}`} sandbox="allow-scripts" referrerPolicy="no-referrer" srcDoc={srcDoc} />{state.updating && <span className="session-preview-updating">Updating preview…</span>}</>;
-          })() : <div className="session-preview-message" role="status"><span>{state.kind === 'loading' || state.kind === 'ready' ? 'Loading preview…' : state.kind === 'offline' ? offlineNotice || 'Reconnect to load preview' : state.kind === 'unregistered' ? 'No preview registered' : state.kind === 'unavailable' ? nameComputer(previewErrorMessage(state.reason, selectedFile?.fileName ?? ''), computerName) : selectedFile ? nameComputer(previewErrorMessage('unavailable', selectedFile.fileName), computerName) : 'Preview unavailable'}</span>{state.kind !== 'loading' && state.kind !== 'ready' && state.kind !== 'unregistered' && <button type="button" className="btn-ghost" onClick={refresh}>Retry</button>}</div>}
+          })() : state.kind === 'large' ? <div className="session-preview-message" role="status"><span>This page is {previewSize(state.bytes)}.</span><button type="button" className="btn-ghost" onClick={load}>Load</button></div>
+          : <div className="session-preview-message" role="status"><span>{state.kind === 'loading' || state.kind === 'ready' ? 'Loading preview…' : state.kind === 'offline' ? offlineNotice || 'Reconnect to load preview' : state.kind === 'unregistered' ? 'No preview registered' : state.kind === 'unavailable' ? nameComputer(previewErrorMessage(state.reason, selectedFile?.fileName ?? ''), computerName) : selectedFile ? nameComputer(previewErrorMessage('unavailable', selectedFile.fileName), computerName) : 'Preview unavailable'}</span>{state.kind !== 'loading' && state.kind !== 'ready' && state.kind !== 'unregistered' && <button type="button" className="btn-ghost" onClick={refresh}>Retry</button>}</div>}
           {scroll.linkPrompt && <div ref={focusLinkPrompt} tabIndex={-1} className="session-preview-link-prompt" role="dialog" aria-label="Open external link" onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); scroll.dismissLink(); } }}><div className="session-preview-link-scroll" tabIndex={0} role="group" aria-label="Destination URL"><span className="session-preview-link-host" title={scroll.linkPrompt}>{scroll.linkPrompt}</span></div><div className="session-preview-link-actions"><span>Open in a new tab?</span><button type="button" className="btn-ghost" onClick={scroll.confirmLink}>Open</button><button type="button" className="btn-ghost" onClick={scroll.dismissLink}>Cancel</button></div></div>}
           {activeExpanded && session && <PreviewConversation session={session} activity={activity} open={conversationOpen} onOpen={() => setConversationOpen(true)} onClose={() => setConversationOpen(false)} conversation={conversation.error ? { ...conversation, error: nameComputer(conversation.error, computerName) } : conversation} />}
           {dragging && <div className="session-preview-drag-shield" />}

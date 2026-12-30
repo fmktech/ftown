@@ -187,7 +187,7 @@ export function useDashboardController({ client, connectionStatus, connectionErr
   const rpc = useBridgeRpc(client, userId);
   const { bridgeExec } = rpc;
   const sessionClipboard = useSessionClipboard(rpc);
-  const { sessions: rawSessions, listing, missingLists, refreshSessions, createSession, stopSession, retrySession, handoffSession, dismissSessionBlock, dismissReview, moveSessionToProject, renameSession, setSessionParent, removeSession } = useSessions(client, userId, rpc,
+  const { sessions: rawSessions, listing, missingLists, refreshSessions, createSession, stopSession, retrySession, handoffSession, dismissSessionBlock, dismissReview, moveSessionToProject, renameSession, setSessionParent, removeSession, actionError, clearActionError, waitsForStop } = useSessions(client, userId, rpc,
     !selectedBoard && !inboxOpen && selectedSessionId === usageViewSessionId && (isDesktop || mobileTab !== "sessions") ? usageViewSessionId : null);
   const computers = useComputers({ client, userId, accountId, transport, connectionStatus, workspaceComputers, refreshSessions, reachability });
   const { bridges, activeBridgeIds, securityRuntime, securityGeneration, peerRoutes, peerLastSeen, workspaceById, readyBridges, commandReadyIds, directOnlyCommandIds, connections } = computers;
@@ -316,7 +316,7 @@ export function useDashboardController({ client, connectionStatus, connectionErr
     if (sessionId && shellType !== "cursor") markSessionIdle(sessionId);
   }, [markSessionIdle]);
   const shared = { sessions, inbox, inboxRef, inboxOpen, isDesktop, describeClosed, previewDismissal, askedBelow: !!view?.Face, overviewClosed, setOverviewClosed,
-    offlineBridges, bridgeIdentities, workspaceById, transport, requestStop, retrySession, markInterruptIdle };
+    offlineBridges, bridgeIdentities, workspaceById, transport, requestStop, retrySession, waitsForStop, markInterruptIdle };
   const both = [{ ...useOpenAgent({ side: left, selectedSessionId: sides.ids[0], ...shared }), setUsageViewSessionId: setUsageLeft }, { ...useOpenAgent({ side: right, selectedSessionId: sides.ids[1], ...shared }), setUsageViewSessionId: setUsageRight }];
   const open = both[sides.active];
   const latest = useRef({ sides, both }); latest.current = { sides, both };
@@ -562,7 +562,7 @@ export function useDashboardController({ client, connectionStatus, connectionErr
 
   return {
     ...open, both, sides, pair, canBeside, gone, setGone, replacing, setReplacing, waits, closeSide, goToSide, focusSide, restoreSides, besideLater, rightStarted,
-    accountId, activeBridgeIds, answerChildAttention, answerInbox, boardLinkError, boards, bridgeIdentities, bridges, canReply, centrifugoUrl,
+    accountId, actionError, activeBridgeIds, answerChildAttention, answerInbox, boardLinkError, clearActionError, boards, bridgeIdentities, bridges, canReply, centrifugoUrl,
     changeProjectBridges, clearSessionAttention, client, closeNavigation, commandReadyIds, computerCount, confirmLive, confirmOpen, confirmTarget, confirming,
     connecting, connectionError, connectionStatus, connections, currentComputerIds, describeClosed, directlyReachableBridgeIds, dismissChildAttention,
     dismissSessionBlock, dismissReview, executeSecurity, focusOpenedSessionRef, handleCloneSession, handleCreateSession, handleCreateSessionOnBridge, handleHandoff,

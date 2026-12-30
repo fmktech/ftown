@@ -11,6 +11,7 @@ import { PREVIEW_MAX_ASSETS, PREVIEW_MAX_INPUTS, PREVIEW_MAX_CONCURRENT_READS, p
 import type { PreviewUnavailableReason, SessionPreviewChunk, SessionPreviewDescriptor, SessionPreviewStatus } from './protocol/session-preview.js';
 import type { SessionPreviewSource } from './session-preview-source.js';
 import { renderPreviewAssets, previewAssetMime, PreviewAssetLimitError } from './preview-assets.js';
+import { assetFileRefusal, embeddedDataRefusal, embeddedMedia, isMediaFile, pageRefusal, silentMediaNote, type MediaPlace } from './preview-limits.js';
 import type { Session } from './types.js';
 
 const idPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -24,6 +25,7 @@ export class PreviewError extends Error {
   constructor(readonly reason: PreviewUnavailableReason, detail?: string) { super(detail ?? 'Preview unavailable'); }
 }
 function invalid(detail?: string): never { throw new PreviewError('invalid_file', detail); }
+function tooLarge(refusal: string | null): void { if (refusal) throw new PreviewError('too_large', refusal); }
 function contained(root: string, path: string): boolean {
   const rel = relative(root, path);
   return rel !== '' && !isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`);
@@ -55,13 +57,15 @@ async function validateEntry(root: string, filePath: string, directory = false):
 
 type SourceFile = SessionPreviewSource['files'][number];
 type Bundle = NonNullable<SourceFile['bundle']>;
-type PreparedPreview = { preview: SessionPreviewDescriptor; previewSource: SessionPreviewSource };
+/** `note`: what the one who registers should know although it is registered. */
+type PreparedPreview = { preview: SessionPreviewDescriptor; previewSource: SessionPreviewSource; note?: string };
 
 const maxDirectoryEntries = 1024;
 
 async function directoryEntries(root: string, bundleRoot: string) {
   const pages: string[] = [];
   const assets: string[] = [];
+  const media: MediaPlace[] = [];
   const directories = [bundleRoot];
   let visited = 0;
   let assetBytes = 0;
@@ -76,11 +80,14 @@ async function directoryEntries(root: string, bundleRoot: string) {
       if (entry.isSymbolicLink()) invalid(`Preview directory contains a symlink: ${entry.name}`);
       if (entry.isDirectory()) { directories.push(path); continue; }
       const kind = previewKindForPath(entry.name);
-      if (!kind && !previewAssetMime(entry.name)) continue;
+      if (!kind && !previewAssetMime(entry.name)) {
+        if (isMediaFile(entry.name)) media.push({ name: relative(bundleRoot, path).split(sep).join('/') });
+        continue;
+      }
       if (!validFileName(entry.name) || !entry.isFile()) invalid();
       await validateEntry(root, path);
       const size = (await lstat(path)).size;
-      if (size > PREVIEW_MAX_BYTES) throw new PreviewError('too_large');
+      if (!kind) tooLarge(assetFileRefusal(relative(bundleRoot, path).split(sep).join('/'), previewAssetMime(entry.name)!, size));
       if (kind) {
         pages.push(path);
         if (pages.length > PREVIEW_MAX_FILES) invalid(`Preview file limit is ${PREVIEW_MAX_FILES} files`);
@@ -96,7 +103,56 @@ async function directoryEntries(root: string, bundleRoot: string) {
   // A site's root index is the natural first page even if another name sorts first.
   const isIndex = (path: string) => /^index\.html?$/i.test(relative(bundleRoot, path));
   pages.sort((a, b) => Number(isIndex(b)) - Number(isIndex(a)) || (a < b ? -1 : a > b ? 1 : 0));
-  return { pages, bundle: { root: bundleRoot, assets: assets.sort() } };
+  return { pages, media, bundle: { root: bundleRoot, assets: assets.sort() } };
+}
+
+/** Larger pages are refused by the size of the file alone: naming what is embedded in them is not worth the memory. */
+const maxCheckedPageBytes = 32 * 1024 * 1024;
+
+/** Every page as it would be sent: each embedded asset and the whole within what may be registered. Returns where there is media that will not play. */
+async function checkContents(root: string, preview: SessionPreviewDescriptor, source: SessionPreviewSource): Promise<MediaPlace[]> {
+  const media: MediaPlace[] = [];
+  const contents = new Map<string, Buffer>();
+  const read = async (path: string) => {
+    await validateEntry(root, path);
+    const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try { return await readBytes(handle, (await handle.stat()).size); } finally { await handle.close(); }
+  };
+  for (const [index, entry] of source.files.entries()) {
+    const { fileName } = preview.files[index];
+    const { size } = await lstat(entry.filePath);
+    if (size > maxCheckedPageBytes) tooLarge(pageRefusal(fileName, size, false));
+    const page = await read(entry.filePath);
+    // Shown as "not valid UTF-8", which is not a question of size.
+    const text = isUtf8(page) ? page.toString('utf8') : null;
+    if (text !== null) { tooLarge(embeddedDataRefusal(fileName, text)); for (const place of embeddedMedia(fileName, text)) media.push(place); }
+    tooLarge(pageRefusal(fileName, page.length, false));
+    if (text === null || !entry.bundle?.assets.length) continue;
+    const assets = new Map<string, { mime: string; bytes: Buffer }>();
+    for (const asset of entry.bundle.assets) {
+      const path = resolve(entry.bundle.root, asset);
+      const name = asset.split(sep).join('/');
+      const mime = previewAssetMime(name)!;
+      let bytes = contents.get(path);
+      if (!bytes) {
+        contents.set(path, bytes = await read(path));
+        if (/^text\/|svg/.test(mime)) {
+          const content = bytes.toString('utf8');
+          tooLarge(embeddedDataRefusal(name, content)); for (const place of embeddedMedia(name, content)) media.push(place);
+        }
+      }
+      assets.set(name, { mime, bytes });
+    }
+    let packed: number | null;
+    try { packed = Buffer.byteLength(renderPreviewAssets(text, relative(entry.bundle.root, entry.filePath).split(sep).join('/'), assets)); }
+    catch (error) {
+      // What cannot be packed at all is said when it is shown, as before.
+      if (!(error instanceof PreviewAssetLimitError)) continue;
+      packed = null;
+    }
+    tooLarge(pageRefusal(fileName, packed, true));
+  }
+  return media;
 }
 
 function reason(error: unknown): PreviewUnavailableReason {
@@ -136,6 +192,7 @@ export async function preparePreview(session: Session, paths: unknown): Promise<
     }
     const pages: { filePath: string; bundle?: Bundle }[] = [];
     const assets = new Set<string>();
+    const media: MediaPlace[] = [];
     let assetBytes = 0;
     for (const path of paths) {
       if (typeof path !== 'string' || !safePath(path) || !isAbsolute(path) || resolve(path) !== path
@@ -144,14 +201,15 @@ export async function preparePreview(session: Session, paths: unknown): Promise<
       const info = await lstat(canonical);
       if (info.isDirectory()) {
         const directory = await directoryEntries(root, canonical);
+        media.push(...directory.media);
         for (const filePath of directory.pages) pages.push({ filePath, bundle: directory.bundle });
       } else {
         await validateEntry(root, canonical);
-        if (info.size > PREVIEW_MAX_BYTES) throw new PreviewError('too_large');
         if (previewKindForPath(canonical)) {
           pages.push({ filePath: canonical });
         } else {
           if (!previewAssetMime(canonical)) invalid(`Unsupported preview file: ${basename(canonical)}`);
+          tooLarge(assetFileRefusal(basename(canonical), previewAssetMime(canonical)!, info.size));
           if (assets.has(canonical)) invalid(`Duplicate preview asset: ${basename(canonical)}`);
           assets.add(canonical);
           assetBytes += info.size;
@@ -173,7 +231,8 @@ export async function preparePreview(session: Session, paths: unknown): Promise<
       explicitBundle = { root: common, assets: [...assets].map(path => relative(common, path)).sort() };
     }
     for (const page of pages) addPage(page.filePath, page.bundle ?? explicitBundle);
-    return { preview, previewSource };
+    const note = silentMediaNote(media.concat(await checkContents(root, preview, previewSource)));
+    return { preview, previewSource, ...(note && { note }) };
   } catch (error) {
     if (error instanceof PreviewError) throw error;
     throw new PreviewError(reason(error));
@@ -389,7 +448,7 @@ export async function preparePreviewAdd(
   session: Session,
   existing: { preview: SessionPreviewDescriptor; previewSource: SessionPreviewSource },
   addedPaths: unknown,
-): Promise<{ preview: SessionPreviewDescriptor; previewSource: SessionPreviewSource }> {
+): Promise<PreparedPreview> {
   const incoming = await preparePreview(session, addedPaths);
   const incomingByName = new Map(incoming.preview.files.map((file, i) => [file.fileName, {
     file, source: incoming.previewSource.files[i],
@@ -413,6 +472,7 @@ export async function preparePreviewAdd(
   return {
     preview: { ...incoming.preview, files },
     previewSource: { ...incoming.previewSource, files: sources },
+    ...(incoming.note && { note: incoming.note }),
   };
 }
 
