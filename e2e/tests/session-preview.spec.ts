@@ -922,7 +922,8 @@ test.describe("mobile preview", () => {
       await noHorizontalOverflow(page);
       await page.getByRole("tab", { name: "Terminal", exact: true }).tap();
       await expect(page.locator(`.xterm[data-made="${mark}"]`)).toBeVisible();
-      await expect(document).toBeHidden();
+      // The frame itself is asked: WebKit calls the text in a hidden frame visible.
+      await expect(page.locator(`iframe[title="Preview: ${fileName}"]`)).toBeHidden();
     } finally {
       await fixture.cleanup();
     }
