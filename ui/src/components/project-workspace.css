@@ -65,7 +65,7 @@
 }
 .project-workspace-tabs button {
   position: relative;
-  min-height: 2.65rem;
+  min-height: 2.75rem;
   gap: .5rem;
   padding: 0 .2rem;
   font-size: .85rem;
@@ -86,7 +86,7 @@
 @container project-workspace (max-width: 34rem) {
   .project-workspace-header { gap: .5rem; padding-block: .875rem .5rem; }
   .project-workspace-actions { gap: .25rem; }
-  .project-header-action { min-width: 2.65rem; min-height: 2.65rem; padding: .45rem; }
+  .project-header-action { min-width: 2.75rem; min-height: 2.75rem; padding: .45rem; }
   .project-header-action span { display: none; }
   .project-workspace-mark { width: 2.15rem; height: 2.15rem; }
   .project-workspace-identity { gap: .5rem; }

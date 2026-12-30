@@ -78,5 +78,9 @@
 
 /* The edge of every field that has one. */
 input:not([type="checkbox"], [type="radio"]), select, textarea { border-color: var(--look-edge); }
+/* For a finger. Not the field below a terminal: it would take a row from it. */
+@media (max-width: 767px), (pointer: coarse) {
+  :is(dialog, .window, .m2-panel, .ticket-board) :is(input:not([type="checkbox"], [type="radio"]), select, textarea) { min-height: 44px; }
+}
 input[type="checkbox"], input[type="radio"] { accent-color: var(--m2-green); }
 ::placeholder { color: var(--m2-muted); opacity: 1; }

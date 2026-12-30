@@ -113,6 +113,12 @@ describe("rules that need every name", () => {
   it("gives every kind of field an edge that can be seen", () => {
     for (const kind of ['input:not([type="checkbox"], [type="radio"])', "select", "textarea"]) expect(look).toMatch(new RegExp(`(^|[\\n,] ?)${kind.replace(/[[\]().*]/g, "\\$&")}(,[^{}]*)? \\{ border-color: var\\(--look-edge\\); \\}`));
   });
+  it("makes the fields of windows and of the board high enough for a finger, and not those beside a terminal", () => {
+    const [, media] = look.match(/@media \(max-width: 767px\), \(pointer: coarse\) \{\s*([^{}]*\{[^{}]*\})/)!;
+    expect(media).toMatch(/^:is\(dialog, \.window, \.m2-panel, \.ticket-board\) :is\(input:not\(\[type="checkbox"\], \[type="radio"\]\), select, textarea\) \{ min-height: 44px; \}$/);
+    const board = files.find(file => file.name === "components/project-workspace.css")!.lines.join("\n");
+    for (const rule of [".project-workspace-tabs button {", "  .project-header-action {"]) expect(board.slice(board.lastIndexOf(rule)).split("}")[0], rule).toContain("min-height: 2.75rem;");
+  });
   it("keeps the buttons around a terminal small, so that it loses no row", () => {
     expect(terminal).toMatch(/className="small-buttons [^"]*"\s+style=\{\{ background: "var\(--terminal-ground\)"/);
     expect(look).toMatch(/\.small-buttons \{ --button-text: 400 11px\/1\.5 [^;]+; --button-room: 5px 10px; --button-corner: 6px; --button-edge: 1px; \}/);
