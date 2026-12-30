@@ -17,10 +17,11 @@ import {
   killTmuxSession,
   readAndClearExitCode,
   takeTmuxEnd,
+  tmuxNotRun,
   tmuxRunName,
   tmuxSessionName,
 } from './tmux.js';
-import { couldNotStart, mayHaveStarted, NOT_SHOWN, StartFailed } from './program-state.js';
+import { couldNotStart, mayHaveStarted, NOT_SHOWN, StartFailed, startFaultOf } from './program-state.js';
 import { runMark } from './protocol/terminal-screen.js';
 import { shellEnvironment } from './update-options.js';
 import { applyTerminalColorEnv } from './xterm-theme.js';
@@ -475,7 +476,7 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
       });
     } catch (err) {
       if (this.generations.get(sessionId) !== generation) return;
-      const said = tmuxRefusal(err), gone = await (this.dependencies.endRefusedStart ?? endRefusedStart)(sessionId).catch(() => false);
+      const said = tmuxRefusal(err), gone = tmuxNotRun(err) || await (this.dependencies.endRefusedStart ?? endRefusedStart)(sessionId).catch(() => false);
       if (this.generations.get(sessionId) !== generation) return;
       const wasStopping = generation.stopping;
       this.startsBegun.delete(sessionId);
@@ -484,7 +485,7 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
       this.lastSizes.delete(sessionId);
       console.error(`[ProcessRunner] Failed to create tmux session: ${said}`);
       if (!wasStopping) {
-        if (gone) this.emit('error', sessionId, new StartFailed(couldNotStart(said)));
+        if (gone) this.emit('error', sessionId, new StartFailed(couldNotStart(said), startFaultOf(err)));
         else this.emit('outOfReach', sessionId, mayHaveStarted(said));
       }
       return;
@@ -666,7 +667,7 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
       this.generations.delete(sessionId);
       this.runtimes.delete(sessionId);
       console.error(`[ProcessRunner] Failed to spawn process:`, err);
-      this.emit('error', sessionId, new StartFailed(couldNotStart(err instanceof Error ? err.message : String(err))));
+      this.emit('error', sessionId, new StartFailed(couldNotStart(err instanceof Error ? err.message : String(err)), startFaultOf(err)));
       return;
     }
 

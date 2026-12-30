@@ -1149,8 +1149,8 @@ program
       // A parent that died while this bridge was down gets the same
       // parent-children escalation the live exit path runs. Settle first so
       // a session marked error without a reason still reports a failure.
-      onSessionDead: async (session) => {
-        await failureMonitor?.settle(session.id, { kind: 'error', message: session.errorReason ?? session.lastError });
+      onSessionDead: async (session, startFailed) => {
+        await failureMonitor?.settle(session.id, { kind: 'error', message: session.errorReason ?? session.lastError, startFailed });
         await coordination.onSessionExit(session.id, session);
       },
     });

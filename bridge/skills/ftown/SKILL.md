@@ -272,11 +272,14 @@ child is expanded in the sidebar once per transition so its card is visible.
 The bridge records a block (`usage_limit`, `rate_limit`, `auth`, `crashed`,
 or `exited`, plus `resetAt` when the screen names a time) and sends the
 parent one waking escalation per transition. The mail names the reason,
-reset time, last screen lines, worktree, linked PR, and plan item. The
+reset time, last screen lines, worktree, linked PR, and plan item. If the
+program could not be started at all, the reason is `crashed` and a line
+`start: could not start` follows, with the cause when ftown knows it. The
 board row and the dashboard Overview show a blocked badge with that reason
 and reset time. That badge is the bridge's detection. It is separate from
 a card you set to `blocked` with `ftown status set`. A session with no
-parent raises a human attention item titled `Session blocked` instead of
+parent raises a human attention item titled `Session blocked`, or
+`Could not start`, instead of
 mail. The same transition is not mailed twice. `ftown sessions create` waits a few
 seconds for the child to stay running. If it errors, exits, or becomes
 blocked during that wait, the command exits non-zero and prints the reason.
