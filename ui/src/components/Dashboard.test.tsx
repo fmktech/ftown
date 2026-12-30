@@ -3257,6 +3257,20 @@ describe("the map as the page: nobody loses the way", () => {
     const unlock = screen.getByRole("button", { name: "Unlock with passkey" }); fireEvent.pointerDown(unlock); fireEvent.click(unlock); expect(connect).toHaveBeenCalledOnce();
     await arrive(); expect(covered()).toBe(false); expect(screen.getByTestId("terminal").textContent).toBe("late");
   });
+  const GONE = "Boss is no longer in the list.";
+  it.each([["wide", "refused"], ["mobile", "refused"], ["wide", "away"], ["mobile", "away"]] as const)("%s: an agent that Remove did not take away is not told as gone: %s", async (layout, how) => {
+    useLayout(layout); const view = await start(), before = state.sessions; fireEvent.click(screen.getByRole("button", { name: /^Boss, / })); await opened();
+    // The page takes the agent out at once when its computer is there. Else it stays.
+    state.removeSession.mockImplementationOnce(() => { if (how === "refused") state.sessions = before.filter(row => row.id !== "boss"); });
+    fireEvent.click(within(screen.getByTestId("terminal-header")).getByRole("button", { name: /More|actions/i })); fireEvent.click(await screen.findByRole("menuitem", { name: "Remove" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Remove session" })); expect(state.removeSession).toHaveBeenCalledOnce();
+    await waitFor(() => expect(covered()).toBe(true));
+    const again = async () => { await act(async () => { view.rerender(cloneElement(view.shown)); }); };
+    if (how === "refused") { expect(screen.getByText(GONE)).toBeTruthy(); state.sessions = before; await again(); }
+    expect(screen.queryByText(GONE)).toBeNull(); expect(await screen.findByRole("button", { name: /^Boss, / }, { timeout: 10_000 })).toBeTruthy();
+    // Later, on the map, it is taken away by somebody else: nothing old comes up again.
+    state.sessions = before.filter(row => row.id !== "boss"); await again(); expect(screen.queryByText(GONE)).toBeNull();
+  });
   it("letters typed on when the open agent goes are no commands of the map, until the line is closed", async () => {
     useLayout("wide"); vi.mocked(window.requestAnimationFrame).mockImplementation(run => { queueMicrotask(() => run(0)); return 1; });
     const view = await start(); fireEvent.click(screen.getByRole("button", { name: /^Boss, / })); state.sessions = [session("other", "Other")];
