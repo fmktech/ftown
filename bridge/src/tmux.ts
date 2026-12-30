@@ -1,5 +1,5 @@
 import { execFile, execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { homedir } from './home.js';
 import { join } from 'node:path';
@@ -174,10 +174,19 @@ export async function createTmuxSession(options: CreateTmuxSessionOptions): Prom
   args.push(`exec /bin/sh -c ${shellQuote(stayBehind(name))} ftown ${sessionShellCommandLine(shell, inner)}`);
   if (options.run) args.push(';', 'set-option', '-t', name, RUN_OPTION, options.run);
 
-  await execFileAsync('tmux', args, { env: options.env });
+  for (let tries = 1; ; tries++) {
+    try { await execFileAsync('tmux', args, { env: options.env }); break; }
+    catch (error) {
+      // The server ends with its last session, which may be the one that was replaced above, and this call can still meet it. The next one starts a
+      // new server. A session takes its environment away first, so while that is there no program has begun.
+      const { stderr } = error as { stderr?: unknown };
+      if (tries === START_TRIES || !/^server exited( unexpectedly)?$/m.test(String(stderr)) || !existsSync(envFile)) throw error;
+    }
+  }
   invalidateTmuxSessionCache(options.sessionId);
 }
 
+const START_TRIES = 5;
 const RUN_OPTION = '@ftown_run', END_OPTION = '@ftown_end';
 
 /**

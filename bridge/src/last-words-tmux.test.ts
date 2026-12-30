@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -179,6 +180,46 @@ test('without a tmux that can be called, or after the end of the whole group, a 
   const c = bridge(); c.run('sleep 0.2; kill 0; sleep 30');
   assert.equal((await c.ended()).length, 1);
   assert.equal(sessions(), '');
+});
+
+test('a start that a real tmux sends to a server that is just ending gets its program from the next server', options, async t => {
+  const { bridge, root, sessions } = await tmuxOfItsOwn(t), place = join(root, `tmux-${process.getuid!()}`), b = bridge();
+  await mkdir(place, { mode: 0o700 });
+  // As a server at its end: it takes the call and is gone. The first call ends the session before, the second one is the start.
+  let calls = 0;
+  const ending = createServer(call => { call.on('error', () => {}); if (++calls === 2) ending.close(); call.destroy(); });
+  await new Promise<void>(listening => ending.listen(join(place, 'ftown'), listening));
+  b.run('echo the last sentence; exit 3');
+  assert.deepEqual(await b.ended(), ['Process exited with code 3']); assert.deepEqual(await b.lines(), ['the last sentence']);
+  assert.equal(calls, 2); assert.equal(sessions(), '');
+});
+
+/** A bridge whose tmux answers the first starts of a session by itself. `asked` counts all starts of a session, `started` those of the program. */
+async function tmuxThatAnswers(t: TestContext, answers: number, answer: (id: string) => string) {
+  const own = await tmuxOfItsOwn(t), { root } = own, tmux = execFileSync('/bin/sh', ['-c', 'command -v tmux'], { encoding: 'utf8' }).trim();
+  const lines = (file: string) => { try { return readFileSync(join(root, file), 'utf8').trim().split('\n').length; } catch { return 0; } };
+  await writeFile(join(root, 'tmux'), `#!/bin/sh\ncase "$*" in *new-session*) echo asked >> '${root}/asked'; [ "$(wc -l < '${root}/asked')" -gt ${answers} ] || { ${answer(own.id)}; exit 1; } ;; esac\nexec '${tmux}' "$@"\n`, { mode: 0o755 });
+  const b = own.bridge({ createTmuxSession: o => createTmuxSession({ ...o, env: { ...o.env, PATH: `${root}:${o.env.PATH}` } }) });
+  t.after(() => rm(join(tmpdir(), `ftown-env-${own.id}`), { force: true })); // Stays when no program was started.
+  b.run(`echo started >> '${root}/started'; echo the last sentence; exit 3`); await b.ended();
+  return { ...own, b, asked: () => lines('asked'), started: () => lines('started') };
+}
+
+for (const [answers, words] of [[1, 'server exited unexpectedly'], [3, 'server exited']] as const)
+  test(`a session that meets the end of the tmux server is started again, and its program only once: ${answers} times "${words}"`, options, async t => {
+    const { b, asked, started } = await tmuxThatAnswers(t, answers, () => `echo '${words}' >&2`);
+    assert.deepEqual(b.ends, ['Process exited with code 3']); assert.deepEqual(await b.lines(), ['the last sentence']);
+    assert.deepEqual([asked(), started()], [answers + 1, 1]);
+  });
+
+for (const [why, answers, answer, words, times] of [
+  ['another error', 1, () => "echo 'no space for new pane' >&2", /no space for new pane/, 1],
+  // The first thing that a session does is to take away the file with its environment.
+  ['an end when its program may have begun', 1, (id: string) => `rm -- '${tmpdir()}/ftown-env-${id}'; echo 'server exited unexpectedly' >&2`, /server exited unexpectedly/, 1],
+  ['an end that comes every time', 100, () => "echo 'server exited unexpectedly' >&2", /server exited unexpectedly/, 5],
+] as const) test(`a session is not started again for ever or by mistake: ${why}`, options, async t => {
+  const { b, asked, started } = await tmuxThatAnswers(t, answers, answer);
+  assert.equal(b.ends.length, 1); assert.match(b.ends[0], words); assert.deepEqual([asked(), started()], [times, 0]);
 });
 
 test('Ctrl-Z does not stop a program that is not in a shell with jobs, Ctrl-C ends it', options, async t => {
