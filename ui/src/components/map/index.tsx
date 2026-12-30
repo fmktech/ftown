@@ -3,7 +3,7 @@
 import { Component, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { DashboardController } from "@/hooks/dashboard/useDashboardController";
 import type { MapFaceProps } from "@/hooks/dashboard/useMapView";
-import { otherPlace, type Place } from "@/hooks/dashboard/sides";
+import { besides, nextPlace, placesOf, type Place } from "@/hooks/dashboard/sides";
 import type { BoardStart } from "@/hooks/useProjectDirectory";
 import { acts } from "@/lib/person";
 import { stringSetCodec, usePersistentState } from "@/lib/use-persistent-state";
@@ -60,15 +60,15 @@ function WholeMap({ c, view, hidden, inbox }: MapFaceProps) {
   const reviews = useReviews(c, store), known = useMemo(() => new Set([...seen, ...reviews.away]), [seen, reviews.away]);
   const { model, colors, tileOf } = useMapModel(c, unfolded, known, () => surface.current?.isMoving() ?? false, hidden, `${store}:colors`, glance);
   // Finished news was seen once its agent or the inbox was open. What left the inbox is forgotten.
-  const { inbox: entries, inboxOpen } = c, besideId = c.pair ? c.sides.ids[otherPlace(c.sides.active)] : null, looked = inboxOpen ? "all" : hidden ? selectedSessionId : null;
+  const { inbox: entries, inboxOpen } = c, besideIds = useMemo(() => c.pair ? besides(c.sides).map(place => c.sides.ids[place]) : [], [c.pair, c.sides]), looked = inboxOpen ? "all" : hidden ? selectedSessionId : null;
   useEffect(() => {
     if (!looked) return;
     const open = entries.map(entry => [inboxItemKey(entry), entry.session.id] as const);
     setSeen(before => {
-      const next = new Set(open.filter(([key, id]) => before.has(key) || looked === "all" || id === looked || id === besideId).map(([key]) => key));
+      const next = new Set(open.filter(([key, id]) => before.has(key) || looked === "all" || id === looked || besideIds.includes(id)).map(([key]) => key));
       return next.size === before.size && [...next].every(key => before.has(key)) ? before : next;
     });
-  }, [looked, besideId, entries, setSeen]);
+  }, [looked, besideIds, entries, setSeen]);
   const { setCount } = view, count = model.waiting.question.length + model.waiting.review.length + model.waiting.stuck.length;
   useEffect(() => setCount(count), [count, setCount]);
 
@@ -99,7 +99,7 @@ function WholeMap({ c, view, hidden, inbox }: MapFaceProps) {
   useEffect(() => {
     if (!late || !lateThere) return;
     setLate(null);
-    if (acts() === late.asked && performance.now() - lateSince.current < PARTNER_WAIT_MS && !now.current.c.sides.ids[otherPlace(now.current.c.sides.active)]) besideLater(late.id); else offerIt(late.id);
+    if (acts() === late.asked && performance.now() - lateSince.current < PARTNER_WAIT_MS && !besides(now.current.c.sides).length) besideLater(late.id); else offerIt(late.id);
   }, [late, lateThere, besideLater, offerIt]);
   useEffect(() => { if (hidden && selectedSessionId) standing(selectedSessionId, c.pair ? c.sides.ids as readonly [string, string] : null); }, [hidden, selectedSessionId, c.pair, c.sides.ids, standing]);
   const { atMap, toMap, offer, dismissOffer } = view, offered = offer && c.sessions.find(session => session.id === offer);
@@ -118,6 +118,7 @@ function WholeMap({ c, view, hidden, inbox }: MapFaceProps) {
   const { asked: askedFor, active } = c.sides;
   /** The frame of a side that has the keyboard only until its terminal is there. A review puts it on the frame too, and there it stays. */
   const held = useRef<HTMLElement | null>(null);
+  const inAnother = useCallback((place: Place, at: Element | null) => now.current.c.both.some((side, other) => other !== place && !!side.workspaceFocusRef.current?.contains(at)), []);
   const keyboardTo = useCallback((place: Place) => {
     const side = now.current.c.both[place], stage = side.workspaceFocusRef.current, before = side.keyboardAt.current;
     const inside = () => !!stage?.contains(document.activeElement) && document.activeElement !== stage;
@@ -125,18 +126,18 @@ function WholeMap({ c, view, hidden, inbox }: MapFaceProps) {
     if (!inside()) side.terminalRef.current?.focus();
     if (!inside()) stage?.querySelector<HTMLElement>("[data-wait], [role=tab][aria-selected=true]")?.focus();
     // Whatever happens, it is not in the other terminal.
-    if (!inside() && now.current.c.both[otherPlace(place)].workspaceFocusRef.current?.contains(document.activeElement)) { stage?.focus(); held.current = stage; }
+    if (!inside() && inAnother(place, document.activeElement)) { stage?.focus(); held.current = stage; }
   }, []);
   // At once: the next letter is meant for the agent that was asked for.
   useLayoutEffect(() => {
-    if (hidden && askedFor && now.current.c.both[otherPlace(active)].workspaceFocusRef.current?.contains(document.activeElement)) keyboardTo(active);
+    if (hidden && askedFor && inAnother(active, document.activeElement)) keyboardTo(active);
   }, [hidden, askedFor, active, keyboardTo]);
   useEffect(() => {
     if (!hidden || !askedFor || !isDesktop) return;
     const frame = requestAnimationFrame(() => {
       const at = document.activeElement;
       // In the other side it is only left over: Safari puts it on the frame around a clicked button, and a closed dialog gives it back there.
-      const leftOver = now.current.c.both[otherPlace(now.current.c.sides.active)].workspaceFocusRef.current?.contains(at);
+      const leftOver = inAnother(now.current.c.sides.active, at);
       if (!at || leftOver || at === document.body || at === held.current || (at.closest(".m2") && !at.closest('input, textarea, [role="dialog"], [data-wait]'))) keyboardTo(now.current.c.sides.active);
       held.current = null;
     });
@@ -157,12 +158,12 @@ function WholeMap({ c, view, hidden, inbox }: MapFaceProps) {
       if (!isSideKey(event) || document.querySelector('dialog[open], [aria-modal="true"], [role="menu"]')) return;
       // Before the terminal: it is no key for its program.
       event.preventDefault(); event.stopPropagation();
-      if (!event.repeat) { c.setGone(null); c.goToSide(c.pair ? otherPlace(c.sides.active) : c.sides.active); }
+      if (!event.repeat) { c.setGone(null); c.goToSide(c.pair ? nextPlace(c.sides) : c.sides.active); }
     };
     // A click into an agent's page moves the keyboard there, and the browser tells only that this page has lost it.
     const away = () => requestAnimationFrame(() => {
       const at = document.activeElement, { c } = now.current;
-      if (at instanceof HTMLIFrameElement) for (const place of [0, 1] as const) if (c.both[place].workspaceFocusRef.current?.contains(at)) c.focusSide(place, at);
+      if (at instanceof HTMLIFrameElement) for (const place of placesOf(c.sides)) if (c.both[place].workspaceFocusRef.current?.contains(at)) c.focusSide(place, at);
     });
     window.addEventListener("keydown", press, true); window.addEventListener("blur", away);
     return () => { window.removeEventListener("keydown", press, true); window.removeEventListener("blur", away); };
@@ -220,7 +221,7 @@ function WholeMap({ c, view, hidden, inbox }: MapFaceProps) {
     setFrame({ bar: bars.map(live => now => net(<LiveBar live={live} now={now} />)), band: bands.map(live => net(<LiveBand live={live} />)), wait: net(<WaitPlace live={bars[1]} left={waited} />) });
     return () => setFrame(undefined);
   }, [bars, bands, setFrame, turnOff]);
-  const others = (["question", "review", "stuck"] as const).reduce((sum, kind) => sum + model.waiting[kind].filter(id => id !== selectedSessionId && id !== besideId).length, 0);
+  const others = (["question", "review", "stuck"] as const).reduce((sum, kind) => sum + model.waiting[kind].filter(id => id !== selectedSessionId && !besideIds.includes(id)).length, 0);
   useLayoutEffect(() => {
     for (const place of [0, 1] as const) {
       const id = c.sides.ids[place], side = c.both[place], tile = id ? tileOf(id) : undefined, own = side.sessionActionProps, first = c.pair ? place === 0 : place === active;
