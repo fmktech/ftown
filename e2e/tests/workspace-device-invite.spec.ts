@@ -1,23 +1,24 @@
 import { expect } from "@playwright/test";
 import { randomUUID } from "node:crypto";
+import { mapOf, openSecurity } from "../helpers/app";
 import { test } from "../helpers/fixtures";
 import { virtualAuthenticator, isolateClientSource } from "../helpers/passkey";
-import { loginWorkspace, ownerCommand } from "../helpers/pq-workspace";
+import { chooseFace, loginWorkspace, ownerCommand } from "../helpers/pq-workspace";
 
 test.use({ trace: "off", screenshot: "off", video: "off" });
 
-type Roster = { head: string; members: { id: string; role: string; label: string; account?: string }[] };
+type Roster = { workspaceId: string; head: string; members: { id: string; role: string; label: string; account?: string }[] };
 
-test("an authorized browser approves a scanned phone invitation and both devices appear in the signed access map", async ({ page, browser }) => {
+for (const face of ["classic", "map"] as const) test(`an authorized browser approves a scanned phone invitation and both devices appear in the signed access map (${face})`, async ({ page, browser }) => {
   test.setTimeout(180_000);
   const operator = "Laptop " + randomUUID();
   const phone = "Phone " + randomUUID();
   const snapshot = () => ownerCommand<Roster>("workspace", "status");
   const mobile = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
   try {
-    await loginWorkspace(page, { face: "classic", browserLabel: operator });
+    await loginWorkspace(page, { face, browserLabel: operator });
     const device = (await snapshot()).members.find(m => m.role === "pq-browser" && m.label === operator)!;
-    await page.getByRole("button", { name: "Open security", exact: true }).click();
+    await openSecurity(page, face);
     await page.getByRole("button", { name: "Add device", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "Add a device" });
     const create = dialog.getByRole("button", { name: "Create invitation" });
@@ -38,6 +39,8 @@ test("an authorized browser approves a scanned phone invitation and both devices
     const [passkey] = await (await virtualAuthenticator(page)).credentials();
     await authenticator.addCredential(passkey);
     const entry = await target.goto("/");
+    // A new phone has chosen nothing, and gets the map.
+    if (face === "classic") await chooseFace(target, (await snapshot()).workspaceId, face);
     expect(entry?.headers()["permissions-policy"]).toBe("camera=(self), microphone=(), geolocation=()");
     const other = await target.request.get("/workspace/manifest.json");
     expect(other.headers()["permissions-policy"]).toBe("camera=(), microphone=(), geolocation=()");
@@ -89,8 +92,8 @@ test("an authorized browser approves a scanned phone invitation and both devices
     await expect(operatorMap.getByText(phone, { exact: true })).toBeVisible({ timeout: 15_000 });
     await mobile.setOffline(false);
     await target.getByRole("button", { name: "Unlock with passkey" }).click();
-    await target.getByRole("button", { name: "Open navigation menu" }).click();
-    await target.getByRole("button", { name: "Open security", exact: true }).click();
+    if (face === "map") await expect(mapOf(target)).toBeVisible({ timeout: 30_000 });
+    await openSecurity(target, face, true);
     const map = target.getByRole("region", { name: "Browser and computer access map" });
     await expect(map.getByText(operator, { exact: true })).toBeVisible();
     await expect(map.getByText(phone, { exact: true })).toBeVisible();

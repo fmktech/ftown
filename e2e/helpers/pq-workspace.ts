@@ -75,6 +75,10 @@ async function enroll(page: Page, browserLabel: string, credential?: VirtualCred
 export type Face = "classic" | "map" | "never chosen";
 export type WorkspaceLoginOptions = { face: Face; browserLabel?: string; bridge?: keyof typeof labels };
 
+/** As if the person of this browser had chosen that page before. For a test that enrolls its browser itself: before it unlocks. */
+export const chooseFace = (page: Page, workspaceId: string, face: "classic" | "map") =>
+  page.evaluate(([key, word]) => localStorage.setItem(key, word), [`ftown:map2:${workspaceId}`, face === "map" ? "true" : "false"]);
+
 /** Enroll a fresh browser through the product UI, then open its real PQ bridge connections. */
 export async function loginWorkspace(
   page: Page,
@@ -93,7 +97,7 @@ export async function loginWorkspace(
   if (!reusePage || page.url().split("?")[0] !== entry) await page.goto(entry);
   if (options.face === "classic" || options.face === "map") {
     const { workspaceId } = await ownerCommand<{ workspaceId: string }>("workspace", "status");
-    await page.evaluate(([key, word]) => localStorage.setItem(key, word), [`ftown:map2:${workspaceId}`, options.face === "map" ? "true" : "false"]);
+    await chooseFace(page, workspaceId, options.face);
   }
   if (!enrolled.has(page.context())) {
     await expect(page.getByRole("heading", { name: "Your workspaces", exact: true })).toBeVisible();

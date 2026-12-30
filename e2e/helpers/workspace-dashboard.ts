@@ -26,6 +26,8 @@ export async function withWorkspaceBridges(run: (fixture: {
   writer: string;
   member: string;
   invitation: string;
+  /** The account of the page. */
+  workspaceId: string;
   approveBrowser(code: string): Promise<void>;
   stopMember(): Promise<void>;
   startMember(): Promise<void>;
@@ -109,6 +111,7 @@ export async function withWorkspaceBridges(run: (fixture: {
       writer: writer.label,
       member: member.label,
       invitation: browser.url,
+      workspaceId: JSON.parse(await writer.command("workspace", "status")).workspaceId,
       sessionNames: () => Promise.all([writer, member].map(async owner => {
         const list: { sessions: { name: string }[] } = JSON.parse(await owner.command("sessions", "list"));
         return list.sessions.map(session => session.name);
