@@ -11,6 +11,7 @@ import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import test from 'node:test';
+import { endTmuxServer } from '../../scripts/test-env/tmux-server.mjs';
 
 const execute = promisify(execFile);
 const pendingTransfer = new Set(['connecting', 'copying', 'verifying', 'installing']);
@@ -88,9 +89,7 @@ test('two real workspace bridges cold-reconnect and keep application traffic on 
   t.after(async () => {
     await Promise.allSettled(processes.map(stopProcess));
     if (!passed) for (const started of processes) t.diagnostic(started.output);
-    await Promise.all(peers.map(peer => execute('tmux', ['-L', 'ftown', 'kill-server'], {
-      env: peer.env, timeout: 3000,
-    }).catch(() => {})));
+    for (const peer of peers) endTmuxServer(peer.env.TMUX_TMPDIR);
     account.closeAllConnections();
     relay.closeAllConnections();
     await Promise.all([stopServer(account), stopServer(relay)]);

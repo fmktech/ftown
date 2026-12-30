@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { ftownTmuxServers, inContainer, isTmuxAvailable, lookForTmuxPrograms, lookUntilSure, serversInPs, tmuxProgramState } from './tmux.js';
+import { endTmuxServer } from '../../scripts/test-env/tmux-server.mjs';
 
 const uid = process.getuid?.() ?? 0, windows = process.platform === 'win32' ? 'POSIX only' : false;
 const server = (pid: number, user = uid, name = 'tmux') => `${String(pid).padStart(7)} ${user} ${name} -L ftown -f /home/me/my files/tmux.conf new-session -d -s ftown-other -c /work\n`;
@@ -88,7 +89,7 @@ test('real tmux: there, gone, a server without its socket, and a second one besi
   start('two');
   assert.equal(pids.length, 2);
   assert.equal(await now('one'), 'unknown', 'only the second server answers');
-  tmux('kill-server');
+  endTmuxServer(root);
   assert.equal(await now('one'), 'unknown', 'the second has ended, the first lives');
   // The first one's socket is back, but at the place of another ftown.
   if (process.platform === 'linux') {
