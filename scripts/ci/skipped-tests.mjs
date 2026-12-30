@@ -14,8 +14,11 @@ export default async function* reporter(source) {
   for await (const { type, data } of source) {
     if (type !== 'test:pass' && type !== 'test:fail') continue;
     tests++;
-    if (data.skip === undefined || data.skip === false) continue;
-    yield JSON.stringify({ file: relative(root, data.file ?? '').split(sep).join('/'), name: data.name, why: typeof data.skip === 'string' ? data.skip : '' }) + '\n';
+    const set = value => value !== undefined && value !== false;
+    if (!set(data.skip) && !set(data.todo)) continue;
+    // A test marked todo may even fail, and the run stays green.
+    const why = set(data.skip) ? (typeof data.skip === 'string' ? data.skip : '') : typeof data.todo === 'string' && data.todo ? `todo: ${data.todo}` : 'todo';
+    yield JSON.stringify({ file: relative(root, data.file ?? '').split(sep).join('/'), name: data.name, why }) + '\n';
   }
   // Without this line the run has not come to its end.
   yield JSON.stringify({ tests }) + '\n';

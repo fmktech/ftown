@@ -58,6 +58,13 @@ test('a skipped group is one, and a third test of the same name is seen', t => {
   assert.match(output, /not on the list: bridge\/src\/a\.test\.ts \| twin$/m);
 });
 
+test('a test marked todo counts as skipped, as it may fail without making the run red', t => {
+  const { status, output } = run(t, { source: tests + `test('later', { todo: true }, () => { throw new Error('no'); }); test('soon', { todo: 'when it is built' }, () => {});` });
+  assert.equal(status, 1, output);
+  assert.match(output, /not on the list: bridge\/src\/a\.test\.ts \| later \(todo\)$/m);
+  assert.match(output, /not on the list: bridge\/src\/a\.test\.ts \| soon \(todo: when it is built\)$/m);
+});
+
 test('a test of the same name in another file is not covered by the list', t => {
   const { status, output } = run(t, { source: tests.replace(`{ skip: 'fish is not installed' }, `, ''), second: `import { test } from 'node:test'; test('needs fish', { skip: true }, () => {});` });
   assert.equal(status, 1, output);

@@ -20,7 +20,7 @@ On a runner, `scripts/ci/image-mirror.sh` gives Docker a second source for the i
 
 ## Skipped tests
 
-A test that is skipped does not make a run red, so one that no longer runs by mistake would be seen by nobody. The three jobs that run all tests of the bridge therefore start them with `scripts/ci/bridge-tests.sh <job>`. It compares the skipped tests with `scripts/ci/skipped/linux.txt` (`unit-tests`), `macos.txt` or `minimal.txt` (`unit-minimal`), by file and name. A skipped test that is not on the list is red: either something is missing in the job, or the test needs a line there, under its reason. A test on the list that runs again is only a hint, and its line can go.
+A test that is skipped does not make a run red, so one that no longer runs by mistake would be seen by nobody. The same goes for one marked `todo`, which may even fail. The three jobs that run all tests of the bridge therefore start them with `scripts/ci/bridge-tests.sh <job>`. It compares the skipped tests with `scripts/ci/skipped/linux.txt` (`unit-tests`), `macos.txt` or `minimal.txt` (`unit-minimal`), by file and name. A skipped test that is not on the list is red: either something is missing in the job, or the test needs a line there, under its reason. A test on the list that runs again is only a hint, and its line can go.
 
 ## macOS and stacks of pull requests
 
