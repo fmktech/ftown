@@ -53,4 +53,9 @@ const sum = file => { try { return createHash("sha256").update(read(file)).diges
 const needed = [...new Set([...html.matchAll(/_next\/(static\/(?:chunks|css)\/[^"'?\\\s]+\.(?:js|css))/g)].map(found => found[1]).concat(map))];
 const missing = needed.filter(file => !listed.has(file)), other = [...listed].filter(([file, hash]) => sum(file) !== hash).map(([file]) => file);
 say(needed.length > map.length && !missing.length && !other.length, missing.length ? `the page's list of its files misses ${missing.join(", ")}` : other.length ? `the page's list has another SHA-256 than the file: ${other.join(", ")}` : `the page lists its ${listed.size} files with the right SHA-256`);
+/** What the worker saves so that the map opens without internet: all that its import loads and nothing else. */
+const extra = (/<meta name="ftown-workspace-map" content="([^"]*)"/.exec(html)?.[1] ?? "").split(" ").filter(Boolean).map(name => `static/${name}`);
+const loadable = Object.entries(JSON.parse(readFileSync(join(dir, "react-loadable-manifest.json"), "utf8"))).filter(([name]) => name.endsWith(" -> @/components/map")).flatMap(([, part]) => part.files);
+const lost = [...new Set([...loadable, ...map])].filter(file => !extra.includes(file)), foreign = extra.filter(file => !loadable.includes(file)), unsummed = extra.filter(file => !listed.has(file));
+say(extra.length > 0 && !lost.length && !foreign.length && !unsummed.length, `the page names ${extra.length} files of the map to save${lost.length ? `, but not ${lost.join(", ")}` : ""}${foreign.length ? `, and wrongly ${foreign.join(", ")}` : ""}${unsummed.length ? `, without a SHA-256: ${unsummed.join(", ")}` : ""}`);
 process.exitCode = wrong ? 1 : 0;

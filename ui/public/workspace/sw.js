@@ -79,7 +79,7 @@ async function cacheShell() {
   if (!build || !/^[a-zA-Z0-9._-]{1,100}$/.test(build)) throw new Error('Invalid workspace build');
   const cache = await caches.open(cacheName);
   // The browser also brings a newer version of this file to a page of an older build. That page is saved already, and is gone from the host.
-  if (await cache.match(shell)) return;
+  if (await cache.match(shell)) return '';
   const response = await fetch(request(shell));
   if (!response.ok || !response.headers.get('content-type')?.startsWith('text/html')) throw new Error('Workspace shell unavailable');
   const html = await response.clone().text();
@@ -117,10 +117,26 @@ async function cacheShell() {
         if (later) await cache.put(url, later);
       }
     } catch { /* The page loads and saves them again when it needs them. */ }
+    return html;
   } catch (error) {
     await caches.delete(cacheName);
     throw error;
   }
+}
+/**
+ * The map is the first page, but the HTML does not name its files. So that it also opens at a first start without internet, they are saved
+ * after the page: an extra with a limit, whose failure or slowness neither spoils the saved page nor holds up the new version.
+ */
+async function saveMap(html) {
+  try {
+    const { files, ending } = listOf(html), cache = await caches.open(cacheName), signal = AbortSignal.timeout(5000);
+    for (const name of (/<meta name="ftown-workspace-map" content="([^"]*)"/.exec(html)?.[1] ?? '').split(' ').slice(0, 20)) {
+      const path = statics + name, sum = files.get(path), url = origin + path + ending;
+      if (!sum || await cache.match(url)) continue;
+      const response = await fetch(request(url, 'default'), { signal, priority: 'low' }), bytes = await response.arrayBuffer();
+      if (response.ok && await sumOf(bytes) === sum) await cache.put(url, new Response(bytes, { headers: { 'content-type': response.headers.get('content-type') ?? '' } }));
+    }
+  } catch { /* The page saves them when it has loaded them itself. */ }
 }
 
 /** The page is the same one with the gateway selected or, from a notification, with a session to open. */
@@ -165,7 +181,7 @@ async function openFile(req, url) {
   return await (await caches.open(cacheName)).match(req.url) ?? await unchanged(req.url, lists.get(url.search)?.get(url.pathname), [cacheName]) ?? fetch(req);
 }
 
-self.addEventListener('install', event => event.waitUntil(cacheShell().then(() => self.skipWaiting())));
+self.addEventListener('install', event => event.waitUntil(cacheShell().then(saveMap).then(() => self.skipWaiting())));
 self.addEventListener('activate', event => event.waitUntil((async () => {
   for (const name of await caches.keys()) {
     if (name.startsWith(stores) && name !== cacheName) await caches.delete(name);
