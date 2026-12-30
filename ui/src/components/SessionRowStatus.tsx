@@ -4,7 +4,7 @@ import { isWithParentNotice } from "@/lib/hook-events";
 import { StatusDot } from "@/lib/StatusDot";
 import type { OfflineBridge } from "@/lib/session-reachability";
 import type { Session, SessionCard } from "@/types";
-import { blockResetClock, blockReasonLabel } from "./SessionBlockBadge";
+import { blockResetClock, blockText } from "./SessionBlockBadge";
 import { cardStateLabel, cardStateStyle } from "./SessionCardChip";
 import { SessionStateIndicator } from "./SessionStateIndicator";
 
@@ -46,9 +46,9 @@ export function sessionRowStatus(session: Session, activity?: SessionActivity, o
   }
   if (block) {
     const reset = blockResetClock(block);
-    return { icon: <Glyph label={`Blocked: ${blockReasonLabel(block.reason)}`}>!</Glyph>, color: AMBER, waits: true,
+    return { icon: <Glyph label={`Blocked: ${blockText(block)}`}>!</Glyph>, color: AMBER, waits: true,
       // The reset time matters most and a narrow sidebar has about 17 characters; the icon names the kind of limit.
-      text: reset ? `Limit until ${reset}` : BLOCK_TEXT[block.reason], spoken: !reset };
+      text: reset ? `Limit until ${reset}` : block.start ? "Could not start" : BLOCK_TEXT[block.reason], spoken: !reset };
   }
   if (status === "error") return { icon: live, text: card?.state === "failed" ? card.headline : "Error", color: RED, spoken: card?.state !== "failed", waits: true };
 

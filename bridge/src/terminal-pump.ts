@@ -3,7 +3,7 @@ import { StartFailed } from './program-state.js';
 import type { ProcessRunner } from './claude-runner.js';
 import type { SessionStore } from './session-store.js';
 import type { TerminalManager } from './terminal-manager.js';
-import type { Session, SessionUsage } from './types.js';
+import type { Session, SessionBlock, SessionUsage } from './types.js';
 
 export type SyntheticStopReason = 'complete' | 'error' | 'stopped';
 
@@ -40,7 +40,7 @@ export interface TerminalPumpDeps {
    * After the status write has been released. Awaited before unregister so a
    * failure notice sees the saved status. Absent callers keep the old cleanup.
    */
-  onLifecycle?: (sessionId: string, event: { kind: 'completed' | 'error'; message?: string; startFailed?: boolean; current: () => boolean }) => Promise<void> | void;
+  onLifecycle?: (sessionId: string, event: { kind: 'completed' | 'error'; message?: string; startFailed?: SessionBlock['start']; current: () => boolean }) => Promise<void> | void;
 }
 
 const FLUSH_INTERVAL_MS = 16;
@@ -439,7 +439,7 @@ export class TerminalPump {
       }
       return this.track((async () => {
         try {
-          await settle(sessionId, { kind: 'error', message: error.message, ...(startFailed ? { startFailed } : {}), current });
+          await settle(sessionId, { kind: 'error', message: error.message, ...(error instanceof StartFailed ? { startFailed: { failed: true as const, ...(error.why && { why: error.why }) } } : {}), current });
         } catch (err) {
           console.error(`[Bridge] Failed to settle session ${sessionId}:`, err instanceof Error ? err.message : err);
         }

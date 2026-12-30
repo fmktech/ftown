@@ -43,6 +43,11 @@ describe("folded managers", () => {
 });
 
 describe("what waits for the person", () => {
+  it("says at an agent that could not start why, not that it crashed", () => {
+    const demo = smallDemo(), agent = demo.sessions.find(item => item.id === "k2")!;
+    agent.block = { reason: "crashed", start: { failed: true, why: "disk_full" }, screenTail: "", detectedAt: agent.updatedAt, transitionKey: "crashed||error" };
+    expect(buildMapModel(demoInput(demo)).tiles.get("k0")!.notes.find(note => note.kind === "stuck")!.text).toBe("Could not start: the disk is full");
+  });
   it("counts questions, reviews and stuck agents, each on its own", () => {
     expect(small().waiting).toEqual({ question: ["k1"], review: ["t2"], stuck: ["k2"] });
   });

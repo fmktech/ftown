@@ -372,3 +372,13 @@ describe('format.ts', () => {
     );
   });
 });
+
+it('the board says that an agent could not start, and why', () => {
+  const row = (start?: { failed: true; why?: 'no_tmux' }) => {
+    const card = makeCard(); card.derived.block = { reason: 'crashed', screenTail: '', detectedAt: '2026-11-13T12:00:00.000Z', transitionKey: 'crashed||error', ...(start && { start }) };
+    return formatBoardRow(card);
+  };
+  assert.match(row({ failed: true, why: 'no_tmux' }), /  blocked crashed, could not start \(tmux is missing\)/);
+  assert.match(row({ failed: true }), /  blocked crashed, could not start(?! \()/);
+  assert.doesNotMatch(row(), /could not start/);
+});

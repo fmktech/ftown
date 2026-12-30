@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
 import { test as plainTest, type TestContext } from 'node:test';
 import { ProcessRunner } from './claude-runner.js';
 import { createFtownSession } from './create-ftown-session.js';
-import { programStateOf, StartFailed, STARTING, UNREACHABLE } from './program-state.js';
-import { SessionFailureMonitor } from './session-block.js';
+import { programStateOf, StartFailed, startFaultOf, STARTING, UNREACHABLE } from './program-state.js';
+import { buildBlockedMail, SessionFailureMonitor } from './session-block.js';
 import { SessionController } from './session-controller.js';
 import { SessionStore } from './session-store.js';
 import { TerminalPump } from './terminal-pump.js';
@@ -25,7 +27,7 @@ async function bench(t: TestContext) {
   for (const kind of ['error', 'log', 'warn'] as const) t.mock.method(console, kind, () => {});
   let clock = 0, says: ProgramState = 'gone';
   const fault: { save?: (status: string) => boolean; start?: boolean; ready?: boolean; wire?: boolean } = {};
-  const notices: string[] = [], mail: string[] = [];
+  const notices: string[] = [], titles: string[] = [], mail: string[] = [];
   const heard = new Set<string>(), terminals = new Set<string>(), shown: string[] = [];
   let broughtBack = true;
   const hook: { asked?: () => void | Promise<void>; published?: () => Promise<void> } = {};
@@ -45,7 +47,7 @@ async function bench(t: TestContext) {
     onOutput: (id, data) => { heard.add(id); monitor.observe(id, data); }, onLifecycle: (id, event) => monitor.settle(id, event) });
   const monitor = new SessionFailureMonitor({ loadSession: id => store.loadSession(id), saveSession: session => store.saveSession(session), publishSession: async () => {},
     withSessionWrite: (id, task) => pump.withSessionWrite(id, task), loadTerminalTail: (id, chars) => store.loadTerminalTail(id, chars), debounceMs: 3_600_000,
-    acceptMail: async (_parent, body) => { mail.push(body.body); return { ok: true }; }, recordAttention: async (_id, input) => { notices.push(input.message); return true; } });
+    acceptMail: async (_parent, body) => { mail.push(body.body); return { ok: true }; }, recordAttention: async (_id, input) => { notices.push(input.message); titles.push(input.title); return true; } });
   pump.attach(runner);
   const created: string[] = [], queued: string[] = [];
   /** Somebody before it in the queue. */
@@ -61,7 +63,7 @@ async function bench(t: TestContext) {
   return {
     /** The monitor looks a moment after output, and only then. */
     look: async () => { for (const id of heard) await monitor.flush(id); heard.clear(); },
-    setBefore: (next: typeof before) => { before = next; }, queued, shown, notices, mail, store, bringBack: (over: boolean) => { broughtBack = over; }, runner, pump, controller, factory, fault, hook, programs, told, stored, dir,
+    setBefore: (next: typeof before) => { before = next; }, queued, shown, notices, titles, mail, store, bringBack: (over: boolean) => { broughtBack = over; }, runner, pump, monitor, controller, factory, fault, hook, programs, told, stored, dir,
     tmux: (state: ProgramState) => { says = state; }, later: (ms: number) => { clock += ms; },
     session: async (id = 's') => (await store.loadSession(id))!, sessions: () => store.listSessions(),
     log: async (id = 's') => { pump.flush(id); return store.loadTerminalTail(id, 1000); },
@@ -77,6 +79,10 @@ test('after a failed start the session is stopped, says why, and Rerun works at 
   assert.deepEqual([session.status, session.errorReason, session.lastError], ['error', words, words]);
   assert.equal(await b.log(), `\r\n${words}\r\n`);
   assert.equal(b.runner.mayHaveProgram('s'), false);
+  assert.deepEqual([session.block?.reason, session.block?.start, session.block?.screenTail], ['crashed', { failed: true }, ''], 'map and list say it');
+  assert.deepEqual([b.notices, b.mail], [[], []], 'who pressed Rerun knows it already');
+  await b.monitor.settle('s', { kind: 'error', message: words });
+  assert.deepEqual([b.notices, b.mail], [[], []], 'nor does a later look at the session tell it');
   b.fault.start = false;
   assert.equal((await b.controller.retry('s')).ok, true);
   assert.deepEqual([(await b.session()).status, (await b.session()).lastError, b.programs.length], ['running', undefined, 1]);
@@ -88,6 +94,7 @@ test('the same for the first start', async t => {
   await assert.rejects(createFtownSession(b.factory, { name: 'new', projectName: 'P', command: 'zsh', shellType: 'shell', workingDir: b.dir }), /no terminal/);
   const [session] = await b.sessions();
   assert.deepEqual([session.status, session.lastError], ['error', 'The program could not be started: no terminal left']);
+  assert.deepEqual([session.block?.start, b.notices, b.mail], [{ failed: true }, [], []]);
   assert.deepEqual([b.queued, session.name], [[session.id], 'renamed meanwhile']);
 });
 
@@ -243,10 +250,10 @@ test('a program that tmux has not begun yet counts, until it has failed', async 
 /** What execFile says about a tmux that refuses. */
 const refused = (stderr: string, code: number | string = 1) => Object.assign(new Error(`Command failed: tmux -L ftown new-session …\n${stderr}`), { stderr, code, cmd: 'tmux' });
 
-for (const [name, error, words] of [
-  ['says why', refused('no space for a terminal\n'), 'The program could not be started: no space for a terminal'],
-  ['says nothing', refused('', 'ENOENT'), 'The program could not be started: tmux gave no reason (ENOENT)'],
-  ['was not asked', Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' }), 'The program could not be started: ENOSPC: no space left on device, write'],
+for (const [name, error, words, why] of [
+  ['says why', refused('no space for a terminal\n'), 'The program could not be started: no space for a terminal', undefined],
+  ['says nothing', refused(''), 'The program could not be started: tmux gave no reason (1)', undefined],
+  ['was not asked', Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' }), 'The program could not be started: ENOSPC: no space left on device, write', 'disk_full'],
 ] as const) test(`a start that tmux refuses later is told in the terminal and in the record: tmux ${name}`, async t => {
   const b = await bench(t), asked: string[] = [];
   await b.stored('error'); await b.store.appendTerminalData('s', "Claude usage limit reached. Your limit will reset at 9pm\r\n");
@@ -262,11 +269,24 @@ for (const [name, error, words] of [
   runner.run('s', 'claude'); await failed; await b.quiet();
   const after = await b.session();
   assert.deepEqual([after.status, after.errorReason, after.lastError, asked], ['error', words, words, ['s']], 'its own words, nothing of the run before');
-  assert.deepEqual([after.block?.reason, after.block?.screenTail], ['crashed', '']);
+  assert.deepEqual([after.block?.reason, after.block?.screenTail, after.block?.start], ['crashed', '', { failed: true, ...(why && { why }) }]);
   assert.deepEqual([...new Set(reasons)], [words]);
   assert.equal(b.shown.join(''), `\r\n${words}\r\n`);
   assert.doesNotMatch(JSON.stringify(after) + b.notices.join() + b.shown.join(), /Command failed/);
   assert.equal(b.notices.length, 1);
+  assert.match(b.notices[0], /could not start/); assert.equal(b.titles.at(-1), 'Could not start');
+});
+
+for (const [name, why] of [['is missing', 'no_tmux'], ['may not be run', 'no_permission']] as const) test(`a tmux that ${name} has started nothing, and nobody has to ask it`, async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'ftown-no-tmux-')), tmux = join(dir, 'tmux'); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.mock.method(console, 'error', () => {});
+  if (why === 'no_permission') writeFileSync(tmux, '#!/bin/sh\n', { mode: 0o600 });
+  const told: unknown[] = [];
+  const runner = new ProcessRunner({ createTmuxSession: async () => { await promisify(execFile)(tmux, ['new-session']); }, endRefusedStart: async () => false, now: () => 0 });
+  runner.getPreferredRuntime = () => 'tmux';
+  const over = new Promise<void>(resolve => { runner.on('error', (_id, error) => { told.push((error as StartFailed).why, error.message); resolve(); }); runner.on('outOfReach', (_id, words) => { told.push(words); resolve(); }); });
+  runner.run('s', 'zsh'); await over;
+  assert.deepEqual([told, runner.mayHaveProgram('s')], [[why, `The program could not be started: ${why === 'no_tmux' ? 'tmux is missing' : 'no permission to run tmux'}`], false]);
 });
 
 test('a refused start that may have left a program is out of reach: no end, no notice, and no second program until tmux is sure', async t => {
@@ -318,4 +338,21 @@ test('a direct program that cannot be started says it the same way', async () =>
   runner.run('s', 'zsh');
   const error = await failed;
   assert.deepEqual([error instanceof StartFailed, error.message], [true, 'The program could not be started: File not found: /bin/nothing']);
+});
+
+test('only a fault that is certain has a name, and neither a command nor a path comes with it', async () => {
+  const secret = 'Command failed: tmux new-session /home/someone/secret-project';
+  for (const [error, why] of [
+    [Object.assign(new Error(secret), { code: 'ENOSPC' }), 'disk_full'],
+    [Object.assign(new Error(secret), { code: 1, cmd: 'tmux', stderr: 'write /home/someone/secret-project: No space left on device' }), 'disk_full'],
+    [Object.assign(new Error(secret), { code: 'ENOENT', cmd: 'tmux' }), 'no_tmux'],
+    [Object.assign(new Error(secret), { code: 'ENOENT' }), undefined], // A file of ftown, not tmux.
+    [Object.assign(new Error(secret), { code: 'EACCES' }), 'no_permission'], [Object.assign(new Error(secret), { code: 'EPERM' }), 'no_permission'],
+    [Object.assign(new Error(secret), { code: 1, cmd: 'tmux', stderr: 'no space for new pane' }), undefined],
+    [new Error(secret), undefined], ['text', undefined], [undefined, undefined],
+  ] as const) assert.equal(startFaultOf(error), why);
+  const mail = (start?: { failed: true; why?: 'disk_full' }) => buildBlockedMail({ id: 'a', name: 'n', reason: 'crashed', screenTail: '', start });
+  assert.match(mail({ failed: true, why: 'disk_full' }), /^reason: crashed\nstart: could not start \(the disk is full\)$/m);
+  assert.match(mail({ failed: true }), /^start: could not start$/m);
+  assert.doesNotMatch(mail(), /start:/);
 });
