@@ -68,6 +68,8 @@ it("a computer that has answered once counts as known through every break of its
   const { rerender, result } = start(failed(), { ready: nobody, inbox: [] }); expect([...result.current.answered]).toEqual([]);
   rerender({ ready, inbox: [] }); expect([...result.current.answered]).toEqual(["birch"]); const first = result.current.answered;
   rerender({ ready: nobody, inbox: [] }); expect(result.current.answered).toBe(first); expect([...result.current.ready]).toEqual([]);
+  // One breaks away while another one comes.
+  rerender({ ready: new Set(["moss"]), inbox: [] }); expect([...result.current.answered]).toEqual(["birch", "moss"]);
 });
 
 it.each([["it is open", { success: true, data: { eventId: "ask", state: "open" } }], ["the answer is for another question", { success: true, data: { eventId: "other", state: "resolved" } }], ["it may not be read", failed("permission_denied")],

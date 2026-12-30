@@ -40,6 +40,8 @@ const state = vi.hoisted(() => ({
   terminalPaste: vi.fn(),
   terminalSendInput: vi.fn(),
   terminalFocus: vi.fn(),
+  /** When somebody last typed in the terminal. */
+  lastUse: (): number => 0,
   usageTarget: null as string | null,
   presenceLoaded: true,
   listing: "done" as "waiting" | "done" | "silent",
@@ -80,9 +82,9 @@ const soon = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/management-loader", async original => ({ ...await original<typeof import("@/lib/management-loader")>(), managementSoon: soon }));
 vi.mock("./Terminal", async () => {
   const { forwardRef, useImperativeHandle } = await import("react");
-  return { Terminal: forwardRef(function Terminal({ sessionId, headerActions, phoneBar, bar, connection }: { sessionId: string | null; bar?: (now: { connection: string | null; problem: string | null; tokens: string | null }) => ReactNode; connection?: number; headerActions?: ReactNode; phoneBar?: { status: ReactNode; menu: (details: string[]) => ReactNode } }, ref) {
+  return { Terminal: forwardRef(function Terminal({ sessionId, headerActions, phoneBar, bar, connection, strip }: { sessionId: string | null; strip?: (lastUse: () => number, copy: (text: string) => void) => ReactNode; bar?: (now: { connection: string | null; problem: string | null; tokens: string | null }) => ReactNode; connection?: number; headerActions?: ReactNode; phoneBar?: { status: ReactNode; menu: (details: string[]) => ReactNode } }, ref) {
     useImperativeHandle(ref, () => ({ sendInput: state.terminalSendInput, focus: state.terminalFocus, refit: vi.fn(), getText: state.terminalGetText, paste: state.terminalPaste }));
-    return <section aria-label="Terminal session header"><div data-testid="terminal" data-connection={connection} tabIndex={-1}>{sessionId}</div>{bar ? sessionId && bar({ connection: "Direct connection", problem: null, tokens: "3K in" }) : phoneBar ? <>{phoneBar.status}{phoneBar.menu(["linux-builder · P2P"])}</> : headerActions}</section>;
+    return <section aria-label="Terminal session header"><div data-testid="terminal" data-connection={connection} tabIndex={-1}>{sessionId}</div>{bar ? sessionId && bar({ connection: "Direct connection", problem: null, tokens: "3K in" }) : phoneBar ? <>{phoneBar.status}{phoneBar.menu(["linux-builder · P2P"])}</> : headerActions}{strip?.(state.lastUse, () => {})}</section>;
   }) };
 });
 vi.mock("./MobileControlBar", async () => {
@@ -1637,6 +1639,28 @@ describe.each(layouts)("a reply that was begun, after a reload (%s)", layout => 
     const item = () => document.querySelector<HTMLElement>('section[aria-label="Inbox"] [data-inbox-entry="ordinary"]')!, inbox = () => fireEvent.click(screen.getAllByRole("button", { name: /^Inbox/ })[0]);
     waiting({ ordinary: question("a") }); mountDashboard(); inbox(); fireEvent.click(within(item()).getByRole("button", { name: "Reply" })); fireEvent.change(written(item()), { target: { value: "half" } });
     reload(); expect(item().closest<HTMLElement>("section")!.hidden).toBe(true); inbox(); expect(written(item()).value).toBe("half");
+  });
+});
+
+describe.each(layouts)("a begun reply whose question was closed elsewhere (%s)", layout => {
+  beforeEach(() => { useLayout(layout); fixtures(false); });
+  afterEach(() => { state.lastUse = () => 0; });
+  const line = () => screen.queryByTestId("unsent-reply");
+  function begun() {
+    const page = dashboard(), replies = new BegunReplies(page.client, "user", new Map());
+    const question = { bridgeId: "bridge-a", sessionId: "ordinary", eventId: "att-a" }; replies.write(question, { reply: "half", answer: null }); replies.close(question, "unsent");
+    return page;
+  }
+
+  it("stays the very same line at its agent through every break of the connection", async () => {
+    const { rerender, shown } = begun(); enter(/Regular shell/); const first = line(); expect(first).not.toBeNull();
+    for (const connectionStatus of ["disconnected", "connected", "disconnected", "connected"] as const) { await act(async () => { rerender(cloneElement(shown, { connectionStatus })); }); expect(line()).toBe(first); }
+  });
+
+  it("is not at the next agent for a moment, also while somebody types", () => {
+    state.lastUse = () => Date.now(); begun(); enter(/Regular shell/); expect(line()).not.toBeNull();
+    if (layout === "mobile") fireEvent.click(phoneTab(/^Workspace/));
+    enter(/project-t42-implement/); expect(line()).toBeNull();
   });
 });
 
