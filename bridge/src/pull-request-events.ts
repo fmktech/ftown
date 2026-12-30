@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { prWords } from './pull-request-checks.js';
 import { normalizePullRequestUrl } from './pull-request-url.js';
 import type { SessionStore } from './session-store.js';
 import type { Session } from './types.js';
@@ -63,7 +64,7 @@ export class PullRequestEventWatcher {
     // Fire-and-forget: a broken sink must never fail the scan, the commit or the wake.
     // Promise.resolve().then(...) keeps a synchronously throwing sink from escaping this method.
     void Promise.resolve()
-      .then(() => emit(session, 'pr', `PR ${state}: ${observation.url}`, observation.url))
+      .then(() => emit(session, 'pr', `PR ${prWords(state)}: ${observation.url}`, observation.url))
       .catch(error => console.error(`[PR events] Tree event failed for session ${session.id}:`, error));
   }
   start(): void {

@@ -446,7 +446,7 @@ function OverviewRow({ entry, owner, open, onToggle, context, onHandoff }: {
             : entry.openAttention > 0 && <Detail label="question">{entry.openAttention} open</Detail>}
           {card?.next && <Detail label="next">{card.next}</Detail>}
           {activity && <Detail label="activity">{activity}</Detail>}
-          {entry.prUrl && <Detail label="pr"><PullRequestLink url={entry.prUrl} badge />{entry.prState ? ` ${entry.prState.replaceAll("_", " ")}` : ""}</Detail>}
+          {entry.prUrl && <Detail label="pr"><PullRequestLink url={entry.prUrl} badge />{entry.prState ? ` ${entry.prState === "cancelled" ? "checks cancelled" : entry.prState.replaceAll("_", " ")}` : ""}</Detail>}
           {entry.worktree && <Detail label="worktree"><span title={entry.worktree.path}>{entry.worktree.branch}</span>{entry.worktree.retained ? ` · retained: ${entry.worktree.retained.reason}` : ""}</Detail>}
           {entry.unreadMail > 0 && <Detail label="mail">{entry.unreadMail} unread</Detail>}
           {entry.previews.length > 0 && <Detail label="preview">{entry.previews.join(", ")}</Detail>}

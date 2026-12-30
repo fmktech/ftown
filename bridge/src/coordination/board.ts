@@ -1,3 +1,4 @@
+import { prWords } from '../pull-request-checks.js';
 import {
   CARD_STATES,
   CARD_STALE_MS,
@@ -371,7 +372,7 @@ export class BoardService implements BoardServiceApi {
         part += ` "${headline}"`;
       }
       if (prState) {
-        part += ` (PR ${prState})`;
+        part += ` (PR ${prWords(prState)})`;
       }
       parts.push(part);
     }

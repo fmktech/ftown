@@ -290,6 +290,6 @@ test('a cancelled check reaches the mailbox and the tree in its own word', async
   const watcher = new PullRequestEventWatcher({ bridgeId: 'bridge', store: { listSessions: async () => [session('a')], loadSession: async () => session('a'), saveSession: async () => {} }, withSessionMutation: async (_id, fn) => fn(), statusService: service, mailStore, notifyCommitted: async () => {} });
   watcher.setTreeEventEmitter(async (_session, _kind, summary) => { told.push(summary); });
   await watcher.runOnce(); await watcher.runOnce(); service.setState('failed'); await watcher.runOnce(); await watcher.stop();
-  assert.deepEqual(told, [`PR cancelled: ${url(1)}`, `PR failed: ${url(1)}`]);
+  assert.deepEqual(told, [`PR checks cancelled: ${url(1)}`, `PR failed: ${url(1)}`]);
   assert.deepEqual((await mailStore.listAll('a', 0)).map(mail => mail.body.split('\n')[0]), ['A check was cancelled and has not run again.', 'GitHub rollup checks failed.']);
 });

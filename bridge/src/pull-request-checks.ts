@@ -53,3 +53,6 @@ export function checksState(nodes: unknown, total: number): ChecksState | undefi
   const kinds = new Set(all.filter(old => !all.some(by => replaced(old, by))).map(check => check.kind));
   return kinds.has('failed') ? 'failed' : kinds.has('running') ? 'in_progress' : kinds.has('cancelled') ? 'cancelled' : 'passed';
 }
+
+/** Behind "PR" in a line for an agent. Without "checks" it would read as if somebody had given up the pull request. */
+export const prWords = (state: string): string => state === 'cancelled' ? 'checks cancelled' : state;

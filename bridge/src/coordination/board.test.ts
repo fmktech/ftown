@@ -558,6 +558,8 @@ describe('BoardService', () => {
       res.line,
       '[ftown] since 15:04: db - | auth waiting_review "OAuth callback flow complete" (PR passed) | 3 question(s) waiting',
     );
+    env.prStatuses.set('https://github.com/org/repo/pull/11', { ...env.prStatuses.get('https://github.com/org/repo/pull/11')!, state: 'cancelled' });
+    assert.match((await service.digest('root', 0)).line!, /"OAuth callback flow complete" \(PR checks cancelled\)/);
   });
 
   it('slices headlines by code point without splitting surrogate pairs, caps at 6 children with +N more, and truncates to DIGEST_MAX', async () => {
