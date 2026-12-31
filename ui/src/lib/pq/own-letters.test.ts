@@ -179,6 +179,11 @@ it("an old size does not stay either when the new connection was opened with the
   router.sizesAgain(B); arrive(two); expect(sizes.at(-1)).toBe("45x32");
 });
 
+it("an old size does not stay when the relay was replaced in between", async () => {
+  const { one, sizes, arrive, change } = await aside(); router.sendResize(S, 45, 20); size = { cols: 45, rows: 32 };
+  arrive(change()); const three = change(); router.sendResize(S, 45, 32); arrive(three); arrive(one); expect(sizes.at(-1)).toBe("45x20"); router.sizesAgain(B); arrive(three); expect(sizes.at(-1)).toBe("45x32");
+});
+
 it("says no size again that was the same on both connections, since another device may have changed it", async () => {
   const { one, sizes, arrive, change } = await aside();
   router.sendResize(S, 45, 32); arrive(one); const two = change(); router.sendResize(S, 45, 32); arrive(two); router.sizesAgain(B); arrive(two); expect(sizes).toEqual(["45x32", "45x32"]);
