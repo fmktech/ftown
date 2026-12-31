@@ -205,6 +205,9 @@ describe('GitWorktrees.status, decide, and remove', () => {
       unpushed: null,
       mergedIntoBase: true,
       notInBranch: 0,
+      ignored: { count: 0, folders: 0, names: [] },
+      hidden: { count: 0, folders: 0, names: [] },
+      unusedPatterns: [],
     });
 
     // Ignored file does NOT make status dirty
@@ -260,6 +263,9 @@ describe('GitWorktrees.status, decide, and remove', () => {
       unpushed: null as number | null,
       mergedIntoBase: true,
       notInBranch: 0,
+      ignored: { count: 0, folders: 0, names: [] },
+      hidden: { count: 0, folders: 0, names: [] },
+      unusedPatterns: [],
     };
 
     // 1. Missing worktree -> retain
@@ -424,6 +430,7 @@ describe('GitWorktrees.status, decide, and remove', () => {
     assert.deepEqual(status, {
       path: wt.path, branch: wt.branch, base: 'refs/remotes/origin/main',
       exists: true, dirty: false, ahead: 0, unpushed: null, mergedIntoBase: true, notInBranch: 0,
+      ignored: { count: 0, folders: 0, names: [] }, hidden: { count: 0, folders: 0, names: [] }, unusedPatterns: [],
     });
     const decision = worktrees.decide(status);
     assert.deepEqual(decision, { action: 'remove', deleteBranch: true });

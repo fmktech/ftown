@@ -17,7 +17,7 @@ const REASONS: Record<BlockReason, string> = {
   exited: "exited",
 };
 
-const START_FAULT: Record<StartFault, string> = { disk_full: "the disk is full", no_tmux: "tmux is missing", no_permission: "no permission" };
+const START_FAULT: Record<StartFault, string> = { disk_full: "the disk is full", no_tmux: "tmux is missing", no_permission: "no permission", folder_missing: "the project folder is missing" };
 
 /** In few words, for a narrow place. */
 export function blockLabel(block: SessionBlock): string {

@@ -1,0 +1,16 @@
+/* What an agent asks and what one answers, wherever it is shown with the map: the inbox, an opened note, the band below a terminal, and the pane beside it.
+   All four have the class. The pane belongs to the page and not to the map, and this file stays loaded when today's page is chosen: so the root is asked.
+   `:where` counts for nothing, so what a note or a band says for itself in its own file wins. */
+:where(:root:not([data-view="classic"]) .attention-pane) {
+  & :is(.text-xs, .text-sm) { line-height: 1.4; }
+  & .text-xs { font-size: 14px; }
+  & .text-sm { font-size: 16px; }
+  & h3 { font-size: 16px; font-weight: 700; }
+  & button:is(.btn-ghost, .btn-accent) { min-width: 44px; min-height: 44px; border-radius: 12px; font-size: 15px; font-weight: 600; }
+  & button.btn-ghost { border-color: var(--look-edge); }
+  & label > textarea { padding: 10px 12px; border-width: 2px; border-color: var(--look-edge); border-radius: 12px; font-size: 16px; }
+  /* A choice: the chosen one has its mark and an edge of its own. */
+  & fieldset label:has(> :is([type="radio"], [type="checkbox"])) { padding: 9px 12px; border-width: 2px; border-color: var(--look-edge); border-radius: 12px; }
+  & fieldset label:has(> :checked) { border-color: var(--m2-green); background: color-mix(in srgb, var(--m2-green) 12%, var(--m2-card)); }
+  & fieldset :is([type="radio"], [type="checkbox"]) { width: 20px; height: 20px; }
+}

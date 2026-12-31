@@ -126,7 +126,7 @@ export function ProjectTicketDetail({ discussion, ticket, tickets, columnNames, 
         </div>
         <h2 id="ticket-detail-heading">{ticket.title}</h2>
       </div>
-      <button className="btn-ghost ticket-close" aria-label="Close ticket" onClick={close}>×</button>
+      <button className="btn-ghost window-close ticket-close" aria-label="Close ticket" onClick={close}>×</button>
     </header>
     {notice}
     <div className="ticket-detail-content">

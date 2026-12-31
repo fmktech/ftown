@@ -129,6 +129,8 @@ export function classifyHttp(method: string, path: string): OperationPermission 
     return method === 'GET' && !url.search ? result('read', 'worktrees_list') : deny();
   if (url.pathname === '/api/worktrees/prune')
     return method === 'POST' && !url.search ? result('control', 'worktrees_prune') : deny();
+  if (url.pathname === '/api/worktrees/remove')
+    return method === 'POST' && !url.search ? result('control', 'worktrees_remove') : deny();
   const inboxAck = /^\/api\/sessions\/([A-Za-z0-9_-]+)\/inbox\/ack$/.exec(url.pathname);
   if (inboxAck) return method === 'POST' && !url.search ? result('control', 'messages_ack', inboxAck[1]) : deny();
   const inboxChunk = /^\/api\/sessions\/([A-Za-z0-9_-]+)\/inbox\/([A-Za-z0-9_-]+)\/chunk$/.exec(url.pathname);

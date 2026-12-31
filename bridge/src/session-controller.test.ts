@@ -352,6 +352,9 @@ describe('SessionController.remove', () => {
       unpushed: 0,
       mergedIntoBase: true,
       notInBranch: 0,
+      ignored: { count: 0, folders: 0, names: [] },
+      hidden: { count: 0, folders: 0, names: [] },
+      unusedPatterns: [],
       ...overrides,
     };
   }
@@ -360,6 +363,7 @@ describe('SessionController.remove', () => {
     status?: (wt: SessionWorktree) => Promise<WorktreeStatus>;
     decide?: (st: WorktreeStatus) => WorktreeRetireDecision;
     remove?: (wt: SessionWorktree, options: { force: boolean; deleteBranch: boolean }) => Promise<void>;
+    goes?: string[];
   } = {}): WorktreeApi & {
     statusCalls: SessionWorktree[];
     removeCalls: Array<{ wt: SessionWorktree; opts: { force: boolean; deleteBranch: boolean } }>;
@@ -382,6 +386,7 @@ describe('SessionController.remove', () => {
         if (st.unpushed === 0) return { action: 'remove', deleteBranch: false };
         return { action: 'retain', reason: '2 unpushed commits' };
       },
+      whatGoes: async () => { assert.equal(removeCalls.length, 0, 'asked before the removal'); return opts.goes ?? []; },
       remove: async (wt, removeOpts) => {
         removeCalls.push({ wt, opts: removeOpts });
         if (opts.remove) await opts.remove(wt, removeOpts);
@@ -463,7 +468,7 @@ describe('SessionController.remove', () => {
 
     assert.deepEqual(res, {
       removed: true,
-      worktreeOutcome: { action: 'retained', reason: 'uncommitted changes' },
+      worktreeOutcome: { action: 'retained', reason: 'uncommitted changes', path: sampleWorktree.path },
     });
     assert.equal(worktrees.removeCalls.length, 0);
     assert.equal(h.store.saved.length, 1);
@@ -479,7 +484,7 @@ describe('SessionController.remove', () => {
 
     assert.deepEqual(res, {
       removed: true,
-      worktreeOutcome: { action: 'retained', reason: 'kept by request' },
+      worktreeOutcome: { action: 'retained', reason: 'kept by request', path: sampleWorktree.path },
     });
     assert.equal(worktrees.statusCalls.length, 0);
     assert.equal(worktrees.removeCalls.length, 0);
@@ -527,6 +532,12 @@ describe('SessionController.remove', () => {
     ]);
   });
 
+  it('force says what went with the worktree, also when its status could not be read', async () => {
+    const worktrees = makeFakeWorktrees({ status: async () => { throw new WorktreeError('git_failed', 'the base is gone'); }, goes: ['uncommitted changes', '1 file that git ignores: .env'] });
+    const h = setup([makeSession({ worktree: { ...sampleWorktree } })], { worktrees });
+    assert.deepEqual(await h.controller.remove('sess-1', undefined, 'force'), { removed: true, worktreeOutcome: { action: 'removed', reason: 'uncommitted changes; 1 file that git ignores: .env' } });
+  });
+
   it('git errors retain the worktree with reason and never block archiving', async () => {
     const worktrees = makeFakeWorktrees({
       remove: async () => {
@@ -539,7 +550,7 @@ describe('SessionController.remove', () => {
 
     assert.deepEqual(res, {
       removed: true,
-      worktreeOutcome: { action: 'retained', reason: 'fatal: worktree locked' },
+      worktreeOutcome: { action: 'retained', reason: 'fatal: worktree locked', path: sampleWorktree.path },
     });
     assert.equal(h.removedCalls.length, 1);
     assert.equal(h.store.saved.length, 1);

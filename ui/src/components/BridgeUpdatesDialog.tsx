@@ -81,7 +81,7 @@ export function BridgeUpdatesDialog({ open, name, view, onClose, onCheck, onUpda
     <div className="p-5 text-sm leading-[1.5] sm:p-6">
       <header className="flex items-start justify-between gap-3">
         <div className="min-w-0"><h2 id={title} className="text-lg font-semibold leading-6">ftown updates</h2><p className="mt-1 break-words text-xs text-[var(--text-muted)]">{name}</p></div>
-        <button type="button" aria-label="Close ftown updates" className={`${button} -mr-2 -mt-2 flex min-w-11 items-center justify-center text-lg text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]`} onClick={onClose}>×</button>
+        <button type="button" aria-label="Close ftown updates" className={`${button} window-close -mr-2 -mt-2 flex min-w-11 items-center justify-center text-lg text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]`} onClick={onClose}>×</button>
       </header>
       <div className="mt-4" role="status" aria-live="polite">
         <p className="flex items-center gap-2 font-semibold"><span aria-hidden="true" {...warning && { "data-testid": "update-warning" }} className={`h-2 w-2 shrink-0 rounded-full ${warning ? "bg-[var(--status-pending)]" : neutral ? "bg-[var(--text-muted)]" : "bg-[var(--accent)]"}`} />{headline}</p>
