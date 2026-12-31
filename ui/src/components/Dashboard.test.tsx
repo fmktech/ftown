@@ -3,6 +3,7 @@
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { Session } from "@/types";
+import type { KeptWorktree } from "@/lib/kept-worktrees";
 import type { SessionActivity } from "@/hooks/useAllSessionEvents";
 import { Dashboard, trackIdleSince } from "./Dashboard";
 import { buildBridgeCommand, buildBridgeStartCommand } from "@/lib/bridge-command";
@@ -15,7 +16,7 @@ import { loadBoard } from "@/lib/board-loader";
 import { loadManagement } from "@/lib/management-loader";
 
 const state = vi.hoisted(() => ({
-  sessions: [] as Session[],
+  sessions: [] as Session[], keptWorktrees: [] as KeptWorktree[], forgetKeptWorktrees: vi.fn(),
   bridges: [{ clientId: "client-a", bridgeId: "bridge-a", hostname: "alpha", connectedAt: "2026-10-16T00:00:00Z" }],
   activity: new Map<string, SessionActivity>(),
   lastActivity: new Map<string, { at: number; offset?: number }>(),
@@ -54,7 +55,7 @@ vi.mock("@/hooks/useSessions", () => ({ useSessions: (_client: unknown, _user: u
   return {
   sessions: state.sessions, listing: state.listing, missingLists: state.missingLists, createSession: state.createSession, handoffSession: state.handoffSession, stopSession: state.stopSession,
   retrySession: state.retrySession, removeSession: state.removeSession,
-  actionError: state.actionError, clearActionError: state.clearActionError, waitsForStop: state.waitsForStop,
+  actionError: state.actionError, clearActionError: state.clearActionError, keptWorktrees: state.keptWorktrees, forgetKeptWorktrees: state.forgetKeptWorktrees, waitsForStop: state.waitsForStop,
   renameSession: vi.fn(), setSessionParent: vi.fn(), refreshSessions: state.refreshSessions,
   };
 } }));
@@ -128,7 +129,7 @@ beforeEach(() => {
   state.usageTarget = null;
   state.presenceLoaded = true;
   state.listing = "done";
-  state.actionError = "";
+  state.actionError = ""; state.keptWorktrees = [];
   state.missingLists = new Map();
   state.rpcCommands = [];
   state.rpcPayloads = [];
@@ -172,6 +173,20 @@ it("says at the top why Stop, Rerun or a new name did not work, until the person
   state.actionError = "“Regular shell” could not be stopped. Not allowed."; dashboard();
   const line = screen.getByRole("alert"); expect(line.textContent).toContain(state.actionError);
   fireEvent.click(within(line).getByRole("button", { name: "Dismiss" })); expect(state.clearActionError).toHaveBeenCalledTimes(1);
+});
+
+it("says quietly which worktree stays after Remove and why, and leaves the keyboard where it is", () => {
+  const one = { id: "a", name: "alpha work", path: "/repo/.claude/worktrees/alpha", reason: "1 file that git ignores: .env" };
+  const before = document.createElement("input"); document.body.append(before); before.focus(); onTestFinished(() => before.remove());
+  state.keptWorktrees = [one]; const view = dashboard();
+  const line = screen.getByTestId("kept-worktrees"); expect(line.getAttribute("role")).toBe("status"); expect(screen.queryByRole("alert")).toBeNull(); expect(screen.queryByRole("dialog")).toBeNull();
+  expect(line.textContent).toBe("“alpha work” was removed. Its worktree stays: /repo/.claude/worktrees/alpha (1 file that git ignores: .env)To remove it all the same: “ftown worktrees remove” with this path, on its computer.Dismiss");
+  expect(document.activeElement).toBe(before);
+  const button = within(line).getByRole("button", { name: "Dismiss" }); expect(fireEvent.mouseDown(button)).toBe(false);
+  fireEvent.click(button); expect(state.forgetKeptWorktrees).toHaveBeenCalledTimes(1);
+  view.unmount(); state.keptWorktrees = [one, { ...one, id: "b", name: "beta", path: "/repo/b", reason: "uncommitted changes" }]; dashboard();
+  const both = screen.getByTestId("kept-worktrees"); expect(both.textContent).toContain("2 agents were removed. Their worktrees stay:");
+  expect(within(both).getAllByRole("listitem").map(item => item.textContent)).toEqual(["“alpha work”: /repo/.claude/worktrees/alpha (1 file that git ignores: .env)", "“beta”: /repo/b (uncommitted changes)"]);
 });
 
 it("does not reissue bridge update reads when Dashboard rerenders with a fresh RPC callback", async () => {

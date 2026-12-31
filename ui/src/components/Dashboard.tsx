@@ -17,6 +17,7 @@ import { WorkspaceNotifications } from "./WorkspaceNotifications";
 import { type DashboardProps, useDashboardController } from "@/hooks/dashboard/useDashboardController";
 import { useMapView } from "@/hooks/dashboard/useMapView";
 import { useLook } from "@/lib/look";
+import { KeptWorktreesNotice } from "./KeptWorktreesNotice";
 import { MapNotice } from "./MapNotice";
 
 export { deriveCurrentComputerIds } from "@/hooks/dashboard/useComputers";
@@ -56,6 +57,7 @@ export function Dashboard(props: DashboardProps) {
       {[{ words: actionError, close: clearActionError }, { words: boardLinkError, close: () => setBoardLinkError("") }].map(({ words, close }, place) => words &&
         <div key={place} role="alert" className="flex justify-between p-2 text-sm" style={map ? undefined : { paddingTop: "max(8px, var(--safe-top))" }}>{words}
           <button className="btn-ghost" onClick={close}>Dismiss</button></div>)}
+      <KeptWorktreesNotice list={c.keptWorktrees} onClose={c.forgetKeptWorktrees} map={map} />
       {map ? null : <TodayHeader c={c} onMap={view.turnOn} />}
 
       {lockedComputer && onConnectWorkspaceBridge && <div data-beside="" className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-muted)] bg-[var(--bg-surface)] px-4 py-2">

@@ -119,7 +119,10 @@ export type WorktreeRemoveMode = 'auto' | 'keep' | 'force';
 
 export interface WorktreeRemoveOutcome {
   action: 'removed' | 'retained' | 'none';
+  /** Retained: why. Removed by force: what went with it. */
   reason?: string;
+  /** Where a retained one is. */
+  path?: string;
 }
 
 export class SessionController {
@@ -560,11 +563,12 @@ export class SessionController {
               } catch {
                 deleteBranch = false;
               }
+              const goes = await this.worktrees.whatGoes(wt);
               await this.worktrees.remove(wt, {
                 force: true,
                 deleteBranch,
               });
-              worktreeOutcome = { action: 'removed' };
+              worktreeOutcome = { action: 'removed', ...(goes.length && { reason: goes.join('; ') }) };
             } else {
               const st = await this.worktrees.status(wt);
               const decision = this.worktrees.decide(st);
@@ -597,6 +601,7 @@ export class SessionController {
               at: new Date().toISOString(),
             },
           };
+          worktreeOutcome.path = wt.path;
           await this.deps.store.saveSession(session);
         }
       }

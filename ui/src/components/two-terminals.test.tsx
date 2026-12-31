@@ -20,7 +20,7 @@ const state = vi.hoisted(() => ({
   waits: new Set<string>(), waitsForStop: new Set<string>(), mode: "direct", room: true, look: new Set<() => void>(),
 }));
 vi.mock("@/hooks/useSessions", () => ({ useSessions: () => ({ sessions: state.sessions, listing: "done", missingLists: state.missingLists, createSession: state.createSession, handoffSession: vi.fn(), stopSession: state.stopSession,
-  actionError: "", clearActionError: vi.fn(), waitsForStop: state.waitsForStop, retrySession: state.retrySession, removeSession: state.removeSession, renameSession: vi.fn(), setSessionParent: vi.fn(), refreshSessions: vi.fn() }) }));
+  actionError: "", clearActionError: vi.fn(), keptWorktrees: [], forgetKeptWorktrees: vi.fn(), waitsForStop: state.waitsForStop, retrySession: state.retrySession, removeSession: state.removeSession, renameSession: vi.fn(), setSessionParent: vi.fn(), refreshSessions: vi.fn() }) }));
 vi.mock("@/hooks/useBridgeRpc", () => ({ useBridgeRpc: () => ({ bridgeExec: vi.fn(async () => ({ stdout: "", stderr: "", exitCode: 0 })), sendCommand: state.send, onSubscribed: () => () => {}, onResponse: () => () => {} }) }));
 vi.mock("@/hooks/useBridges", () => ({ useBridges: () => ({ bridges: [{ clientId: "c", bridgeId: "bridge-a", hostname: "alpha", connectedAt: "2026-12-01T00:00:00Z" }], hasBridges: true, presenceLoaded: true, lastSeen: new Map(), prepareLocalAccess: vi.fn() }) }));
 vi.mock("@/hooks/useAllSessionEvents", () => ({ useAllSessionEvents: () => ({ sessionActivity: state.activity, lastActivity: new Map(), markSessionIdle: vi.fn(), clearSessionAttention: vi.fn(async () => {}),
