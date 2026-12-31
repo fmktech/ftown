@@ -103,8 +103,10 @@ test('formatPruneLines prints removed then retained with reasons', () => {
       removed: ['/repo/.claude/worktrees/old-a'],
       retained: [{ path: '/repo/.claude/worktrees/old-b', reason: '2 unpushed commits' }],
     }),
-    ['removed /repo/.claude/worktrees/old-a', 'retained /repo/.claude/worktrees/old-b: 2 unpushed commits'],
+    ['removed /repo/.claude/worktrees/old-a', 'retained /repo/.claude/worktrees/old-b: 2 unpushed commits',
+      'To see what one holds: ftown worktrees remove <path>. To remove it all the same, add --force.',],
   );
+  assert.deepEqual(formatPruneLines({ removed: [], retained: [{ path: '/x', reason: 'worktree missing' }] }), ['retained /x: worktree missing']);
   assert.deepEqual(formatPruneLines({ removed: [], retained: [] }), []);
 });
 
@@ -184,6 +186,7 @@ test('prune maps to POST /api/worktrees/prune and prints removed and retained', 
   assert.deepEqual(out, [
     'removed /repo/.claude/worktrees/old-a',
     'retained /repo/.claude/worktrees/old-b: uncommitted changes',
+    'To see what one holds: ftown worktrees remove <path>. To remove it all the same, add --force.',
   ]);
 });
 
@@ -238,4 +241,26 @@ test('HTTP errors exit 1 with the server message for list and prune', async () =
     assert.equal(await runWorktrees(argv, deps), 1, argv.join(' '));
     assert.match(err.join('\n'), /Bridge not running/);
   }
+});
+
+test('list tells how many files git ignores or hides, and reads an answer of an ftown before this', () => {
+  const entry = makeEntry(), status = entry.status!;
+  assert.match(formatWorktreeRow({ ...entry, status: { ...status, ignored: { count: 3, folders: 1, names: ['.env'] }, hidden: { count: 1, folders: 0, names: ['a'] } } }), / ignored:3 hidden:1 /);
+  const { ignored: _ignored, hidden: _hidden, ...before } = { ignored: null, hidden: null, ...status };
+  assert.doesNotMatch(formatWorktreeRow({ ...entry, status: before as typeof status }), /ignored|hidden/);
+});
+
+test('remove says what would go and how to remove it; with --force it asks for that and says what went', async () => {
+  let answer: unknown = { path: "/repo/it's here", removed: false, goes: ['uncommitted changes', '1 file that git ignores: .env'] };
+  const { deps, calls, out } = harness(() => answer);
+  assert.equal(await runWorktrees(['remove', "/repo/it's here"], deps), 0);
+  assert.deepEqual(calls, [{ method: 'POST', path: '/api/worktrees/remove', body: { path: "/repo/it's here" } }]);
+  assert.deepEqual(out.splice(0), ["/repo/it's here is still there. With it would go: uncommitted changes; 1 file that git ignores: .env.", "To remove it: ftown worktrees remove '/repo/it'\\''s here' --force"]);
+  answer = { path: '/repo/w', removed: true, goes: ['1 file that git ignores: .env'] };
+  assert.equal(await runWorktrees(['remove', '/repo/w/', '--force'], deps), 0);
+  assert.deepEqual(calls.at(-1)?.body, { path: '/repo/w', force: true });
+  assert.deepEqual(out.splice(0), ['removed /repo/w with 1 file that git ignores: .env']);
+  answer = { path: '/repo/w', removed: false, goes: [] };
+  assert.equal(await runWorktrees(['remove', '/repo/w'], deps), 0); assert.match(out.join('\n'), /Nothing would be lost with it.*\nTo remove it: ftown worktrees remove \/repo\/w --force$/);
+  assert.equal(await runWorktrees(['remove'], deps), 2); assert.equal(calls.length, 3);
 });

@@ -838,6 +838,32 @@ it("removes a cached completed session on the owner's confirmation when its publ
   expect(cachedDashboard().result.current.sessions.map(row => row.id)).toEqual(["keep"]);
 });
 
+it("a worktree of one account is not named to the next one, and a computer cannot fill the page with a name", async () => {
+  const { client, rpc, reply, request } = harness(true), tab = renderHook(({ user }) => useSessions(client, user, rpc), { initialProps: { user: "user" } }); reply(request(), [row("one"), row("two")], "a");
+  vi.mocked(rpc.sendCommand).mockImplementation(async c => ({ requestId: c.requestId, success: true, data: { removed: true, worktreeOutcome: { action: "retained", reason: "r".repeat(100_000), path: "/p".repeat(100_000) } } }));
+  await act(async () => tab.result.current.removeSession("one"));
+  const [kept] = tab.result.current.keptWorktrees; expect([kept.path.length, kept.reason.length]).toEqual([1_000, 600]);
+  tab.rerender({ user: "somebody-else" }); expect(tab.result.current.keptWorktrees).toEqual([]);
+});
+
+it("keeps what a computer says about a worktree that stays after Remove, until it is read", async () => {
+  const tab = cachedDashboard(), names = ["one", "two", "three", "four", "five", "six", "seven", "eight"];
+  const outcomes: Record<string, unknown> = {
+    one: { action: "retained", reason: "1 file that git ignores: .env", path: "/repo/.claude/worktrees/one" }, two: { action: "retained", reason: "uncommitted changes\u202e", path: "/repo/two" },
+    // Nothing is left, or an ftown before this one, or no worktree at all, or nonsense.
+    three: { action: "removed", reason: "uncommitted changes", path: "/x" }, four: { action: "retained", reason: "worktree missing", path: "/x" }, five: { action: "retained", reason: "no path" }, six: undefined, seven: { action: "retained", reason: 7, path: {} }, eight: null,
+  };
+  tab.reply(tab.request(), names.map(id => row(id, "a", { name: `Agent ${id}` })), "a");
+  vi.mocked(tab.rpc.sendCommand).mockImplementation(async c => ({ requestId: c.requestId, success: true, data: { removed: true, worktreeOutcome: outcomes[(c.payload as { sessionId: string }).sessionId] } }));
+  expect(tab.result.current.keptWorktrees).toEqual([]);
+  for (const id of names) await act(async () => tab.result.current.removeSession(id));
+  expect(tab.result.current.keptWorktrees).toEqual([
+    { id: "one", name: "Agent one", path: "/repo/.claude/worktrees/one", reason: "1 file that git ignores: .env" }, { id: "two", name: "Agent two", path: "/repo/two", reason: "uncommitted changes" }]);
+  expect(tab.result.current.actionError).toBe("");
+  act(() => tab.result.current.forgetKeptWorktrees());
+  expect(tab.result.current.keptWorktrees).toEqual([]);
+});
+
 it("restores last state only for the same approved owner endpoint", () => {
   const first = cachedDashboard();
   first.reply(first.request(), [row("worker", "a", { status: "running" })], "a");

@@ -12,7 +12,8 @@ export interface AnswerDraft { question: string; entries: readonly AttentionAnsw
 export interface AttentionDraft { reply: string; answer: AnswerDraft | null }
 type Change = (draft: AttentionDraft) => AttentionDraft;
 /** `item`: what the text was typed for, as it was last seen open. `sent`: this text was sent before the page was loaded, and nobody knows if it arrived. */
-interface Kept { draft: AttentionDraft; item?: InboxEntry; sent?: { reply: string; how: "same id" | "legacy" } }
+/** `doubted`: it was read while its question was known as closed, so its agent goes on saying that it was not sent. */
+interface Kept { draft: AttentionDraft; doubted?: boolean; item?: InboxEntry; sent?: { reply: string; how: "same id" | "legacy" } }
 interface Store { drafts: ReadonlyMap<string, Kept>; change: (item: InboxEntry, change: Change) => void; remember: (item: InboxEntry) => void; restore: (item: InboxEntry) => void }
 /** `replies`: this browser's store. `ready`: the computers that have answered this page; before that nothing is shown of what was kept. */
 export interface KeepBegun { replies: BegunReplies; ready: ReadonlySet<string> }
@@ -58,8 +59,9 @@ export function AttentionDraftsProvider({ children, keep }: { children: ReactNod
     if (after === draft) return;
     known.current.add(key);
     set(key, after.reply || after.answer ? { ...before, draft: after } : null);
-    // A closed question is not kept over a reload: nothing could show its text again. What was kept goes when the text does, as after sending.
-    if (item.closed && hasAnything(after)) return;
+    // For a closed question only what is kept already is renewed: its agent shows it after a reload.
+    const question = questionOf(item);
+    if (item.closed && hasAnything(after) && !unsaved.current.has(key) && !(question && store.current?.look(question))) return;
     unsaved.current.set(key, item);
     if (!hasAnything(after)) save(); else timer.current ??= setTimeout(save, SAVE_AFTER_MS);
   }, [set, save]);
@@ -76,7 +78,7 @@ export function AttentionDraftsProvider({ children, keep }: { children: ReactNod
     const draft = { reply: begun.reply, answer: begun.answer && prompt && begun.answer.question === markOf(prompt) ? { question: JSON.stringify(prompt), entries: begun.answer.entries } : null };
     if (!hasAnything(draft)) return;
     const how = unconfirmedReply(store.current.account, item, draft.reply);
-    set(key, { draft, item, ...(how && { sent: { reply: draft.reply, how } }) });
+    set(key, { draft, item, ...(store.current.isClosed(question) && { doubted: true }), ...(how && { sent: { reply: draft.reply, how } }) });
   }, [set]);
   useEffect(() => {
     left.current = false;
@@ -110,6 +112,12 @@ export function useAttentionDraft(item: InboxEntry): ItemDraft {
   const remember = useCallback((item: InboxEntry) => rememberShared?.(item), [rememberShared]);
   const kept = shared?.drafts.get(key), draft = shared ? kept?.draft ?? EMPTY : own;
   return { draft, change, remember, maybeSent: kept?.sent?.reply === draft.reply ? kept.sent.how : null };
+}
+
+/** Is this text still in a field of this page? `question` as a name that can be compared. */
+export function useStillTyped(): (question: Question) => boolean {
+  const drafts = useContext(Drafts)?.drafts;
+  return useCallback(({ bridgeId, sessionId, eventId }: Question) => { const kept = drafts?.get(JSON.stringify([bridgeId, sessionId, eventId])); return !!kept && !kept.doubted && hasText(kept.draft); }, [drafts]);
 }
 
 /** Every item that has typed text, wherever it was typed. Null without a provider. */

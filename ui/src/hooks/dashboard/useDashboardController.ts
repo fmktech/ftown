@@ -188,7 +188,7 @@ export function useDashboardController({ client, connectionStatus, connectionErr
   const rpc = useBridgeRpc(client, userId);
   const { bridgeExec } = rpc;
   const sessionClipboard = useSessionClipboard(rpc);
-  const { sessions: rawSessions, listing, missingLists, refreshSessions, createSession, stopSession, retrySession, handoffSession, dismissSessionBlock, dismissReview, moveSessionToProject, renameSession, setSessionParent, removeSession, actionError, clearActionError, waitsForStop } = useSessions(client, userId, rpc,
+  const { sessions: rawSessions, listing, missingLists, refreshSessions, createSession, stopSession, retrySession, handoffSession, dismissSessionBlock, dismissReview, moveSessionToProject, renameSession, setSessionParent, removeSession, actionError, clearActionError, keptWorktrees, forgetKeptWorktrees, waitsForStop } = useSessions(client, userId, rpc,
     !selectedBoard && !inboxOpen && selectedSessionId === usageViewSessionId && (isDesktop || mobileTab !== "sessions") ? usageViewSessionId : null);
   const computers = useComputers({ client, userId, accountId, transport, connectionStatus, workspaceComputers, refreshSessions, reachability });
   const { bridges, activeBridgeIds, securityRuntime, securityGeneration, peerRoutes, peerLastSeen, workspaceById, readyBridges, commandReadyIds, directOnlyCommandIds, connections } = computers;
@@ -278,13 +278,19 @@ export function useDashboardController({ client, connectionStatus, connectionErr
     if (session) names.current[place] = session.name || session.prompt?.slice(0, 36) || "The open agent";
   }
   /** Agents that are no longer there, and whether the keyboard was with one of them. The other terminal must not get it: letters may still follow. */
-  const [gone, setGone] = useState<{ names: string[]; keyboard: boolean } | null>(null);
+  const [gone, setGone] = useState<{ ids: string[]; names: string[]; keyboard: boolean } | null>(null);
+  // Remove takes an agent out at once, and its computer can refuse. One that is in the list, or in it again, has not gone.
+  const back = gone?.ids.filter(id => sessions.some(session => session.id === id));
+  if (gone && back?.length) {
+    const left = gone.ids.flatMap((id, index) => back.includes(id) ? [] : [index]);
+    setGone(left.length ? { ...gone, ids: left.map(index => gone.ids[index]), names: left.map(index => gone.names[index]) } : null);
+  }
   const leave = useCallback((places: Place[]) => {
     if (!places.length) return;
     const at = document.activeElement, { active, ids } = latest.current.sides, inFront = !view?.atMap;
     // On the map nobody types for them. It is said only when text for one of them is lost.
     const told = places.filter(place => inFront || transport?.inputWaits?.(ids[place]!)), noneLeft = ids.every((id, place) => !id || places.includes(place as Place));
-    if (view?.Face && told.length) setGone({ names: told.map(place => names.current[place]),
+    if (view?.Face && told.length) setGone({ ids: told.map(place => ids[place]!), names: told.map(place => names.current[place]),
       keyboard: inFront && (noneLeft || places.some(place => (place === active && (!at || at === document.body)) || !!spots[place].workspaceFocusRef.current?.contains(at))) });
     setSides(before => places.reduce(empty, before));
   }, [view?.Face, view?.atMap, transport, spots]);
@@ -566,7 +572,7 @@ export function useDashboardController({ client, connectionStatus, connectionErr
 
   return {
     ...open, both, sides, pair, canBeside, gone, setGone, replacing, setReplacing, waits, closeSide, goToSide, focusSide, restoreSides, besideLater, rightStarted,
-    accountId, actionError, activeBridgeIds, answerChildAttention, answerInbox, boardLinkError, clearActionError, boards, bridgeIdentities, bridges, canReply, centrifugoUrl,
+    accountId, actionError, activeBridgeIds, answerChildAttention, answerInbox, boardLinkError, clearActionError, keptWorktrees, forgetKeptWorktrees, boards, bridgeIdentities, bridges, canReply, centrifugoUrl,
     changeProjectBridges, clearSessionAttention, client, closeNavigation, commandReadyIds, computerCount, confirmLive, confirmOpen, confirmTarget, confirming,
     connecting, connectionError, connectionStatus, connections, currentComputerIds, describeClosed, directlyReachableBridgeIds, dismissChildAttention,
     dismissSessionBlock, dismissReview, executeSecurity, focusOpenedSessionRef, handleCloneSession, handleCreateSession, handleCreateSessionOnBridge, handleHandoff,

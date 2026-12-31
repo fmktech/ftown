@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 import { readFileSync } from "node:fs";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { Session } from "@/types";
 import { StageBar, type StageBarProps } from "./StageBar";
 import type { MapTile } from "./types";
 
-afterEach(cleanup);
+const usual = window.innerWidth;
+afterEach(() => { cleanup(); window.innerWidth = usual; });
 const session = { id: "s1", bridgeId: "b1", pullRequestUrl: "https://github.com/acme/shop/pull/8", preview: { id: "p" } } as unknown as Session;
 const tile: MapTile = { session, project: "Lantern", name: "Search page", state: "working", stateText: "working, 3 of 4", sentence: "Writing the tests", progress: { done: 3, total: 4 }, computer: { id: "b1", name: "Heron", path: "relay" }, children: [], below: [], unfolded: false, notes: [] };
 function show(change: Partial<MapTile> = {}, props: Partial<StageBarProps> = {}) {
@@ -64,6 +65,48 @@ it("says how many other agents wait, and opens the inbox", () => {
 
 it("shows untrusted text as text", () => {
   const { container } = show({ name: "<img src=x onerror=alert(1)>", stateText: "<b>x</b>" }); expect(container.querySelector("img, b")).toBeNull(); expect(screen.getByRole("heading").textContent).toContain("<img");
+});
+
+const phone = (more: Partial<NonNullable<StageBarProps["phone"]>> = {}) => ({ open: "terminal" as const, typing: false, overview: false, review: false, pane: null, go: vi.fn(), ...more });
+const wide = (width: number) => { window.innerWidth = width; };
+const tabs = () => screen.queryAllByRole("tab").map(tab => `${tab.getAttribute("aria-label")}${tab.getAttribute("aria-selected") === "true" ? "*" : ""}`);
+it("on a phone the views are tabs in the bar, and a tap on the open one does nothing", () => {
+  wide(390); const go = vi.fn(), { actions } = show({}, { phone: phone({ overview: true, pane: { waits: false, more: false }, go }), previewNew: true });
+  expect(tabs()).toEqual(["PR review", "Overview", "Preview, new", "Terminal*"]);
+  for (const tab of screen.getAllByRole("tab")) fireEvent.click(tab);
+  expect(go.mock.calls).toEqual([["overview"], ["preview"]]); expect(actions.openReview).toHaveBeenCalledExactlyOnceWith("s1"); expect(actions.openPreview).not.toHaveBeenCalled();
+  go.mockClear(); const terminal = screen.getByRole("tab", { name: "Terminal" }); terminal.focus(); fireEvent.keyDown(terminal, { key: "ArrowLeft" }); expect(document.activeElement).toBe(screen.getByRole("tab", { name: "Preview, new" })); expect(go).toHaveBeenCalledExactlyOnceWith("preview");
+});
+it("an agent with only a terminal has no buttons for it", () => {
+  wide(390); show({ session: { id: "s1", bridgeId: "b1" } as Session }, { phone: phone() }); expect(screen.queryByRole("tablist")).toBeNull(); expect(names().at(-1)).toBe("More about Search page");
+});
+it("a preview the person closed opens again from its button, and from the menu while something else waits there", () => {
+  wide(390); const s = show({}, { phone: phone() }); fireEvent.click(screen.getByRole("tab", { name: "Preview" })); expect(s.actions.openPreview).toHaveBeenCalledTimes(1); cleanup();
+  const w = show({}, { phone: phone({ pane: { waits: true, more: true } }) }); expect(tabs()).toEqual(["PR review", "Waiting, 1", "Terminal*"]); w.press("More about Search page");
+  const first = w.actions.openAgentMenu.mock.lastCall![4]; expect(first.map((entry: { label: string }) => entry.label)).toEqual(["Preview"]); first[0].run(); expect(w.actions.openPreview).toHaveBeenCalledTimes(1);
+});
+it("what finds no room is in the menu, with a mark on it: a diamond for what waits, a dot for a new preview", () => {
+  wide(320); const run = vi.fn(), onOpen = vi.fn(), go = vi.fn(), ended = { label: "Resume", run }, all = { overview: true, review: true, go };
+  const s = show({}, { relaunch: ended, phone: phone({ ...all, open: "review", pane: { waits: false, more: false } }), previewNew: true });
+  expect(tabs()).toEqual(["PR review*", "Terminal"]); expect(screen.getByRole("button", { name: "Resume" })).toBeTruthy();
+  const more = screen.getByRole("button", { name: "More about Search page. New preview" }); expect(more.className).toContain("m2-stage-new"); fireEvent.click(more);
+  const entries = s.actions.openAgentMenu.mock.lastCall![4]; expect(entries.map((entry: { label: string }) => entry.label)).toEqual(["Preview, new", "Overview"]); entries[1].run(); expect(go).toHaveBeenCalledExactlyOnceWith("overview"); cleanup();
+  const q = show({}, { phone: phone({ ...all, pane: { waits: false, more: false } }), own: { count: 2, onOpen } });
+  const waits = screen.getByRole("button", { name: "More about Search page. 2 waiting" }); expect(waits.className).toContain("m2-stage-waits"); fireEvent.click(waits);
+  const [line] = q.actions.openAgentMenu.mock.lastCall![4]; expect(line.label).toBe("Waiting, 2"); line.run(); expect(onOpen).toHaveBeenCalledTimes(1);
+});
+it("the order is made anew for another agent, and when the phone is turned", () => {
+  wide(430); const props = { color: 2, now: { connection: null, problem: null, tokens: null }, actions: { openAgentMenu: vi.fn(), openComputers: vi.fn(), openPreview: vi.fn(), openReview: vi.fn() } };
+  const bar = (session: object, overview: boolean) => <StageBar {...props} tile={{ ...tile, session: session as Session }} phone={phone({ overview })} />, fig = { id: "fig", bridgeId: "b1" }, more = { preview: { id: "p" }, pullRequestUrl: session.pullRequestUrl };
+  const { rerender } = render(bar(fig, true)); rerender(bar({ ...fig, ...more }, true)); expect(tabs()).toEqual(["PR review", "Preview", "Overview", "Terminal*"]);
+  rerender(bar({ ...more, id: "plum", bridgeId: "b1" }, true)); expect(tabs()).toEqual(["PR review", "Overview", "Preview", "Terminal*"]);
+  act(() => { wide(320); window.dispatchEvent(new Event("resize")); }); expect(tabs()).toEqual(["Overview", "Preview", "Terminal*"]);
+});
+it("a preview that arrives while somebody types marks the menu, and comes into the bar afterwards", () => {
+  wide(390); const bare = { id: "s1", bridgeId: "b1" } as Session, both = { tile: { ...tile, session: { ...bare, preview: { id: "p" } } as unknown as Session }, previewNew: true }, base = { color: 2, now: { connection: null, problem: null, tokens: null }, actions: { openAgentMenu: vi.fn(), openComputers: vi.fn(), openPreview: vi.fn(), openReview: vi.fn() } };
+  const { rerender } = render(<StageBar {...base} tile={{ ...tile, session: bare }} phone={phone({ typing: true })} />);
+  rerender(<StageBar {...base} {...both} phone={phone({ typing: true, pane: { waits: false, more: false } })} />); expect(tabs()).toEqual([]); expect(screen.getByRole("button", { name: "More about Search page. New preview" })).toBeTruthy();
+  rerender(<StageBar {...base} {...both} phone={phone({ pane: { waits: false, more: false } })} />); expect(tabs()).toEqual(["Preview, new", "Terminal*"]); expect(screen.getByRole("button", { name: "More about Search page" })).toBeTruthy();
 });
 
 it("keeps its rules under .m2", () => {

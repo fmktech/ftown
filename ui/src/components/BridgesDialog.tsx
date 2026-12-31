@@ -153,7 +153,7 @@ export function BridgesDialog({ computers, resources, sessions = NO_SESSIONS, ac
   return <dialog ref={ref} aria-label="Computers" onCancel={event => { event.preventDefault(); if (menu) setMenu(null); else close(); }} className="computers-dialog">
     <header className="computers-heading"><div><h2>Computers</h2><p>{computers.filter(b => b.online).length} online · {computers.length} total</p></div>
       {skills && computers.length > 0 && <button type="button" className="btn-ghost ml-auto min-h-11" onClick={skills}>Skills</button>}
-      <button className="btn-ghost min-h-11 min-w-11" aria-label="Close computers" onClick={close}>×</button></header>
+      <button className="btn-ghost window-close min-h-11 min-w-11" aria-label="Close computers" onClick={close}>×</button></header>
     {!computers.length && <p className="p-5">No known computers.</p>}
     <div className="computers-list">{computers.map(bridge => {
       // Two computers can have one name: the letter on the card tells them apart.

@@ -28,6 +28,8 @@ import { InboxPanel } from "./InboxPanel";
 import { MapPage } from "./MapPage";
 import { NoStart } from "./NewAgent";
 import { AskFirst, isSideKey, WaitPlace } from "./Beside";
+import { showPane } from "../PhoneTabs";
+import type { PhoneView } from "./phone-places";
 import { StageBar, type StageBarProps } from "./StageBar";
 import type { SurfaceHandle } from "./Surface";
 import type { Camera, MapActions } from "./types";
@@ -201,7 +203,7 @@ function WholeMap({ c, view, hidden, inbox }: MapFaceProps) {
     openAgent: id => now.current.c.handleSelectSession(id),
     openPreview: id => { const agent = now.current.c.sessions.find(session => session.id === id); now.current.c.handleSelectSession(id, false, side => { if (agent) side.showPreviewOf(agent); }); },
     openReview: id => now.current.c.handleReviewPullRequest(id),
-    openAgentMenu: (session, x, y, details = []) => openMenu(session, x, y, [...details, ...aboutAgent(session)]),
+    openAgentMenu: (session, x, y, details = [], first) => openMenu(session, x, y, [...details, ...aboutAgent(session)], first),
     toggleWorkers: id => setUnfolded(before => { const next = new Set(before); if (!next.delete(id)) next.add(id); return next; }),
     newAgent: (project, parent) => now.current.addSession(project, parent),
     openBoard: (name, id) => boardAt(name, id), openTicket: (name, ticket, id) => boardAt(name, id, { ticket }), openTalk: (name, thread, id) => boardAt(name, id, { thread: thread?.threadId ?? null }),
@@ -240,6 +242,9 @@ function WholeMap({ c, view, hidden, inbox }: MapFaceProps) {
       const hold = side.typing ? lines.current[place].line ? "line" as const : "none" as const : undefined, count = asked.filter(entry => !isWithParent(entry.notice)).length || (waits ? 1 : 0);
       // The map behind a terminal is drawn anew only now and then: what the agent has comes from the page.
       bars[place].set(tile && { tile: side.selectedSession ? { ...tile, session: side.selectedSession } : tile, actions, color: colors.get(tile.project) ?? 0, ...(first && { onBack: toMap, others: { count: others, onOpen: actions.openInbox }, elsewhere: elsewhere(c, tile.session.bridgeId) }),
+        ...(!isDesktop && { phone: { open: c.mobileTab === "sessions" ? "terminal" : c.mobileTab, typing: side.typing, overview: c.selectedHasChildren, review: c.reviewOpen,
+          pane: c.sidePaneOpen ? { waits: c.openAttentionPane === "shown" || !c.previewOpen, more: !c.previewOpen } : null,
+          go: (view: PhoneView) => { if (view === "preview") showPane(c); else c.handleMobileTabSwitch(view); } } }),
         previewNew: side.previewNew, overview: side.overviewOffer, ...(hold === "none" && count > 0 && { own: { count, onOpen: () => { side.releaseTyping(); setAskedLine(before => before.map((count, at) => at === place ? count + 1 : count)); } } }),
         relaunch: own?.relaunchLabel ? { label: own.relaunchWaits ? `${own.relaunchLabel}. ${WAITS_FOR_STOP}` : own.relaunchLabel, run: own.onRelaunch, disabled: own.offline } : undefined, ...(c.pair && { keys: place === active, onClose: () => c.closeSide(place) }), ...(c.canBeside && { onSplit: () => openSessionJump(true) }) });
       bands[place].set(id ? { sessionId: id, entries: asked, hold, asked: askedLine[place], ...(waits && { waits: { kind: waits.kind as "review" | "question", text: waits.text, onDismiss: () => actions.dismissNotes([waits]) } }), describeClosed: c.describeClosed, onDismiss: inbox.onDismiss, onReply: inbox.onReply, onAnswer: inbox.onAnswer,

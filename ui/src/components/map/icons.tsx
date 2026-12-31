@@ -58,6 +58,9 @@ export function Icon({ name, small }: { name: IconName; small?: boolean }) {
   return <svg className={`m2-icon${small ? " m2-small" : ""}`} viewBox="0 0 24 24" aria-hidden="true"><path d={PATHS[name]} /></svg>;
 }
 
+/** The same in a line of a menu (app/menus.css). */
+export const LineIcon = ({ name }: { name: IconName }) => <svg className="menu-icon" viewBox="0 0 24 24" aria-hidden="true"><path d={PATHS[name]} /></svg>;
+
 /** One shape for each state, so that nothing is told by colour alone. */
 const MARKS: Record<TileState, React.ReactNode> = {
   asks: <path d="M12 2 22 12 12 22 2 12Z" fill="currentColor" />,

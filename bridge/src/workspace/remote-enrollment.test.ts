@@ -170,7 +170,12 @@ for (const [role, broken] of [['client', 0], ['bridge', 0], ['bridge', 1]] as co
           if (args[0] === 'join' && expected === 0) assert.ok(printedEnrollment, 'Applicant did not report completed enrollment');
         } finally { controller.abort(); }
       },
-      interrupt() { child.kill('SIGINT'); },
+      /** It may have seen the break itself and be on its way out, where nothing listens to the signal any more. Its slot is closed by then. */
+      async endsAfterInterrupt() {
+        child.kill('SIGINT');
+        const [code, signal] = await done;
+        assert.ok(code === 1 || signal === 'SIGINT', outcome(code, signal));
+      },
       release() { assert.ok(child.kill('SIGUSR2'), 'Stalled writer exited before it was released'); },
     };
   };
@@ -198,8 +203,7 @@ for (const [role, broken] of [['client', 0], ['bridge', 0], ['bridge', 1]] as co
     t.diagnostic(`Attempt ${connected.attempt}: ${CONNECTION_BROKE}`);
     assert.ok(connected.attempt < ATTEMPTS, 'the connection broke three times in a row');
     await connected.joining.exitsWith(1);
-    connected.issuing.interrupt();
-    await connected.issuing.exitsWith(1);
+    await connected.issuing.endsAfterInterrupt();
     assert.equal(slots.size, 0);
     connected = await connect(connected.attempt + 1);
   }

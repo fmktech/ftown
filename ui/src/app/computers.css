@@ -1,0 +1,43 @@
+/* The one close button of all windows, as on the map: a cross drawn as lines, 44 by 44, without an edge. The letter in it ("×" or "✕") is not shown, its spoken name stays. */
+:root:not([data-view="classic"]) .window-close {
+  position: relative; flex: none; width: 44px; min-width: 44px; height: 44px; min-height: 44px; margin-block: 0; padding: 0; border-color: transparent; border-radius: 12px; font-size: 0; color: var(--m2-ink);
+  &:hover:not(:disabled) { background: var(--m2-hover); }
+  &::before, &::after { content: ""; position: absolute; left: 50%; top: 50%; width: 18px; border-top: 2.5px solid currentColor; }
+  &::before { transform: translate(-50%, -50%) rotate(45deg); }
+  &::after { transform: translate(-50%, -50%) rotate(-45deg); }
+}
+/* The window with the computers. Today's page keeps its own (lib/look.ts). */
+:root:not([data-view="classic"]) .computers-heading p { font-size: 14px; }
+:root:not([data-view="classic"]) .computers-list {
+  gap: 12px;
+  & .computer-card { padding: 14px; border: 2px solid var(--m2-line); border-radius: 16px; background: var(--m2-card); }
+  & header strong { font-size: 17px; }
+  & header .bridge-index { font-size: 14px; }
+  & :is(.computer-status, .computer-version, .computer-notice, .computer-load-empty, .computer-pressure) { font-size: 14px; line-height: 1.4; }
+  & .computer-sessions { min-height: 44px; font-size: 15px; }
+  & .computer-sessions button { font-weight: 600; }
+  & .computer-session-list { border: 2px solid var(--m2-line); border-radius: 12px; }
+  & .computer-session-list :is(button, span) { font-size: 14px; }
+  & .computer-load dt { font-size: 14px; }
+  & .computer-load dd { font: 600 14px/1.5 var(--font-sans); font-variant-numeric: tabular-nums; }
+  & .computer-meter { height: 6px; border-radius: 3px; }
+  & .computer-toolbar { gap: 8px; }
+  & :is(.btn-ghost, .btn-accent) { min-width: 44px; min-height: 44px; border-radius: 12px; font-size: 15px; font-weight: 600; }
+  & .btn-ghost { border-color: var(--look-edge); }
+  & .computer-more [role="menu"] { border-radius: 16px; }
+  & .computer-more [role="menuitem"] { border-radius: 10px; font-size: 16px; }
+  @media (max-width: 420px) {
+    /* The figure with the most letters has a line of its own. */
+    & .computer-load { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    & .computer-load > :nth-child(2) { grid-column: 1 / -1; order: 1; }
+    /* What one does most over the whole width, the rest in one line below it. */
+    & .computer-toolbar { display: grid; grid-template-columns: minmax(min-content, 1fr) minmax(min-content, 1fr) 44px; gap: 8px 6px; }
+    & .computer-toolbar > .btn-accent { grid-column: 1 / -1; }
+    & .computer-more > button { width: 100%; }
+  }
+  @media (max-width: 359px) {
+    & .computer-card { padding: 12px 10px; }
+    & .computer-toolbar :is(.btn-ghost, .btn-accent) { padding-inline: 4px; font-size: 14px; }
+  }
+}
+@media (max-width: 420px) { :root:not([data-view="classic"]) .computers-heading { gap: 6px; padding-inline: 16px 8px; } }

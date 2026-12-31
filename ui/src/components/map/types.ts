@@ -1,3 +1,4 @@
+import type { MenuEntry } from "../SessionMenus";
 import type { ReactNode } from "react";
 import type { SessionActivity } from "@/hooks/useAllSessionEvents";
 import type { Session } from "@/types";
@@ -115,7 +116,7 @@ export interface MapActions {
   openPreview: (sessionId: string) => void;
   openReview: (sessionId: string) => void;
   /** Today's "..." menu of an agent, at a place in the window. */
-  openAgentMenu: (session: Session, x: number, y: number, /** Lines above the entries. */ details?: readonly string[]) => void;
+  openAgentMenu: (session: Session, x: number, y: number, /** Lines above the entries. */ details?: readonly string[], /** Entries before all others. */ first?: readonly MenuEntry[]) => void;
   toggleWorkers: (sessionId: string) => void;
   newAgent: (project: string, parent?: Session) => void;
   openBoard: (project: string, projectId?: string) => void;

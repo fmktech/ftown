@@ -39,6 +39,7 @@ function item(sessionId: string): PlanItem {
 
 function harness(options: {
   git?: SessionHandoffDeps['git'];
+  lookAtFolder?: SessionHandoffDeps['lookAtFolder'];
   scanStagedSecrets?: SessionHandoffDeps['scanStagedSecrets'];
   routing?: SessionHandoffDeps['routing'];
   archive?: (id: string) => Promise<void>;
@@ -107,6 +108,7 @@ function harness(options: {
       },
     },
     git: options.git,
+    lookAtFolder: options.lookAtFolder,
   };
   return { sessions, created, archived, planItems, events, deps, routingCalls: () => routingCalls };
 }
@@ -402,7 +404,8 @@ test('a routing failure keeps the current harness', async () => {
 const WORK = { pullRequestUrl: 'https://github.com/owner/repo/pull/9', pullRequestLinkId: 'link-1', worktree: { repoRoot: '/repo', path: '/wt', branch: 'feature', base: 'main', createdByBridge: true } };
 const work = ({ pullRequestUrl, pullRequestLinkId, worktree }: Session) => ({ pullRequestUrl, pullRequestLinkId, worktree });
 const NOTHING = { pullRequestUrl: undefined, pullRequestLinkId: undefined, worktree: undefined };
-const noGit = { git: async () => ({ code: 0, stdout: '', stderr: '' }) as never };
+/** Neither git nor the folder is there. */
+const noGit = { git: async () => ({ code: 0, stdout: '', stderr: '' }) as never, lookAtFolder: async () => {} };
 
 test('the work leaves the old session before the new one gets it, and what others have changed meanwhile stays', async () => {
   const seen: unknown[] = [];
@@ -462,9 +465,24 @@ test('hierarchy preflight leaves a manager running when a replacement would orph
   assert.deepEqual(h.created, []);
 });
 
+test('without the folder of its work an agent is not handed off, and it goes on', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'ftown-handoff-')), gone = join(root, 'gone');
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const worktree = (path: string) => ({ repoRoot: root, path, branch: 'feature', base: 'main', createdByBridge: true });
+  // It works in its worktree. The other folder is only where it began.
+  for (const [fields, there] of [[{ workingDir: gone }, false], [{ workingDir: root, worktree: worktree(gone) }, false], [{ workingDir: gone, worktree: worktree(root) }, true]] as const) {
+    const h = harness({ git: noGit.git });
+    h.sessions.set('old', session({ id: 'old', ...fields }));
+    const handed = handoffSession(h.deps, 'old', { shellType: 'grok' });
+    if (there) { await handed; assert.equal(h.created[0].workingDir, root); continue; }
+    await assert.rejects(handed, { message: `Nothing was handed off: the project folder is missing: ${gone}` });
+    assert.deepEqual([h.events, h.created, h.sessions.get('old')!.status], [[], [], 'running']);
+  }
+});
+
 test('a handoff that an account limit forbids is refused before the old session stops', async () => {
   const run = async (fields: Partial<Session>, shellType: 'claude' | 'codex' | 'grok', check?: SessionHandoffDeps['checkAccount']) => {
-    const h = harness({ git: async () => ({ code: 0, stdout: '', stderr: '' }) as never });
+    const h = harness(noGit);
     h.sessions.set('old', session({ id: 'old', shellType: 'claude', workingDir: '/work', account: 'personal', ...fields }));
     if (check) h.deps.checkAccount = check;
     const error = await handoffSession(h.deps, 'old', { shellType }).then(() => undefined, (failure: Error) => failure);

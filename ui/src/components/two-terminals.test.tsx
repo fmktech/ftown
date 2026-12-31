@@ -20,7 +20,7 @@ const state = vi.hoisted(() => ({
   waits: new Set<string>(), waitsForStop: new Set<string>(), mode: "direct", room: true, look: new Set<() => void>(),
 }));
 vi.mock("@/hooks/useSessions", () => ({ useSessions: () => ({ sessions: state.sessions, listing: "done", missingLists: state.missingLists, createSession: state.createSession, handoffSession: vi.fn(), stopSession: state.stopSession,
-  actionError: "", clearActionError: vi.fn(), waitsForStop: state.waitsForStop, retrySession: state.retrySession, removeSession: state.removeSession, renameSession: vi.fn(), setSessionParent: vi.fn(), refreshSessions: vi.fn() }) }));
+  actionError: "", clearActionError: vi.fn(), keptWorktrees: [], forgetKeptWorktrees: vi.fn(), waitsForStop: state.waitsForStop, retrySession: state.retrySession, removeSession: state.removeSession, renameSession: vi.fn(), setSessionParent: vi.fn(), refreshSessions: vi.fn() }) }));
 vi.mock("@/hooks/useBridgeRpc", () => ({ useBridgeRpc: () => ({ bridgeExec: vi.fn(async () => ({ stdout: "", stderr: "", exitCode: 0 })), sendCommand: state.send, onSubscribed: () => () => {}, onResponse: () => () => {} }) }));
 vi.mock("@/hooks/useBridges", () => ({ useBridges: () => ({ bridges: [{ clientId: "c", bridgeId: "bridge-a", hostname: "alpha", connectedAt: "2026-12-01T00:00:00Z" }], hasBridges: true, presenceLoaded: true, lastSeen: new Map(), prepareLocalAccess: vi.fn() }) }));
 vi.mock("@/hooks/useAllSessionEvents", () => ({ useAllSessionEvents: () => ({ sessionActivity: state.activity, lastActivity: new Map(), markSessionIdle: vi.fn(), clearSessionAttention: vi.fn(async () => {}),
@@ -303,6 +303,11 @@ describe("what arrives", () => {
   it("both go: the map, and the line has the keyboard", async () => {
     const page = await pair("plum"); await leave(page, "fig", "plum"); await waitFor(() => expect(document.activeElement).toBe(screen.getByText("Fig and Plum are no longer in the list.").parentElement));
     press("nmq"); expect(screen.queryByRole("dialog")).toBeNull();
+  });
+  it("both go and one comes back: only the other is told as gone", async () => {
+    const page = await pair("plum"), before = state.sessions; await leave(page, "fig", "plum"); await screen.findByText("Fig and Plum are no longer in the list.");
+    state.sessions = before.filter(row => row.id !== "plum"); await page.draw(); expect(screen.getByText("Plum is no longer in the list.")).toBeTruthy();
+    state.sessions = before; await page.draw(); expect(screen.queryByText(/no longer in the list/)).toBeNull();
   });
   it("an answer sent in a band gives the keyboard to the terminal of its own side, or leaves it where the person went meanwhile", async () => {
     for (const went of [false, true]) {

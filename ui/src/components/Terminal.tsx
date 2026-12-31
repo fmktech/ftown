@@ -79,6 +79,8 @@ interface TerminalProps {
   phoneBar?: { status: ReactNode; menu: (details: string[]) => ReactNode };
   /** Takes the place of the whole session bar, `headerActions` and `phoneBar` included. */
   bar?: (now: TerminalNow) => ReactNode;
+  /** A line between the bar and the screen, which gets smaller by it. `lastUse`: when the person last used this terminal. */
+  strip?: (lastUse: () => number, copy: (text: string) => void) => ReactNode;
   /** Clipboard of the computer the person sits at. Without it, text pastes work and images and copy requests do nothing. */
   clipboard?: SessionClipboard;
 }
@@ -225,7 +227,7 @@ function TransportModeBadge({
   );
 }
 
-export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({ workspacePath, transport: liveTransport, offlineNotice, waiting, onHurry, connection: connectionNumber, sessionId, bridgeId, isRunning, bridgeIdentity, headerActions, bar, sessionName, pullRequestUrl, usage, persistedUsage, onMobileTap, shellType, onInterrupt, clipboard, phoneBar }, ref) {
+export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({ workspacePath, transport: liveTransport, offlineNotice, waiting, onHurry, connection: connectionNumber, sessionId, bridgeId, isRunning, bridgeIdentity, headerActions, bar, strip, sessionName, pullRequestUrl, usage, persistedUsage, onMobileTap, shellType, onInterrupt, clipboard, phoneBar }, ref) {
   // An offline computer is never attached to; clearing the notice restores the transport and the normal attach.
   const transport = offlineNotice ? null : liveTransport;
   const containerRef = useRef<HTMLDivElement>(null);
@@ -925,6 +927,8 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
           </div>
         </>
       )}
+
+      {sessionId && strip?.(() => lastUseRef.current, text => void copyFromTerminal(text))}
 
       {/* xterm container - always in DOM, no display:none */}
       <div

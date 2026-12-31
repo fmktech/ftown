@@ -3,6 +3,7 @@
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { Session } from "@/types";
+import type { KeptWorktree } from "@/lib/kept-worktrees";
 import type { SessionActivity } from "@/hooks/useAllSessionEvents";
 import { Dashboard, trackIdleSince } from "./Dashboard";
 import { buildBridgeCommand, buildBridgeStartCommand } from "@/lib/bridge-command";
@@ -15,7 +16,7 @@ import { loadBoard } from "@/lib/board-loader";
 import { loadManagement } from "@/lib/management-loader";
 
 const state = vi.hoisted(() => ({
-  sessions: [] as Session[],
+  sessions: [] as Session[], keptWorktrees: [] as KeptWorktree[], forgetKeptWorktrees: vi.fn(),
   bridges: [{ clientId: "client-a", bridgeId: "bridge-a", hostname: "alpha", connectedAt: "2026-10-16T00:00:00Z" }],
   activity: new Map<string, SessionActivity>(),
   lastActivity: new Map<string, { at: number; offset?: number }>(),
@@ -40,6 +41,8 @@ const state = vi.hoisted(() => ({
   terminalPaste: vi.fn(),
   terminalSendInput: vi.fn(),
   terminalFocus: vi.fn(),
+  /** When somebody last typed in the terminal. */
+  lastUse: (): number => 0,
   usageTarget: null as string | null,
   presenceLoaded: true,
   listing: "done" as "waiting" | "done" | "silent",
@@ -54,7 +57,7 @@ vi.mock("@/hooks/useSessions", () => ({ useSessions: (_client: unknown, _user: u
   return {
   sessions: state.sessions, listing: state.listing, missingLists: state.missingLists, createSession: state.createSession, handoffSession: state.handoffSession, stopSession: state.stopSession,
   retrySession: state.retrySession, removeSession: state.removeSession,
-  actionError: state.actionError, clearActionError: state.clearActionError, waitsForStop: state.waitsForStop,
+  actionError: state.actionError, clearActionError: state.clearActionError, keptWorktrees: state.keptWorktrees, forgetKeptWorktrees: state.forgetKeptWorktrees, waitsForStop: state.waitsForStop,
   renameSession: vi.fn(), setSessionParent: vi.fn(), refreshSessions: state.refreshSessions,
   };
 } }));
@@ -80,9 +83,9 @@ const soon = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/management-loader", async original => ({ ...await original<typeof import("@/lib/management-loader")>(), managementSoon: soon }));
 vi.mock("./Terminal", async () => {
   const { forwardRef, useImperativeHandle } = await import("react");
-  return { Terminal: forwardRef(function Terminal({ sessionId, headerActions, phoneBar, bar, connection }: { sessionId: string | null; bar?: (now: { connection: string | null; problem: string | null; tokens: string | null }) => ReactNode; connection?: number; headerActions?: ReactNode; phoneBar?: { status: ReactNode; menu: (details: string[]) => ReactNode } }, ref) {
+  return { Terminal: forwardRef(function Terminal({ sessionId, headerActions, phoneBar, bar, connection, strip }: { sessionId: string | null; strip?: (lastUse: () => number, copy: (text: string) => void) => ReactNode; bar?: (now: { connection: string | null; problem: string | null; tokens: string | null }) => ReactNode; connection?: number; headerActions?: ReactNode; phoneBar?: { status: ReactNode; menu: (details: string[]) => ReactNode } }, ref) {
     useImperativeHandle(ref, () => ({ sendInput: state.terminalSendInput, focus: state.terminalFocus, refit: vi.fn(), getText: state.terminalGetText, paste: state.terminalPaste }));
-    return <section aria-label="Terminal session header"><div data-testid="terminal" data-connection={connection} tabIndex={-1}>{sessionId}</div>{bar ? sessionId && bar({ connection: "Direct connection", problem: null, tokens: "3K in" }) : phoneBar ? <>{phoneBar.status}{phoneBar.menu(["linux-builder · P2P"])}</> : headerActions}</section>;
+    return <section aria-label="Terminal session header"><div data-testid="terminal" data-connection={connection} tabIndex={-1}>{sessionId}</div>{bar ? sessionId && bar({ connection: "Direct connection", problem: null, tokens: "3K in" }) : phoneBar ? <>{phoneBar.status}{phoneBar.menu(["linux-builder · P2P"])}</> : headerActions}{strip?.(state.lastUse, () => {})}</section>;
   }) };
 });
 vi.mock("./MobileControlBar", async () => {
@@ -128,7 +131,7 @@ beforeEach(() => {
   state.usageTarget = null;
   state.presenceLoaded = true;
   state.listing = "done";
-  state.actionError = "";
+  state.actionError = ""; state.keptWorktrees = [];
   state.missingLists = new Map();
   state.rpcCommands = [];
   state.rpcPayloads = [];
@@ -172,6 +175,20 @@ it("says at the top why Stop, Rerun or a new name did not work, until the person
   state.actionError = "“Regular shell” could not be stopped. Not allowed."; dashboard();
   const line = screen.getByRole("alert"); expect(line.textContent).toContain(state.actionError);
   fireEvent.click(within(line).getByRole("button", { name: "Dismiss" })); expect(state.clearActionError).toHaveBeenCalledTimes(1);
+});
+
+it("says quietly which worktree stays after Remove and why, and leaves the keyboard where it is", () => {
+  const one = { id: "a", name: "alpha work", path: "/repo/.claude/worktrees/alpha", reason: "1 file that git ignores: .env" };
+  const before = document.createElement("input"); document.body.append(before); before.focus(); onTestFinished(() => before.remove());
+  state.keptWorktrees = [one]; const view = dashboard();
+  const line = screen.getByTestId("kept-worktrees"); expect(line.getAttribute("role")).toBe("status"); expect(screen.queryByRole("alert")).toBeNull(); expect(screen.queryByRole("dialog")).toBeNull();
+  expect(line.textContent).toBe("“alpha work” was removed. Its worktree stays: /repo/.claude/worktrees/alpha (1 file that git ignores: .env)To remove it all the same: “ftown worktrees remove” with this path, on its computer.Dismiss");
+  expect(document.activeElement).toBe(before);
+  const button = within(line).getByRole("button", { name: "Dismiss" }); expect(fireEvent.mouseDown(button)).toBe(false);
+  fireEvent.click(button); expect(state.forgetKeptWorktrees).toHaveBeenCalledTimes(1);
+  view.unmount(); state.keptWorktrees = [one, { ...one, id: "b", name: "beta", path: "/repo/b", reason: "uncommitted changes" }]; dashboard();
+  const both = screen.getByTestId("kept-worktrees"); expect(both.textContent).toContain("2 agents were removed. Their worktrees stay:");
+  expect(within(both).getAllByRole("listitem").map(item => item.textContent)).toEqual(["“alpha work”: /repo/.claude/worktrees/alpha (1 file that git ignores: .env)", "“beta”: /repo/b (uncommitted changes)"]);
 });
 
 it("does not reissue bridge update reads when Dashboard rerenders with a fresh RPC callback", async () => {
@@ -641,6 +658,7 @@ describe("inbox document title", () => {
 const childPrompt = { channel: "mail" as const, questions: [{ question: "Which database?", options: [{ label: "Postgres" }, { label: "SQLite" }], multiSelect: false, allowText: false }] };
 
 describe("coordinator attention", () => {
+  beforeAll(async () => { await import("@/components/map"); }, 60_000);
   const childNotice = { type: "agent_needs_input" as const, title: "Database", message: "Which database?", receivedAt: 10, attentionId: "att-child", attentionSequence: 1, route: "parent" as const, routedTo: "boss", prompt: childPrompt };
 
   function bossSessions() {
@@ -676,6 +694,16 @@ describe("coordinator attention", () => {
     return notice;
   }
 
+  it("the map's bar on a phone says that a worker's question waits, and not that it is a preview", async () => {
+    useLayout("mobile"); bossSessions(); localStorage.setItem("ftown:map2:user", "true");
+    mountDashboard(); fireEvent.click(await screen.findByRole("button", { name: /^Boss, / }, { timeout: 10_000 }));
+    const views = () => within(screen.getByTestId("terminal-header")).getAllByRole("tab").map(tab => `${tab.getAttribute("aria-label")}${tab.getAttribute("aria-selected") === "true" ? "*" : ""}`), press = (name: string) => fireEvent.click(within(screen.getByTestId("terminal-header")).getByRole("tab", { name }));
+    expect(views()).toEqual(["Overview", "Terminal*"]); press("Overview");
+    await waitFor(() => expect(overview()).toBeTruthy());
+    fireEvent.click(within(overview()!).getByRole("button", { name: /Worker/ })); fireEvent.click(within(overview()!).getByRole("button", { name: /Database · with Boss/ }));
+    expect(views()).toEqual(["Waiting*", "Overview", "Terminal"]); expect(childPane()).toBeTruthy();
+    press("Terminal"); expect(views()).toEqual(["Waiting, 1", "Overview", "Terminal*"]); press("Waiting, 1"); expect(views()).toEqual(["Waiting*", "Overview", "Terminal"]); expect(childPane()).toBeTruthy();
+  });
   it.each(layouts)("opens a question waiting with the manager from the child row and answers it in the side pane (%s)", async layout => {
     useLayout(layout);
     bossSessions();
@@ -1626,6 +1654,28 @@ describe.each(layouts)("a reply that was begun, after a reload (%s)", layout => 
     const item = () => document.querySelector<HTMLElement>('section[aria-label="Inbox"] [data-inbox-entry="ordinary"]')!, inbox = () => fireEvent.click(screen.getAllByRole("button", { name: /^Inbox/ })[0]);
     waiting({ ordinary: question("a") }); mountDashboard(); inbox(); fireEvent.click(within(item()).getByRole("button", { name: "Reply" })); fireEvent.change(written(item()), { target: { value: "half" } });
     reload(); expect(item().closest<HTMLElement>("section")!.hidden).toBe(true); inbox(); expect(written(item()).value).toBe("half");
+  });
+});
+
+describe.each(layouts)("a begun reply whose question was closed elsewhere (%s)", layout => {
+  beforeEach(() => { useLayout(layout); fixtures(false); });
+  afterEach(() => { state.lastUse = () => 0; });
+  const line = () => screen.queryByTestId("unsent-reply");
+  function begun() {
+    const page = dashboard(), replies = new BegunReplies(page.client, "user", new Map());
+    const question = { bridgeId: "bridge-a", sessionId: "ordinary", eventId: "att-a" }; replies.write(question, { reply: "half", answer: null }); replies.close(question, "unsent");
+    return page;
+  }
+
+  it("stays the very same line at its agent through every break of the connection", async () => {
+    const { rerender, shown } = begun(); enter(/Regular shell/); const first = line(); expect(first).not.toBeNull();
+    for (const connectionStatus of ["disconnected", "connected", "disconnected", "connected"] as const) { await act(async () => { rerender(cloneElement(shown, { connectionStatus })); }); expect(line()).toBe(first); }
+  });
+
+  it("is not at the next agent for a moment, also while somebody types", () => {
+    state.lastUse = () => Date.now(); begun(); enter(/Regular shell/); expect(line()).not.toBeNull();
+    if (layout === "mobile") fireEvent.click(phoneTab(/^Workspace/));
+    enter(/project-t42-implement/); expect(line()).toBeNull();
   });
 });
 
@@ -3021,12 +3071,16 @@ describe("the map as the page", () => {
     if (layout === "wide") expect(state.terminalFocus).toHaveBeenCalled(); else expect(state.terminalFocus).not.toHaveBeenCalled();
     expect(within(header()).getByRole("heading").textContent).toBe("Boss");
   });
-  it("on a phone, today's tabs stand over a terminal only when there is something else to choose", async () => {
-    useLayout("mobile");
+  it("on a phone one bar has the way back and the views, and no row stands above it", async () => {
+    useLayout("mobile"); const header = () => screen.getByTestId("terminal-header");
     const { open } = await start();
     fireEvent.click(open); // It has a worker, so there is the overview.
-    expect(screen.getAllByRole("tab").map(tab => tab.textContent)).toEqual(["Map", "Overview", "Terminal"]);
-    fireEvent.click(screen.getByRole("tab", { name: "Map" }));
+    const row = screen.getByRole("tablist", { name: "Workspace navigation" }); expect(header().contains(row)).toBe(true);
+    expect(within(row).getAllByRole("tab").map(tab => tab.getAttribute("aria-label"))).toEqual(["Overview", "Terminal"]);
+    // The same bar stands above the Overview, with the terminal behind it.
+    const bar = header(); fireEvent.click(screen.getByRole("tab", { name: "Overview" }));
+    expect(header()).toBe(bar); expect(screen.getByRole("tab", { name: "Overview" }).getAttribute("aria-selected")).toBe("true"); expect(bar.closest(".session-terminal-pane")).toBeNull();
+    fireEvent.click(within(header()).getByRole("button", { name: /^Back to the map/ }));
     cleanup(); window.history.replaceState(null, "");
     localStorage.setItem("ftown:map2:user", "true");
     state.sessions = [session("one", "One")];
@@ -3290,6 +3344,20 @@ describe("the map as the page: nobody loses the way", () => {
       { bridgeId: "bridge-a", label: "Mac Studio", privateOnly: false, online: true, terminalGeneration: 0 }, { bridgeId: "locked", label: "Laptop", privateOnly: false, online: false, terminalGeneration: 0, needsUnlock: true }] });
     const unlock = screen.getByRole("button", { name: "Unlock with passkey" }); fireEvent.pointerDown(unlock); fireEvent.click(unlock); expect(connect).toHaveBeenCalledOnce();
     await arrive(); expect(covered()).toBe(false); expect(screen.getByTestId("terminal").textContent).toBe("late");
+  });
+  const GONE = "Boss is no longer in the list.";
+  it.each([["wide", "refused"], ["mobile", "refused"], ["wide", "away"], ["mobile", "away"]] as const)("%s: an agent that Remove did not take away is not told as gone: %s", async (layout, how) => {
+    useLayout(layout); const view = await start(), before = state.sessions; fireEvent.click(screen.getByRole("button", { name: /^Boss, / })); await opened();
+    // The page takes the agent out at once when its computer is there. Else it stays.
+    state.removeSession.mockImplementationOnce(() => { if (how === "refused") state.sessions = before.filter(row => row.id !== "boss"); });
+    fireEvent.click(within(screen.getByTestId("terminal-header")).getByRole("button", { name: /More|actions/i })); fireEvent.click(await screen.findByRole("menuitem", { name: "Remove" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Remove session" })); expect(state.removeSession).toHaveBeenCalledOnce();
+    await waitFor(() => expect(covered()).toBe(true));
+    const again = async () => { await act(async () => { view.rerender(cloneElement(view.shown)); }); };
+    if (how === "refused") { expect(screen.getByText(GONE)).toBeTruthy(); state.sessions = before; await again(); }
+    expect(screen.queryByText(GONE)).toBeNull(); expect(await screen.findByRole("button", { name: /^Boss, / }, { timeout: 10_000 })).toBeTruthy();
+    // Later, on the map, it is taken away by somebody else: nothing old comes up again.
+    state.sessions = before.filter(row => row.id !== "boss"); await again(); expect(screen.queryByText(GONE)).toBeNull();
   });
   it("letters typed on when the open agent goes are no commands of the map, until the line is closed", async () => {
     useLayout("wide"); vi.mocked(window.requestAnimationFrame).mockImplementation(run => { queueMicrotask(() => run(0)); return 1; });

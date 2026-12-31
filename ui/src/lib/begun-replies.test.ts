@@ -113,3 +113,29 @@ it("a reply that arrived leaves nothing behind", async () => {
   await queueSessionReply(async command => ({ requestId: command.requestId, success: true, data: { sessionId: "s", status: "queued", messageId: "m", replyId: (command.payload as { replyId: string }).replyId } }), "owner", entry, "yes, go on");
   expect([localStorage.length, sessionStorage.length]).toEqual([0, 0]); expect(unconfirmedReply("owner", entry, "yes, go on")).toBeNull();
 });
+
+it("a text whose question was closed is marked in its place: same age, same end, and it is not asked for again", async () => {
+  page().write(birch, reply("half")); vi.advanceTimersByTime(60_000); page().close(birch, "unsent");
+  for (let start = 0; start < 2; start++) { sweepBegun(); expect(page().questions()).toEqual([]); expect(page().closed(birch)).toEqual([{ question: birch, how: "unsent", text: "half" }]); }
+  expect(localStorage).toHaveLength(1); expect(page().closed({ ...birch, sessionId: "t" })).toEqual([]); expect(page().closed(moss)).toEqual([]); expect(page("other-owner").closed(birch)).toEqual([]);
+  vi.advanceTimersByTime(KEPT_MS - 60_001); expect(page().closed(birch)).toHaveLength(1); vi.advanceTimersByTime(1); expect(page().closed(birch)).toEqual([]);
+});
+
+it("typing on keeps the mark, an open question takes it away, and the page that wrote the text may still remove it", () => {
+  const here = page(); here.write(birch, reply("half")); here.close(birch, "maybe"); here.write(birch, reply("half and more"));
+  expect(page().closed(birch)).toEqual([{ question: birch, how: "maybe", text: "half and more" }]);
+  here.open(birch); expect(page().closed(birch)).toEqual([]); expect(page().read(birch)).toEqual(reply("half and more")); expect(page().questions()).toEqual([birch]);
+  here.close(birch, "unsent"); here.write(birch, null); expect(localStorage).toHaveLength(0);
+});
+
+it("a choice without a word is nothing to give back", () => {
+  page().write(birch, { reply: " ", answer: { question: "q", entries: [{ selected: [1] }] } }); page().close(birch, "unsent"); expect(localStorage).toHaveLength(0);
+  page().close(birch, "unsent"); expect(localStorage).toHaveLength(0);
+});
+
+it("a marked text goes with the account, the computer and its key", () => {
+  const marked = () => { page().write(birch, reply("half")); page().close(birch, "unsent"); };
+  marked(); clearAccount("owner"); expect(localStorage).toHaveLength(0);
+  marked(); at.key = "key-2"; expect(page().closed(birch)).toEqual([]); page().questions(); expect(localStorage).toHaveLength(0);
+  at.permissions = []; expect(page().closed(birch)).toEqual([]);
+});

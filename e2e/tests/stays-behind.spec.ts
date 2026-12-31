@@ -63,7 +63,7 @@ for (const map of [false, true]) {
       if (map) await expect(mark).toBeVisible({ timeout: 30_000 });
       else await expect(row.getByRole("tab", { name: "Waiting", exact: true })).toHaveAccessibleDescription("1 waiting", { timeout: 30_000 });
       await fixture.register(id, "plan.html");
-      if (map) await expect(page.getByRole("button", { name: "Preview, new" })).toBeVisible({ timeout: 30_000 });
+      if (map) await expect(page.getByRole("button", { name: `More about ${name}. New preview` })).toBeVisible({ timeout: 30_000 });
       else await expect(page.locator('[id="session-preview-panel"]')).toBeHidden();
       await expect(terminal).toBeVisible(); await expect(field).toBeFocused();
       if (map) { await expect(row).toHaveCount(0); await expect(line).toHaveCount(0); }
