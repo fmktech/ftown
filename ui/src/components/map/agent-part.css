@@ -11,3 +11,5 @@
 .m2-agent-sign { flex: none; width: 20px; height: 20px; color: var(--m2-ink); }
 .m2-agent-sign > span { display: grid; place-items: center; width: 100%; height: 100%; }
 .m2-agent-sign svg { width: 100%; height: 100%; }
+/* The sign of a shell is written, not drawn: as large as the drawn ones. */
+.m2-agent-sign span > span { font-size: 14px; }
