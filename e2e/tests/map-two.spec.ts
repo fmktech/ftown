@@ -166,9 +166,14 @@ test("without a line: each letter waits for its own agent, and closing asks firs
     await page.getByRole("button", { name: `Close the terminal of ${plum}` }).click();
     const ask = page.getByRole("dialog", { name: `Text for ${plum} has not been sent yet` });
     await expect(ask).toBeVisible(); await ask.getByRole("button", { name: "Keep it open" }).click(); await hasKeyboard(page, plum);
+    // It goes by itself only if the line is back within ten seconds, and nobody knows how fast this machine is. So the line stays away until both wait for the person.
+    for (const name of [fig, plum]) await expect(waiting(page, name).getByRole("status")).toHaveText("3 characters not sent", { timeout: 45_000 });
     await broker.reconnect(); await direct.reconnect();
-    await expect.poll(() => text(page, plum), { timeout: 45_000 }).toMatch(/\$abc$/);
-    await expect.poll(() => text(page, fig), { timeout: 45_000 }).toMatch(/\$xyz$/);
+    for (const [name, own] of [[plum, /\$abc$/], [fig, /\$xyz$/]] as const) {
+      await waiting(page, name).getByRole("button", { name: "Send", exact: true }).click({ timeout: 45_000 });
+      await expect.poll(() => text(page, name), { timeout: 45_000 }).toMatch(own);
+      await expect(waiting(page, name)).toHaveCount(0);
+    }
   });
 });
 
