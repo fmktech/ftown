@@ -112,8 +112,9 @@ test("text typed during a short gap is sent once by itself, but only to the scre
     await broker.reconnect();
     await expectTerminalPath(page, "Encrypted relay");
   };
-  const count = async (label: string) => {
-    await page.clock.setFixedTime(Date.now());
+  /** `after`: how long the person paused before it, for the page. It joins text that waits if it follows on it within a second. */
+  const count = async (label: string, after = 0) => {
+    await page.clock.setFixedTime(Date.now() + after);
     await terminalInput(page, `printf "${label}%s\\n" "\${E2E_COUNT:-0}"`);
   };
   await withShells([name], async () => {
@@ -139,7 +140,7 @@ test("text typed during a short gap is sent once by itself, but only to the scre
     await expect(rows).toContainText("ANOTHERSCREEN", { timeout: 30_000 });
     await expect(heldInput(page).getByRole("button", { name: "Send", exact: true })).toBeEnabled({ timeout: 30_000 });
     await expect(heldInput(page).getByRole("status")).toHaveText(/not sent$/);
-    await count("OTHER");
+    await count("OTHER", 2_000);
     await expect(rows).toContainText("OTHER1");
     await expect(inputNotice(page)).toBeHidden();
   });
