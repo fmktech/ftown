@@ -1,4 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
+import { test } from "../helpers/fixtures";
 import { loginWorkspace } from "../helpers/pq-workspace";
 
 /** The ground of the map, light and dark (ui/src/app/look.css). */

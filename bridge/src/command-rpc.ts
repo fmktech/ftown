@@ -846,11 +846,11 @@ export function createCommandHandler(deps: CommandRpcDeps): (command: Command, v
             break;
           }
 
-          const { removed, error } = await sessionController.remove(payload.sessionId, {
+          const { removed, error, worktreeOutcome } = await sessionController.remove(payload.sessionId, {
             onlyIfFinished: payload.onlyIfFinished,
           });
 
-          response = error ? { requestId: command.requestId, success: false, error } : { requestId: command.requestId, success: true, data: { removed } };
+          response = error ? { requestId: command.requestId, success: false, error } : { requestId: command.requestId, success: true, data: { removed, ...(worktreeOutcome && { worktreeOutcome }) } };
           break;
         }
 

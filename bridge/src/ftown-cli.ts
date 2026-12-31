@@ -39,7 +39,7 @@ Subcommands:
   events     Tree event log for this session's tree
   attention  Answer or escalate questions routed from child sessions
   brief      Manager brief for a session (show, set, note)
-  worktrees  List or prune bridge-owned git worktrees
+  worktrees  List, prune or remove git worktrees that ftown made
   plan       Manager plan list (add, start, done, drop, todo, edit, rm)
   bridges    List the other bridges of this workspace (--probe to check which answer)
   instructions  Read bridge guidance or sync shared global instructions

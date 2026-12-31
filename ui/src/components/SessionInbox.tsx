@@ -240,7 +240,7 @@ export function InboxItemBody({ entry, onOpenSession, onDismiss, onReply, onAnsw
 }
 
 function InboxItem({ entry, kind, hidden, onOpenSession, onDismiss, onReply, onAnswer, onDraft }: { onDraft: (entry: InboxEntry, typed: boolean) => void; entry: InboxEntry; kind: "waiting" | "finished" | "withParent"; hidden?: boolean; onOpenSession: (id: string) => void; onDismiss: (entry: InboxEntry) => Promise<void>; onReply: (entry: InboxEntry, message: string) => Promise<void>; onAnswer: (entry: InboxEntry, answers: AttentionAnswerEntry[]) => Promise<AttentionAnswerSubmitResult> }) {
-  return <article data-inbox-entry={entry.session.id} hidden={hidden} className={`min-w-0 ${kind === "finished" ? "" : "space-y-2"} rounded-md border border-[var(--border-muted)] bg-[var(--bg-base)] p-3 ${kind === "withParent" ? "opacity-60" : ""}`} style={kind === "waiting" && !entry.closed ? { borderLeft: "3px solid var(--status-pending)" } : undefined}>
+  return <article data-inbox-entry={entry.session.id} data-kind={entry.closed ? "closed" : kind} hidden={hidden} className={`min-w-0 ${kind === "finished" ? "" : "space-y-2"} rounded-md border border-[var(--border-muted)] bg-[var(--bg-base)] p-3 ${kind === "withParent" ? "opacity-60" : ""}`}>
     <InboxItemBody layout={kind === "finished" ? "row" : "card"} entry={entry} onOpenSession={onOpenSession} onDismiss={onDismiss} onReply={onReply} onAnswer={onAnswer} onDraft={onDraft} />
   </article>;
 }

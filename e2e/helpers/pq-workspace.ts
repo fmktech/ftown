@@ -12,7 +12,9 @@ const cli = join(E2E_DIR, "../bridge/dist/ftown-cli.js");
 const passkeyFile = join(BRIDGE_HOME, "workspace-passkey.json");
 const labels = { writer: "E2E Writer", member: "E2E Member" };
 const enrolled = new WeakSet<BrowserContext>();
+/** Only a test from ./fixtures removes its browser again. One that is left behind slows down the tests after it. */
 const devicesByTest = new Map<string, Set<string>>();
+export const removesItsBrowser = (testId: string): void => { devicesByTest.set(testId, new Set()); };
 
 export async function ownerCommand<T>(...args: string[]): Promise<T> {
   const tmuxDir = readFileSync(join(E2E_DIR, ".bridge.tmux"), "utf8").trim();
@@ -35,6 +37,8 @@ function button(page: Page | Locator, name: string) {
 }
 
 async function enroll(page: Page, browserLabel: string, credential?: VirtualCredential) {
+  const devices = devicesByTest.get(test.info().testId);
+  if (!devices) throw new Error("Take `test` from ../helpers/fixtures: it removes this browser from the workspace after the test");
   const { inviteId, url } = await ownerCommand<{ inviteId: string; url: string }>("invite", "--role", "pq-browser", "--json");
   if (new URL(url).origin !== UI_BASE_URL) throw new Error("Unexpected workspace invitation origin");
 
@@ -61,9 +65,7 @@ async function enroll(page: Page, browserLabel: string, credential?: VirtualCred
     if (!endpointId) throw new Error("Verified workspace enrollment has no device ID");
     await ownerCommand("approve", inviteId, browserComparison);
     approved = true;
-    const id = test.info().testId;
-    if (!devicesByTest.has(id)) devicesByTest.set(id, new Set());
-    devicesByTest.get(id)!.add(endpointId);
+    devices.add(endpointId);
     await expect(code).toBeHidden({ timeout: 45_000 });
     enrolled.add(page.context());
   } finally {

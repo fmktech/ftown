@@ -12,6 +12,7 @@ import {
   type WorktreeRetireDecision,
   type WorktreeStatus,
 } from './coordination/contract-b.js';
+import { lookInWorktree, silentLoss, type WorktreeContents } from './worktree-contents.js';
 
 export {
   WorktreeError,
@@ -109,6 +110,8 @@ async function comparisonBase(cwd: string, base: string): Promise<string> {
   if (originDefault.startsWith('refs/remotes/origin/') && await hasCommit(cwd, originDefault)) return originDefault;
   throw new Error(`${lost ? `The base was noted as '${base}', which names no branch,` : `The base branch '${base}' is gone,`} and the default branch of origin is not known here`);
 }
+
+const commitsInNoBranch = (count: number): string => count === 1 ? '1 commit that is in no branch' : `${count} commits that are in no branch`;
 
 export class GitWorktrees implements WorktreeApi {
   constructor(_options: GitWorktreesOptions = {}) {}
@@ -222,6 +225,9 @@ export class GitWorktrees implements WorktreeApi {
         unpushed: null,
         mergedIntoBase: false,
         notInBranch: 0,
+        ignored: { count: 0, folders: 0, names: [] },
+        hidden: { count: 0, folders: 0, names: [] },
+        unusedPatterns: [],
       };
     }
 
@@ -240,14 +246,6 @@ export class GitWorktrees implements WorktreeApi {
         'git_failed',
         `Worktree path '${wt.path}' is not a standalone worktree toplevel (resolved to '${topLevel}')`,
       );
-    }
-
-    let dirty: boolean;
-    try {
-      const porcelain = (await runGit(realWtPath, ['status', '--porcelain'])).stdout;
-      dirty = porcelain.trim().length > 0;
-    } catch (err) {
-      throw new WorktreeError('git_failed', `Failed to read worktree status: ${errorMessage(err)}`);
     }
 
     // The folder can have something else checked out than its branch. Commits made on a detached HEAD go with the folder.
@@ -320,12 +318,20 @@ export class GitWorktrees implements WorktreeApi {
       }
     }
 
+    // The last question, so that little time is left between it and a removal.
+    let contents: WorktreeContents;
+    try {
+      contents = await lookInWorktree(realWtPath);
+    } catch (err) {
+      throw new WorktreeError('git_failed', `Failed to look what is in the worktree: ${errorMessage(err)}`);
+    }
+
     return {
       path: wt.path,
       branch: wt.branch,
       base,
       exists: true,
-      dirty,
+      ...contents,
       ahead,
       unpushed,
       mergedIntoBase,
@@ -343,8 +349,12 @@ export class GitWorktrees implements WorktreeApi {
     if (status.notInBranch > 0) {
       return {
         action: 'retain',
-        reason: status.notInBranch === 1 ? '1 commit that is in no branch' : `${status.notInBranch} commits that are in no branch`,
+        reason: commitsInNoBranch(status.notInBranch),
       };
+    }
+    const silent = silentLoss(status);
+    if (silent) {
+      return { action: 'retain', reason: silent };
     }
     if (status.mergedIntoBase) {
       return { action: 'remove', deleteBranch: true };
@@ -365,6 +375,21 @@ export class GitWorktrees implements WorktreeApi {
       };
     }
     return { action: 'retain', reason: 'unmerged branch' };
+  }
+
+  async whatGoes(wt: SessionWorktree): Promise<string[]> {
+    // Each question by itself: a base that is gone must not hide the names of the files.
+    const [contents, commits] = await Promise.all([
+      lookInWorktree(wt.path).catch(() => null),
+      runGit(wt.path, ['rev-list', '--count', 'HEAD', '--not', '--branches', '--tags', '--remotes']).then(result => Number.parseInt(result.stdout, 10), () => 0),
+    ]);
+    const silent = contents && silentLoss({ ...contents, unusedPatterns: [] });
+    return [
+      ...(contents?.dirty ? ['uncommitted changes'] : []),
+      ...(commits > 0 ? [commitsInNoBranch(commits)] : []),
+      ...(silent ? [silent] : []),
+      ...(contents ? [] : ['files that ftown could not look at']),
+    ];
   }
 
   async remove(wt: SessionWorktree, opts: { force: boolean; deleteBranch: boolean }): Promise<void> {

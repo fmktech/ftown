@@ -62,7 +62,7 @@ export function InstructionsDialog({ bridgeId, name, send, close }: Props) {
   return <dialog ref={ref} className="computers-dialog p-5" aria-labelledby="instruction-title" onCancel={event => { event.preventDefault(); close(); }}>
     <header className="flex items-center justify-between gap-2">
       <h2 id="instruction-title" className="text-lg font-semibold">Agent instructions · {name}</h2>
-      <button className="btn-ghost touch-size" onClick={close} aria-label="Close agent instructions">×</button>
+      <button className="btn-ghost window-close touch-size" onClick={close} aria-label="Close agent instructions">×</button>
     </header>
     {(["global", "bridge"] as const).map(scope => <InstructionField key={bridgeId + scope} bridgeId={bridgeId} scope={scope} name={name} send={send} />)}
   </dialog>;

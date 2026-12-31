@@ -1,5 +1,6 @@
 "use client";
 
+import { keptWorktree, type KeptWorktree } from "@/lib/kept-worktrees";
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import type { MessageClient, MessageSubscription } from "@/lib/message-client";
 import { v4 as uuidv4 } from "uuid";
@@ -201,6 +202,9 @@ interface UseSessionsResult {
   /** Why the last Stop, Rerun or new name did not work or was not sent; empty: nothing to say. */
   actionError: string;
   clearActionError: () => void;
+  /** Worktrees that stay although this page removed their agents. */
+  keptWorktrees: readonly KeptWorktree[];
+  forgetKeptWorktrees: () => void;
   /** Agents whose Rerun waits until their computer has answered Stop. */
   waitsForStop: ReadonlySet<string>;
   removeSession: (sessionId: string, onlyIfFinished?: boolean, ownerOnline?: boolean) => void;
@@ -268,6 +272,8 @@ export function useSessions(
   const [actionError, setActionError] = useState("");
   const [waitsForStop, setWaitsForStop] = useState<ReadonlySet<string>>(new Set());
   const clearActionError = useCallback(() => setActionError(""), []);
+  const [keptWorktrees, setKeptWorktrees] = useState<readonly KeptWorktree[]>([]);
+  const forgetKeptWorktrees = useCallback(() => setKeptWorktrees([]), []);
   const turns = useMemo(() => {
     const changed = () => setWishes(n => n + 1);
     /** Sends a change of one session and takes the computer's answer into the list: its report may take another way and come later. */
@@ -341,7 +347,7 @@ export function useSessions(
     sessionPositionRef.current = { offset: 0, epoch: "" };
     sessionNeedsSnapshotRef.current = true;
     setListing("waiting");
-    setActionError(""); setWaitsForStop(new Set());
+    setActionError(""); setKeptWorktrees([]); setWaitsForStop(new Set());
     updateSessions(() => []);
     const runtime = client?.securityRuntime;
     if (!userId || !runtime?.identity?.endpoint.id || !runtime.pinnedBridges) return;
@@ -531,7 +537,7 @@ export function useSessions(
     };
     removeRef.current = (id, optimistic, onlyIfFinished) => {
       if (!active) return;
-      const bridgeId = sessionsRef.current.find(s => s.id === id)?.bridgeId ?? optimisticRef.current.get(id)?.bridgeId;
+      const row = sessionsRef.current.find(s => s.id === id), bridgeId = row?.bridgeId ?? optimisticRef.current.get(id)?.bridgeId;
       if (bridgeId && isRemoved(id, bridgeId)) return;
       const target = bridgeId && ownerCacheKey(client, userId, bridgeId);
       const payload: RemoveSessionPayload = { sessionId: id, onlyIfFinished, ...(bridgeId ? { bridgeId } : {}) };
@@ -545,6 +551,8 @@ export function useSessions(
       void sendCommand(command).then(response => {
         if (!active) return;
         if (!response.success) { rollback(command.requestId); return; }
+        const kept = keptWorktree(id, row?.name || row?.prompt?.slice(0, 36) || "Session", response.data);
+        if (kept) setKeptWorktrees(now => [...now.filter(before => before.id !== id), kept]);
         if (bridgeId && target === ownerCacheKey(client, userId, bridgeId) && (response.data as { removed?: unknown } | undefined)?.removed === true) {
           // Guarded bulk clears can succeed without a session-update publication.
           // Only a confirmed removal from our requested owner changes its cache.
@@ -1022,6 +1030,8 @@ export function useSessions(
     sessions: shown,
     actionError,
     clearActionError,
+    keptWorktrees,
+    forgetKeptWorktrees,
     waitsForStop,
     createSession,
     stopSession,
