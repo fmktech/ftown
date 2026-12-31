@@ -223,7 +223,7 @@ export function ModelRoutingDialog({ open, bridgeId, name, send, onClose }: { op
         </div>
         <div className="flex items-center gap-1">
           <button type="button" className={`${button} border border-[var(--border-muted)] hover:bg-[var(--bg-elevated)]`} disabled={loading || locked} onClick={() => void routing.load(bridgeId, true)}>Refresh</button>
-          <button type="button" aria-label="Close model routing" className={`${button} flex min-w-11 items-center justify-center text-lg text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]`} disabled={locked} onClick={requestClose}>×</button>
+          <button type="button" aria-label="Close model routing" className={`${button} window-close flex min-w-11 items-center justify-center text-lg text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]`} disabled={locked} onClick={requestClose}>×</button>
         </div>
       </header>
 

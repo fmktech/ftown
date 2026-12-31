@@ -36,7 +36,7 @@ export function ProjectSettingsDialog({ project, computers, allowed, storageHome
   return <dialog ref={ref} className="computers-dialog p-5" aria-labelledby="project-settings-title"
     onCancel={e => { e.preventDefault(); if (!busy) close(); }}>
     <header className="flex items-center justify-between gap-2"><h2 className="text-lg font-semibold" id="project-settings-title">Project settings</h2>
-      <button type="button" className="btn-ghost min-h-11 min-w-11" disabled={busy} onClick={close} aria-label="Close project settings">×</button></header>
+      <button type="button" className="btn-ghost window-close min-h-11 min-w-11" disabled={busy} onClick={close} aria-label="Close project settings">×</button></header>
     <fieldset disabled={busy} className="min-w-0 space-y-4">
       <form className="flex flex-wrap items-end gap-2" onSubmit={e => { e.preventDefault(); void submit(() => changeName(name.trim())); }}>
         <label className="flex min-w-0 flex-1 basis-48 flex-col gap-1">Project name<input className="touch-height w-full min-w-0 rounded border border-[var(--border-muted)] bg-[var(--bg-base)] p-2 text-base" maxLength={256} value={name} onChange={e => setName(e.target.value)} /></label>
