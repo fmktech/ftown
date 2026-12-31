@@ -82,4 +82,13 @@
 .m2 .m2-inbox-today section > div { padding: 4px; max-width: none; }
 .m2 .m2-inbox-today section > div > div:first-child { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); margin: 0; }
 .m2 .m2-inbox-today section > div > div:first-child button { visibility: hidden; }
+/* The cards of the inbox: yellow above what waits, as its note on the map. */
+.m2 .m2-inbox-today h2 { padding-top: 14px; font-size: 16px; font-weight: 700; color: var(--m2-ink); }
+.m2 .m2-inbox-today h2 button { font: inherit; }
+/* What is with a manager is quieter by its words and its edge, never see-through: that is hard to read, also once it is closed and has text to copy. */
+.m2 .m2-inbox-today article { opacity: 1; padding: 12px 14px; border: 2px solid var(--m2-line); border-radius: 16px; background: var(--m2-card); }
+.m2 .m2-inbox-today article[data-kind="waiting"] { border: 3px solid var(--m2-border); }
+.m2 .m2-inbox-today article[data-kind="waiting"] > div:first-child { margin: -12px -14px 12px; padding: 8px 14px 9px; border-bottom: 3px solid var(--m2-border); border-radius: 12px 12px 0 0; background: var(--m2-ask); color: var(--m2-on-ask); }
+.m2 .m2-inbox-today article[data-kind="waiting"] > div:first-child p { color: inherit; }
+.m2 .m2-inbox-today article[data-kind="withParent"] { border-style: dashed; }
 @media (max-width: 760px) { .m2 .m2-panel, .m2 .m2-at-left, .m2 .m2-at-right { inset: 0; width: auto; border: 0; border-radius: 0; } }

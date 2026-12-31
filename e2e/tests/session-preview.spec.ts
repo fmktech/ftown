@@ -923,7 +923,9 @@ test.describe("mobile preview", () => {
       await page.getByRole("tab", { name: "Terminal", exact: true }).tap();
       await expect(page.locator(`.xterm[data-made="${mark}"]`)).toBeVisible();
       // The frame itself is asked: WebKit calls the text in a hidden frame visible.
-      await expect(page.locator(`iframe[title="Preview: ${fileName}"]`)).toBeHidden();
+      const frame = page.locator(`iframe[title="Preview: ${fileName}"]`);
+      await expect(frame).toBeHidden();
+      await expect(frame).toHaveCount(1); // put aside, not thrown away
     } finally {
       await fixture.cleanup();
     }

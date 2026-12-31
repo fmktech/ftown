@@ -49,7 +49,7 @@ export function ProjectBoardSettingsDialog({ columns, tickets, projectName, edit
     onCancel={event => { event.preventDefault(); close(); }}>
     <header className="mb-4 flex items-center justify-between gap-3">
       <h2 id="board-settings-title" className="text-lg font-semibold">Board settings</h2>
-      <button className="btn-ghost touch-size" aria-label="Close board settings" onClick={close}>×</button>
+      <button className="btn-ghost window-close touch-size" aria-label="Close board settings" onClick={close}>×</button>
     </header>
     {error && <p role="alert" className="mb-3">{error}</p>}
     {notice}
