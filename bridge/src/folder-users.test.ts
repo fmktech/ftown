@@ -70,4 +70,29 @@ describe('who works in a folder', () => {
     assert.deepEqual(await programsIn('/w', { ...look, uid: uid + 1 }), []);
     await assert.rejects(programsIn('/w', { ...look, platform: 'win32' }), /does not tell/);
   });
+
+  it('leaves out the person\'s own service manager, which may not tell, and nobody else who does not tell', async (t) => {
+    // systemd --user has one capability more than ftown on newer systems (Ubuntu 26.04), and Linux then keeps its folder from ftown.
+    const proc = await folder(t), uid = 1234, own = process.getuid?.() ?? 0, look = { platform: 'linux' as const, proc, self: 7, uid: own };
+    await mkdir(join(proc, '7')); await symlink('/elsewhere', join(proc, '7/cwd'));
+    await mkdir(join(proc, '8')); await writeFile(join(proc, '8/cwd'), ''); await writeFile(join(proc, '8/comm'), 'systemd\n');
+    const at = (group: string) => writeFile(join(proc, '8/cgroup'), group);
+    const manager = `/user.slice/user-${own}.slice/user@${own}.service/init.scope`;
+    await assert.rejects(programsIn('/w', look), /process 8 \(systemd\) does not tell/);
+    await at(`0::${manager}\n`); assert.deepEqual(await programsIn('/w', look), []);
+    await at(`12:pids:/user.slice\n1:name=systemd:${manager}\n0::${manager}\n`); assert.deepEqual(await programsIn('/w', look), []);
+    for (const other of [`/user.slice/user-${own}.slice/session-3.scope`, `/user.slice/user-${own}.slice/user@${own}.service/app.slice/x.service`, `${manager}/below`, `/user.slice/user@${uid}.service/init.scope`, '/init.scope']) {
+      await at(`0::${other}\n`); await assert.rejects(programsIn('/w', look), /process 8 \(systemd\) does not tell/, other);
+    }
+  });
+
+  it('believes a refusal only when a second look says the same: a program may end or become another in between', async (t) => {
+    const proc = await folder(t), look = { platform: 'linux' as const, proc, self: 7, uid: process.getuid?.() ?? 0 };
+    await mkdir(join(proc, '7')); await symlink('/elsewhere', join(proc, '7/cwd')); await mkdir(join(proc, '8')); await writeFile(join(proc, '8/cwd'), '');
+    const refused = Object.assign(new Error('refused'), { code: 'EACCES' });
+    const answers = (...list: Array<string | Error>) => async (path: string) => { if (path.includes('/7/')) return '/elsewhere'; const next = list.shift()!; if (typeof next === 'string') return next; throw next; };
+    assert.deepEqual(await programsIn('/w', { ...look, readFolder: answers(refused, Object.assign(new Error('gone'), { code: 'ENOENT' })) }), []);
+    assert.deepEqual(await programsIn('/w', { ...look, readFolder: answers(refused, '/w/deep') }), [8]);
+    await assert.rejects(programsIn('/w', { ...look, readFolder: answers(refused, refused) }), /process 8 does not tell/);
+  });
 });
