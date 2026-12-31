@@ -405,6 +405,8 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     else {
       const created: Shown = { bridgeId, terminal, before: null, seen: null, drawnSince: true, drawing: false, typedAt: 0, held: new HeldInput({
         screen: () => created.terminal.screen() ?? created.before,
+        own: (seen, now) => this.writers.get(sessionId)?.typedLine.change(seen, now) ?? 'other',
+        open: () => this.isReady(sessionId, created),
         send: data => this.sendInput(sessionId, data, true),
         changed: () => this.tell(sessionId, created),
         forgotten: (characters, at) => { this.miss(sessionId, { unsent: characters, at }); this.inputEvent(sessionId, { dropped: characters }); },
@@ -794,7 +796,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
         handlers.onOutput(data);
         this.noteOutput(sessionId);
         const shown = this.shown.get(sessionId);
-        if (shown?.held.view?.state === 'holding' && this.silent.has(bridgeId)) shown.terminal.drawn(() => shown.held.screenChanged());
+        if (shown?.held.view?.state === 'holding' && (this.silent.has(bridgeId) || shown.held.isSettling)) shown.terminal.drawn(() => shown.held.screenChanged());
       },
       onScreen: data => { if (current()) { if (readScreen(data).ended) this.shown.get(sessionId)?.held.refuse(); handlers.onScreen(data); this.noteOutput(sessionId); this.screenCame(sessionId, transport); this.compare(sessionId, transport); } },
       onInputEvent: event => {
@@ -827,7 +829,10 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     const change = this.handoverOf(id);
     const planned = shown && shown.held.view?.state !== 'holding' && (this.isPlanned(id, shown) || (this.isAttached(id) && change && !change.open.has(id) && (!shown.held.view || change.ready.has(id))));
     const alive = !!shown && !!this.silent.get(shown.bridgeId)?.alive?.has(id), stops = alive && isStopKey(data) && !shown.held.view;
-    if (shown && !this.disposed && (joins || (!opening && !planned && !stops && !this.isReady(id, shown)))) {
+    // Letters wait a moment longer for the screen: what is typed goes behind them. A key that stops something does not wait.
+    if (byHand && isStopKey(data)) shown?.held.giveWay();
+    const behind = !!shown && byHand && shown.held.isSettling;
+    if (shown && !this.disposed && (joins || behind || (!opening && !planned && !stops && !this.isReady(id, shown)))) {
       if (byHand && !shown.held.add(data, alive, !this.isAttached(id) && !this.silent.has(shown.bridgeId))) this.dropped(id, [data]);
       return;
     }
