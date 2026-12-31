@@ -546,6 +546,8 @@ export class WorkspaceDashboard {
       nearbyStands: () => { noteLocalTry(owner.member.id, 'connected'); void askWeb(); },
       waiting: waiting => { if (signal.aborted) return; owner.waiting = waiting; this.changed(); },
       shown: () => this.terminals.shows(id),
+      stepsAside: () => this.terminals.numbersInput(id),
+      emptied: () => this.terminals.sizesAgain(id),
       others: () => { for (const [other, { tunnel }] of this.owners) if (other !== id) tunnel?.suspect(); },
       relayReplaced: () => {
         if (signal.aborted || !owner.client) return;

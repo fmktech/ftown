@@ -38,6 +38,21 @@ export const BESIDE_AGAIN_MS = 3_000;
 /** Pause after one that was not needed, since the old connection answered in the end. Doubles. */
 export const BESIDE_NEEDLESS_MS = 30_000;
 const BESIDE_MAX_MS = 5 * 60_000;
+/**
+ * Both ways were asked and the computer has answered over the relay: a direct connection that brings nothing for so long after that lets the
+ * relay carry the terminals. It is not closed, so a wrong alarm on a bad line costs one change of the way and no connection.
+ */
+export const LEAD_MS = 1_000;
+/** While it rests it is asked again so long after each answer, */
+export const REST_ASK_MS = 5_000;
+/** and carries the terminals again after so many answers in a row. Twice as many each time it falls silent again soon after that. */
+export const REST_ANSWERS = 3;
+const REST_MOST_ANSWERS = 48;
+/** An answer that took longer than this begins the row anew. */
+export const REST_LATE_MS = 2_500;
+/** A direct connection that has carried the terminals for so long since it came back is trusted as at first. */
+export const TRUSTED_AGAIN_MS = 5 * 60_000;
+
 /** After an address change the other computers are asked within this time, not all in one moment. */
 const OTHERS_WITHIN_MS = 2_000;
 
@@ -72,6 +87,10 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
   waiting?(waiting: Waiting): void;
   /** One of its terminals is on the page. */
   shown?(): boolean;
+  /** Whether typed input stays complete and in order when the terminals change to the relay without a word from the direct connection. */
+  stepsAside?(): boolean;
+  /** The connection that stepped aside has answered, or it ended: nothing it was given before the change can arrive any more. */
+  emptied?(): void;
   /** The relay carries the terminals as before, but over a new connection. */
   relayReplaced?(): void;
   /** The old connection to the relay was dead and a new one stands: those of the other computers may be dead as well. */
@@ -84,6 +103,9 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
   let busy = false, retryMs = 1000, hostOnly = true;
   let restoreRelay = false;
   let preparing: BrowserSession | undefined;
+  /** A direct connection that fell silent while the computer answers over the relay. It carries nothing until it has proved itself again. */
+  interface Resting { session: BrowserSession; carrier: DirectCarrier; askedAt?: number; movedAt: number; received?: number; answers: number; ready: boolean; emptied?: boolean; timer?: ReturnType<typeof setTimeout>; look?: ReturnType<typeof setTimeout> }
+  let resting: Resting | undefined, answersWanted = REST_ANSWERS, backAt = -Infinity;
   // Each relay dial mints a broker token. A relay that drops soon after it opened (a suspended phone, a
   // refused stream) must not end the pauses, or reconnects run at network speed.
   const pause = new DropPause(() => recentBrokerRequests(location.origin) > BUSY_REQUESTS);
@@ -191,9 +213,12 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
     const started = silence = { since: Date.now(), returned };
     options.interrupted?.(true, returned);
     limitSilence();
-    relay?.session.ping().then(() => reachedOverRelay(started), () => undefined);
+    const answered = relay?.session.ping();
+    answered?.then(() => reachedOverRelay(started), () => undefined);
     // Only an answer proves that it is alive: the browser's own state can say so before anything arrives.
-    session.ping().then(() => {
+    const proof = session.ping();
+    if (answered) race({ at: started.since, link: relay!, carrier: line }, answered, proof);
+    proof.then(() => {
       if (direct !== session || silence !== started) return;
       endSilence();
       options.interrupted?.(false);
@@ -243,7 +268,13 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
         if (!direct) options.interrupted?.(false);
       }, () => undefined);
     }
+    racing = undefined;
     if (direct) { endSilence(); interrupt(direct, true); }
+    if (resting) {
+      const { session, carrier, emptied } = resting;
+      const mine: Resting = resting = { session, carrier, movedAt: Date.now(), answers: 0, ready: false, emptied };
+      askResting(mine); lookAtResting(mine);
+    }
     // Whatever was asked before the page was away proves nothing.
     endQuestion();
     if (options.shown?.()) ask(false);
@@ -279,11 +310,70 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
     clearTimeout(askLater);
     const early = besideAt - BESIDE_AFTER_MS - Date.now();
     // In the pause after a needless dial. An answer to a question from now would say nothing about the time after it.
-    if (early > 0) { askLater = setTimeout(ask, early); return; }
+    if (early > 0) {
+      askLater = setTimeout(ask, early);
+      if (ping && direct) race({ at: Date.now(), link: relay, carrier: line }, relay.session.ping(), direct.ping());
+      return;
+    }
     const mine: Question = question = { at: Date.now(), link: relay, ...(direct && { carrier: line }) };
     if (mine.carrier) void counted(mine.carrier).then(({ received }) => { mine.received = received; });
-    if (ping) for (const session of [relay.session, direct]) session?.ping().catch(() => undefined);
+    if (ping) {
+      const answered = relay.session.ping(), proof = direct?.ping();
+      answered.catch(() => undefined);
+      if (proof) race(mine, answered, proof);
+    }
     dialLater(mine, BESIDE_AFTER_MS, BESIDE_AGAIN_MS);
+  };
+  let racing: Question | undefined;
+  /** Both ways are asked. When the relay has `answered` and the direct one, without its `proof`, still brings nothing after that, not even a byte, it steps aside. */
+  function race(asked: Question, answered: Promise<unknown>, proof: Promise<unknown>) {
+    const session = direct, { carrier, link } = asked;
+    if (racing || !session || !carrier) return; // the first question decides
+    const mine = racing = { ...asked }, end = () => { if (racing === mine) racing = undefined; };
+    proof.then(end, () => undefined);
+    const over = () => racing !== mine || direct !== session || relay !== link || signal.aborted || document.hidden;
+    void (async () => {
+      mine.received = (await counted(carrier)).received;
+      await answered;
+      const { roundTripMs = 0 } = await counted(carrier), wait = Math.max(LEAD_MS, 2 * roundTripMs), due = Date.now() + wait;
+      await new Promise(resolve => { setTimeout(resolve, wait); });
+      // Timers stand still while the device sleeps: then the time proves nothing.
+      if (over() || Date.now() - due > STALE_MS || mine.received === undefined || await directHeard(mine) || over() || !options.stepsAside?.()) return;
+      stepAside(session, carrier, mine.at);
+    })().catch(() => undefined).finally(end);
+  }
+  const stepAside = (session: BrowserSession, carrier: DirectCarrier, askedAt: number) => {
+    answersWanted = Date.now() - backAt < TRUSTED_AGAIN_MS ? Math.min(REST_MOST_ANSWERS, 2 * answersWanted) : REST_ANSWERS;
+    direct = line = undefined; endSilence();
+    const mine: Resting = resting = { session, carrier, movedAt: askedAt, answers: 0, ready: false };
+    for (const [close, over] of [...sockets]) if (over === session) close();
+    options.changed(pathOf(relay!));
+    askResting(mine, askedAt); lookAtResting(mine);
+  };
+  const endRest = () => { clearTimeout(resting?.timer); clearTimeout(resting?.look); resting = undefined; };
+  const askResting = (mine: Resting, askedAt = Date.now()) => {
+    if (resting !== mine || document.hidden) return;
+    const asked = mine.askedAt = askedAt;
+    mine.session.ping().then(() => {
+      if (resting !== mine) return;
+      mine.askedAt = undefined;
+      if (!mine.emptied) { mine.emptied = true; options.emptied?.(); }
+      mine.answers = Date.now() - asked > REST_LATE_MS ? 0 : mine.answers + 1;
+      // Without the relay it is the only way there is.
+      if (mine.answers >= answersWanted || !relay) { mine.ready = true; if (!busy) schedule(0); }
+      mine.timer = setTimeout(askResting, REST_ASK_MS, mine);
+    }, () => undefined);
+  };
+  /** It ends when it stays silent for as long as one that carries the terminals may. Only then a new one is dialled. */
+  const lookAtResting = (mine: Resting) => {
+    mine.look = setTimeout(async () => {
+      const { received, roundTripMs = 0 } = await counted(mine.carrier);
+      if (resting !== mine || document.hidden) return;
+      if (received !== undefined) { if (mine.received !== undefined && received !== mine.received) mine.movedAt = Date.now(); mine.received = received; }
+      const since = Math.max(mine.askedAt ?? Infinity, mine.movedAt, mine.carrier.heardAt);
+      if (Date.now() - since >= (relay ? Math.max(INTERRUPTED_WITH_RELAY_MS, 2 * roundTripMs) : INTERRUPTED_MAX_MS)) mine.session.close();
+      else lookAtResting(mine);
+    }, LOOK_MS);
   };
   const dialLater = (mine: Question, ms: number, againMs: number) => {
     const due = Date.now() + ms;
@@ -353,10 +443,34 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
       dialAt = Date.now() + pauseMs;
       restoreRelay = true; retryMs = 1000;
       if (!direct) options.changed('Reconnecting');
+      if (resting && resting.askedAt === undefined) { clearTimeout(resting.timer); askResting(resting); }
       limitPreparation();
       schedule(pauseMs);
       if (!direct && pauseMs >= TOLD_FROM_MS) wait('long');
     });
+  };
+  /** The terminals change to a direct connection that has proved itself. */
+  const goDirect = async (next: BrowserSession, carrier: DirectCarrier, ended: () => boolean) => {
+    if (options.prepare) {
+      preparing = next;
+      if (!relay) limitPreparation();
+      try { await options.prepare(pairId => socketOver(next, pairId)); } catch (error) { next.close(); throw error; } finally { preparing = undefined; }
+    }
+    const change = () => {
+      if (ended()) return;
+      if (!next.unlockState.unlocked || signal.aborted) { next.close(); return; }
+      const again = resting?.session === next;
+      if (again) { endRest(); backAt = Date.now(); }
+      direct = next; line = carrier; hostOnly = true;
+      wait(false);
+      trust();
+      if (!again) next.onLocked(options.locked);
+      for (const [close, session] of [...sockets]) if (session !== next) close();
+      options.changed('Direct connection');
+      carrier.onInterrupted(() => interrupt(next));
+    };
+    if (options.handover) await options.handover(change, () => !ended() && !signal.aborted && next.unlockState.unlocked, () => doubting); else change();
+    if (direct !== next) { next.close(); if (signal.aborted) return; throw new Error('Direct connection ended before use'); }
   };
   async function recover() {
     // A hidden page does not dial; visibilitychange resumes it.
@@ -364,6 +478,10 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
     busy = true;
     let dialing = false;
     try {
+      if (resting?.ready) {
+        const { session, carrier } = resting;
+        await goDirect(session, carrier, () => resting?.session !== session);
+      }
       if (!relay) {
         dialing = true;
         restoreRelay = false;
@@ -376,7 +494,7 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
         dialing = false;
         if (!direct) options.changed(pathOf(link));
       }
-      if (!direct && relay && !relay.local) {
+      if (!direct && !resting && relay && !relay.local) {
         const source = relay;
         const near = lookNearby ? options.nearby?.(signal) : undefined;
         lookNearby = false;
@@ -396,6 +514,7 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
         let ended = false;
         next.onClose(() => {
           ended = true;
+          if (resting?.session === next && !signal.aborted) { if (!resting.emptied) options.emptied?.(); endRest(); schedule(1000); return; }
           if (direct !== next || signal.aborted) return;
           direct = undefined; endSilence();
           options.changed(relay ? pathOf(relay) : 'Reconnecting');
@@ -404,24 +523,7 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
           else if (relay && !relay.local && options.nearby) { asked(); relay.session.ping().catch(() => undefined); }
           schedule(1000);
         });
-        if (options.prepare) {
-          preparing = next;
-          if (!relay) limitPreparation();
-          try { await options.prepare(pairId => socketOver(next, pairId)); } catch (error) { next.close(); throw error; } finally { preparing = undefined; }
-        }
-        const change = () => {
-          if (ended) return;
-          if (!next.unlockState.unlocked || signal.aborted) { next.close(); return; }
-          direct = next; line = carrier; hostOnly = true;
-          wait(false);
-          trust();
-          next.onLocked(options.locked);
-          for (const [close, session] of [...sockets]) if (session !== next) close();
-          options.changed('Direct connection');
-          carrier.onInterrupted(() => interrupt(next));
-        };
-        if (options.handover) await options.handover(change, () => !ended && !signal.aborted && next.unlockState.unlocked, () => doubting); else change();
-        if (direct !== next) { next.close(); if (signal.aborted) return; throw new Error('Direct connection ended before use'); }
+        await goDirect(next, carrier, () => ended);
       }
       retryMs = 1000;
     } catch (error) {
@@ -430,7 +532,7 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
       if (dialing) lonely++;
     } finally {
       busy = false;
-      if (!relay || (!direct && !relay.local)) schedule(lookNearby ? 0 : restoreRelay ? Math.max(0, dialAt - Date.now()) : !relay && webSilent() && lonely >= LONELY_TRIES ? LONELY_PAUSE_MS : retryMs);
+      if (!relay || (!direct && !relay.local)) schedule(resting?.ready ? 0 : lookNearby ? 0 : restoreRelay ? Math.max(0, dialAt - Date.now()) : !relay && webSilent() && lonely >= LONELY_TRIES ? LONELY_PAUSE_MS : retryMs);
     }
   }
   /** What waited only because of the outage goes on now. */
@@ -488,7 +590,7 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
   document.addEventListener('visibilitychange', wake);
   signal.addEventListener('abort', () => {
     stopBack();
-    endQuestion(); clearTimeout(askLater); clearTimeout(timer); clearTimeout(unlockTimer); clearTimeout(askTimer); endStill(); endSilence(); window.removeEventListener('online', wake); window.removeEventListener('pageshow', wake);
+    endQuestion(); clearTimeout(askLater); clearTimeout(timer); clearTimeout(unlockTimer); clearTimeout(askTimer); endStill(); endSilence(); resting?.session.close(); endRest(); window.removeEventListener('online', wake); window.removeEventListener('pageshow', wake);
     document.removeEventListener('visibilitychange', wake); direct?.close(); relay?.close();
   }, { once: true });
   schedule(0);
