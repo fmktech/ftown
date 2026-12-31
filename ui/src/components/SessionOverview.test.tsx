@@ -86,6 +86,17 @@ describe("SessionOverview", () => {
     cleanup(); draw(false); expect(words()).toMatch(/▸.*PR ◷/); expect(words()).not.toContain(" of one");
   });
 
+  it("with the map, a stopped agent has its reason in the closed line, whatever the map says of it", () => {
+    const manager = managerSession({ brief: undefined }), block: Session["block"] = { reason: "usage_limit", screenTail: "", detectedAt: minutesAgo(3), transitionKey: "k" };
+    const stopped = session("one", { name: "One", parentSessionId: "manager", block, card: card("working", { headline: "Paints" }) });
+    // It asks at the same time, its mark was dismissed on the map, the map does not know it.
+    for (const word of ["asks you", "running", null]) {
+      render(<PullRequestStatusProvider send={send} sessions={[manager, stopped]} readyBridgeIds={["bridge"]} connected={false}><SessionOverview session={manager} sessions={[manager, stopped]} now={NOW} agentPart={(_, part) => part === "words" ? word : null} onHandoff={async () => {}} /></PullRequestStatusProvider>);
+      const line = document.querySelector('[data-overview-row="one"]')!;
+      expect(line.getAttribute("aria-expanded")).toBe("false"); expect(within(line as HTMLElement).getAllByLabelText("Blocked: usage limit")).toHaveLength(1); cleanup();
+    }
+  });
+
   it("with the map, an agent that waits for the person by its card alone can be opened from its line", () => {
     const manager = managerSession({ brief: undefined }), waits = session("one", { name: "One", parentSessionId: "manager", card: card("blocked", { blockedOn: { kind: "human", text: "the key" } }) });
     const onOpenSession = vi.fn(), draw = (map: boolean) => render(<PullRequestStatusProvider send={send} sessions={[manager, waits]} readyBridgeIds={["bridge"]} connected={false}>

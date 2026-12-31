@@ -11,9 +11,8 @@ export function AgentPart({ tile, part }: { tile: MapTile; part: Part }) {
   if (part === "sign") return <span className="m2-agent-sign"><AgentSign session={tile.session} /></span>;
   if (part === "pr") return <PullRequest tile={tile} />;
   if (part === "mark") return <span className={`m2-agent-mark${isBad(tile.state) ? " m2-agent-bad" : ""}`}><Mark state={tile.state} still={!!tile.computer.line} /></span>;
-  // Why it is stuck stands on its note; here there is none.
-  const why = tile.state === "stuck" && tile.notes.find(note => note.kind === "stuck" && note.sessionId === tile.session.id)?.text;
-  return <b className={`m2-agent-words${isBad(tile.state) ? " m2-agent-bad" : ""}`} data-asks={tile.state === "asks" || undefined}>{why ? `stuck: ${why}` : tile.stateText}</b>;
+  // Why it is stuck, and until when, the Overview says beside it, also when the map no longer says that it is.
+  return <b className={`m2-agent-words${isBad(tile.state) ? " m2-agent-bad" : ""}`} data-asks={tile.state === "asks" || undefined}>{tile.state === "stuck" ? "stuck" : tile.stateText}</b>;
 }
 function PullRequest({ tile: { session } }: { tile: MapTile }) {
   const pr = parsePullRequestUrl(session.pullRequestUrl), status = usePullRequestStatus(pr?.url ?? "");

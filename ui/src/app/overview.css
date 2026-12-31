@@ -17,6 +17,7 @@
   & .ov-manager-name { display: block; font-size: 18px; font-weight: 700; overflow-wrap: anywhere; }
   & .ov-manager svg { display: inline-block; vertical-align: -3px; margin-right: 6px; }
   & .block-badge { font-size: 14px; }
+  & .ov-second .block-badge { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
   & .ov-group { margin-bottom: 2px; font-size: 15px; font-weight: 700; color: var(--m2-ink); }
   & .ov-group::first-letter, & .ov-fold > span:nth-child(2)::first-letter { text-transform: uppercase; }
   & .ov-row { border: 2px solid var(--m2-line); border-radius: 12px; background: var(--m2-card); }
@@ -33,6 +34,7 @@
   & .ov-row .ov-second { display: block; padding-left: 26px; }
   & .ov-row[data-loud="true"] .ov-second { color: var(--m2-ink); }
   & .ov-row[data-open="false"] .ov-second { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+  & .ov-row[data-open="false"] .ov-second:has(.block-badge) { -webkit-line-clamp: 3; }
   & .ov-action { min-width: 44px; min-height: 44px; margin-inline-end: 7px; padding: 4px 14px; border: 2px solid var(--look-edge); border-radius: 12px; font-size: 15px; font-weight: 600; color: var(--m2-ink); }
   & .ov-action:hover { background: var(--m2-hover); }
   /* What the person came for. */

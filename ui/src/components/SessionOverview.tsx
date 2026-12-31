@@ -429,7 +429,7 @@ function OverviewRow({ entry, owner, open, onToggle, context, onHandoff, agentPa
       >
         {agentPart ? <>
           <span className="ov-first">{agentPart(entry.id, "mark")}<span className="ov-name ov-cut">{entry.name}</span>{card && <span className="ov-age"><span>{relativeTime(card.updatedAt, now)}</span></span>}{agentPart(entry.id, "pr")}{agentPart(entry.id, "sign")}</span>
-          <span className="ov-second" title={headline}>{agentPart(entry.id, "words")}{headline && <span> {headline}</span>}</span>
+          <span className="ov-second" title={headline}>{agentPart(entry.id, "words")}{entry.block && <> <SessionBlockBadge block={entry.block} /></>}{headline && <span> {headline}</span>}</span>
         </> : <>
         <span aria-hidden className="ov-glyph" style={{ color: glyphColor }}>{glyph.icon}</span>
         <span className="ov-name ov-cut">{entry.name}</span>
