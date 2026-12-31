@@ -4,14 +4,15 @@ import type { DirectMessage, TerminalDataHandlers as TerminalDataEvents } from '
 export * from '@ftown/protocol/direct-transport';
 
 /**
- * What became of typed input. `stalled`: input waits and nothing arrives from the computer; `responding`: something does again.
+ * What became of typed input. `unheard`: input waits and for a moment nothing has arrived; `stalled`: that lasts; `responding`: something
+ * arrives again after `stalled`.
  * `confirmed`: all input so far arrived. `lost`: the connection ended before the computer confirmed the last input, which may or may
  * not have arrived. `unsent`: there was no connection, so the input went nowhere. `dropped`: so many characters
  * waited too long and were dropped. Never carries the input: it can be a password.
  */
 export type TerminalInputNotice = 'lost' | 'unsent' | { dropped: number };
 
-export type TerminalInputEvent = 'stalled' | 'responding' | 'confirmed' | TerminalInputNotice;
+export type TerminalInputEvent = 'unheard' | 'stalled' | 'responding' | 'confirmed' | TerminalInputNotice;
 
 export interface TerminalDataHandlers extends TerminalDataEvents {
   onInputEvent?: (event: TerminalInputEvent) => void;

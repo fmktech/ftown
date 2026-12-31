@@ -9,7 +9,7 @@ function computer(position: number | null = 0, quiet?: () => Promise<void>, firs
   const asked: { path: string; answer: (cursor: number, events?: unknown[]) => void; fail: (error: Error) => void }[] = []; const old: typeof asked = [];
   let ready = true, epoch = "boot-1";
   const commands: { command: string; answer: (data: unknown) => void; fail: (error: Error) => void }[] = [];
-  const link = { open: true, heardAt: Date.now() }, said: boolean[] = [];
+  const link: { open: boolean; heardAt: number; over?: string } = { open: true, heardAt: Date.now() }, said: boolean[] = [];
   const runtime = {
     state: () => ({ status: ready ? "ready" : "offline" }), disconnected: () => { ready = false; }, handshake: vi.fn(async () => { ready = true; }),
     epoch: () => epoch,
@@ -62,6 +62,29 @@ it("asks at once over the next connection when the one it was asked on ends, wit
 it("says it when the connection ends and there is no other, and when the next one ends at once too", async () => {
   const c = computer(); await vi.advanceTimersByTimeAsync(3000); c.link.open = false; c.asked[0].fail(new Error("Session closed")); await vi.advanceTimersByTimeAsync(0); expect(c.said).toEqual([true, false]); c.client.close();
   const d = computer(); await vi.advanceTimersByTimeAsync(3000); d.asked[0].fail(new Error("Session closed")); await vi.advanceTimersByTimeAsync(0); d.asked[1].fail(new Error("Session closed")); await vi.advanceTimersByTimeAsync(0); expect(d.said).toEqual([true, false]); expect(d.asked).toHaveLength(2); d.client.close();
+});
+it("two connections went silent together: the question goes on to the one that still stood, and from there to the new one, without a word", async () => {
+  const c = computer(); c.link.over = "direct"; await vi.advanceTimersByTimeAsync(3000);
+  c.asked[0].fail(new Error("Session closed")); await vi.advanceTimersByTimeAsync(0); expect(c.asked).toHaveLength(2); // the old relay ended, the silent direct one still stands
+  c.link.over = "new relay"; c.asked[1].fail(new Error("Session closed")); await vi.advanceTimersByTimeAsync(0);
+  expect(c.asked).toHaveLength(3); expect(c.said).toEqual([true]); expect(c.runtime.handshake).not.toHaveBeenCalled();
+  c.asked[2].fail(new Error("refused")); await vi.advanceTimersByTimeAsync(0); expect(c.said).toEqual([true, false]); // the same one twice
+  c.client.close();
+});
+it("a computer that refuses the proof is not asked in circles, whatever connection stands", async () => {
+  const c = computer(); c.link.over = "old"; await vi.advanceTimersByTimeAsync(3000);
+  c.runtime.handshake.mockImplementation(async () => { c.link.over += "+"; if (c.runtime.handshake.mock.calls.length > 50) await new Promise(() => {}); throw new Error("refused"); }); // each time over another one
+  c.runtime.disconnected(); c.link.over = "new"; c.asked[0].fail(new Error("Session closed")); await vi.advanceTimersByTimeAsync(0);
+  expect(c.runtime.handshake.mock.calls.length).toBeLessThanOrEqual(3); expect(c.said).toEqual([true, false]); c.client.close();
+  const d = computer(); d.link.over = "old"; await vi.advanceTimersByTimeAsync(3000);
+  d.runtime.handshake.mockImplementation(async () => { if (d.runtime.handshake.mock.calls.length > 50) await new Promise(() => {}); throw new Error("refused"); });
+  d.runtime.disconnected(); d.link.over = "new"; d.asked[0].fail(new Error("Session closed")); await vi.advanceTimersByTimeAsync(0);
+  expect(d.runtime.handshake).toHaveBeenCalledOnce(); expect(d.said).toEqual([true, false]); d.client.close();
+});
+it("after news the next end of a connection is again asked over at once", async () => {
+  const c = computer(); await vi.advanceTimersByTimeAsync(3000);
+  for (let i = 1; i < 5; i++) { c.asked.at(-1)!.fail(new Error("Session closed")); await vi.advanceTimersByTimeAsync(0); c.asked.at(-1)!.answer(i); await vi.advanceTimersByTimeAsync(0); }
+  expect(c.asked).toHaveLength(9); expect(c.said).toEqual([true]); c.client.close();
 });
 it("asks anew only once until news arrive, also when each failure takes some seconds", async () => {
   const c = computer(); await vi.advanceTimersByTimeAsync(0);

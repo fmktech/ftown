@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { FORGET_MS, HeldInput, HOLD_MS, MAX_HELD_CHARS } from "./held-input";
+import { FORGET_MS, HeldInput, HOLD_MS, MAX_HELD_CHARS, QUIET_MS } from "./held-input";
 import type { HeldInputView } from "../direct-transport/contract";
 
 let screen: string | null, sent: string[], views: (HeldInputView | null)[], forgotten: number, dropped: number, held: HeldInput;
@@ -199,4 +199,10 @@ it("finds its place behind the texts that wait, also after one of them was dropp
 it("tells how much was forgotten, also what was typed later", () => {
   type("abc"); held.refuse(); type("é\r"); vi.advanceTimersByTime(FORGET_MS);
   expect([held.view, forgotten, dropped]).toEqual([null, 1, 5]);
+});
+
+it("waits when the screen is another one by the time it is quiet, although nobody said so", () => {
+  held = new HeldInput({ screen: () => screen, own: (_seen, now) => now === "question 1a" ? "whole" : "other", send: data => sent.push(data), changed: view => views.push(view), forgotten() {} });
+  type("b"); screen = "question 1a"; held.connected(); expect(held.view?.state).toBe("holding"); screen = "question 2"; vi.advanceTimersByTime(QUIET_MS);
+  expect(sent).toEqual([]); expect(held.view?.state).toBe("waiting");
 });

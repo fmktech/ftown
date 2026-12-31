@@ -65,6 +65,7 @@ export function useTerminal(
     setInputStates(states => ({ ...states, [id]: { ...states[id], ...change } }));
   }, []);
   const onInputEvent = useCallback((id: string, event: TerminalInputEvent) => {
+    if (event === "unheard") return; // too soon to say anything
     if (event === "stalled" || event === "responding") setInputState(id, { stalled: event === "stalled" });
     else setInputState(id, { notice: event === "confirmed" ? null : event });
   }, [setInputState]);

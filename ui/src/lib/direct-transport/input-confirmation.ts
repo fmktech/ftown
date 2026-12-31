@@ -2,6 +2,8 @@ import type { TerminalInputEvent } from './contract';
 
 /** Input without any sign of life from the computer for this long: the connection is shown as not responding. */
 export const INPUT_STALL_MS = 5_000;
+/** The same for this long: nothing is shown yet, but the connection may be asked. */
+export const INPUT_UNHEARD_MS = 2_500;
 
 /** Pause between two pings, so that a held key does not double the messages: both ends remember each one against replays, up to a limit. */
 export const INPUT_PING_GAP_MS = 200;
@@ -133,7 +135,10 @@ export class InputConfirmation {
 
   private watch(): void {
     this.unwatch();
-    this.timer = setTimeout(() => { this.timer = null; this.stalled = true; this.notify('stalled'); }, INPUT_STALL_MS);
+    this.timer = setTimeout(() => {
+      this.timer = setTimeout(() => { this.timer = null; this.stalled = true; this.notify('stalled'); }, INPUT_STALL_MS - INPUT_UNHEARD_MS);
+      this.notify('unheard');
+    }, INPUT_UNHEARD_MS);
   }
 
   private unwatch(): void {
