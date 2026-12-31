@@ -143,3 +143,11 @@ it("shows a loss that came while the terminal was put on the page", () => {
   Object.assign(transport, { lostInput: () => lost, onLostInputChange: () => { lost = { unsent: 2, maybe: 0, answered: false, at: 0 }; return () => {}; } });
   change("s2"); expect(screen.getByText("2 characters were not sent.")).toBeTruthy();
 });
+
+it.each([false, true])("has room for a line between the bar and the screen, and says when it was last used (phone: %s)", phone => {
+  let used = () => 0; const strip = (lastUse: () => number) => { used = lastUse; return <p>A quiet line</p>; };
+  const { container, ref } = show(phone, "local", { strip }), line = screen.getByText("A quiet line"), screenOf = container.querySelector(".scanlines")!;
+  expect(line.compareDocumentPosition(screenOf) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy(); expect(screenOf.parentElement!.contains(line)).toBe(false);
+  expect(screen.getByTestId("terminal-header").compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(used()).toBe(-Infinity); const before = Date.now(); act(() => ref.current!.sendInput("a")); expect(used()).toBeGreaterThanOrEqual(before);
+});

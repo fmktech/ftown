@@ -12,6 +12,7 @@ import { SessionBarMenu } from "./SessionHeaderActions";
 import { SessionWorkspace } from "./SessionWorkspace";
 import { StatusDot } from "@/lib/StatusDot";
 import { Terminal } from "./Terminal";
+import { UnsentReplyStrip } from "./UnsentReplyStrip";
 import { offlineLabel } from "@/lib/session-reachability";
 import { sessionRowStatus } from "./SessionRowStatus";
 
@@ -63,6 +64,7 @@ export function SessionStage({ c: page, hidden = false, frame, place = 0 }: { c:
       bridgeIdentity={selectedSession ? bridgeIdentities.get(selectedSession.bridgeId) : undefined}
       headerActions={sessionActionProps && <SelectedSessionActions c={c} />}
       phoneBar={phoneSessionBar}
+      strip={selectedSession ? (lastUse, copy) => <UnsentReplyStrip key={`${selectedSession.bridgeId}:${selectedSession.id}`} replies={c.keepBegun.replies} answered={c.keepBegun.answered.has(selectedSession.bridgeId)} session={{ bridgeId: selectedSession.bridgeId, sessionId: selectedSession.id }} lastUse={lastUse} onCopy={copy} /> : undefined}
       bar={bar}
       sessionName={selectedSession?.name ?? selectedSession?.prompt?.slice(0, 48) ?? null}
       pullRequestUrl={selectedSession?.pullRequestUrl}
