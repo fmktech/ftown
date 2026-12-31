@@ -180,14 +180,33 @@ describe('what goes with a forced removal', () => {
 });
 
 describe('a look that does not end well', () => {
-  it('is an error, never an empty folder: too long, or more names than fit', async (t) => {
+  it('is an error, never an empty folder: too long', async (t) => {
     const { wt } = await repository(t, '*.dat\n');
     await put(wt.path, { 'a.dat': '' });
-    let clock = 0; await assert.rejects(lookInWorktree(wt.path, () => (clock += 40_000)), /took too long/);
-    // Eleven megabytes of names, each file in a folder that is not ignored itself.
-    const deep = join(wt.path, ...Array.from({ length: 14 }, () => 'd'.repeat(240))); await mkdir(deep, { recursive: true });
-    await Promise.all(Array.from({ length: 3_300 }, (_, n) => writeFile(join(deep, `${n}.dat`), '')));
-    await assert.rejects(lookInWorktree(wt.path), /Too many files to look through/);
+    let clock = 0; await assert.rejects(lookInWorktree(wt.path, { now: () => (clock += 40_000) }), /took too long/);
+  });
+  it('is an error, never an empty folder: more names than fit, of ignored files and of marked ones', async (t) => {
+    // Short names and a small limit: a Mac allows 1024 bytes for a whole path.
+    const { wt } = await repository(t, '*.dat\n'), names = Array.from({ length: 20 }, (_, n) => `${n + 10}.dat`);
+    await put(wt.path, Object.fromEntries(names.map(name => [name, ''])));
+    // Each is written as "!! 10.dat" and a zero: 10 bytes.
+    assert.equal((await lookInWorktree(wt.path, { maxBytes: 200 })).ignored.count, 20);
+    await assert.rejects(lookInWorktree(wt.path, { maxBytes: 199 }), /Too many files to look through/);
+    // Known to git now and marked, so git status is silent. Each is written as "S 10.dat".
+    await git(wt.path, 'add', '-f', ...names); await git(wt.path, 'commit', '-qm', 'known'); await git(wt.path, 'update-index', '--skip-worktree', ...names);
+    assert.equal((await lookInWorktree(wt.path, { maxBytes: 160 })).hidden.count, 20);
+    await assert.rejects(lookInWorktree(wt.path, { maxBytes: 159 }), /Too many files to look through/);
+  });
+  it('has room for ten megabytes of names, and says so when there are more', { skip: process.platform === 'win32' }, async (t) => {
+    // A git that writes what stands in a file: as many real files would take minutes.
+    const { root, wt } = await repository(t, ''), path = process.env.PATH, bin = join(root, 'bin'); t.after(async () => { process.env.PATH = path; });
+    await mkdir(bin); await writeFile(join(bin, 'git'), `#!/bin/sh\nfor word; do [ ! -f '${bin}'/"$word" ] || exec cat '${bin}'/"$word"; done\n`, { mode: 0o755 });
+    process.env.PATH = `${bin}:${path}`;
+    const says = (word: string, line: string, megabytes: number) => writeFile(join(bin, word), `${line}\0`.repeat(Math.ceil(megabytes * 1024 * 1024 / (line.length + 1))));
+    const built = `!! ${'n'.repeat(1_000)}.pyc`, marked = `S ${'n'.repeat(1_000)}`;
+    await says('status', built, 9.9); assert.equal((await lookInWorktree(wt.path)).ignored.count, 0);
+    await says('status', built, 10.1); await assert.rejects(lookInWorktree(wt.path), /Too many files to look through/);
+    await says('status', '', 0); await says('ls-files', marked, 10.1); await assert.rejects(lookInWorktree(wt.path), /Too many files to look through/);
   });
   it('takes no long time for a pattern made to be slow', () => {
     const { matches } = readPatterns([`${'*a'.repeat(90)}b`, Array.from({ length: 40 }, () => '**/a').join('/')]);

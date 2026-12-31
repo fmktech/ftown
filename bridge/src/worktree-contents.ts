@@ -84,8 +84,8 @@ export function readPatterns(raw: readonly string[]): { matches: (path: string) 
 }
 
 const environment = () => ({ ...process.env, GIT_TERMINAL_PROMPT: '0' });
-async function git(cwd: string, args: readonly string[]): Promise<string> {
-  try { return (await execFileAsync('git', [...args], { cwd, timeout: LIMIT_MS, maxBuffer: MAX_BYTES, env: environment() })).stdout; }
+async function git(cwd: string, args: readonly string[], maxBytes = MAX_BYTES): Promise<string> {
+  try { return (await execFileAsync('git', [...args], { cwd, timeout: LIMIT_MS, maxBuffer: maxBytes, env: environment() })).stdout; }
   catch (error) {
     if ((error as { code?: unknown }).code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') throw new Error('Too many files to look through');
     throw error;
@@ -102,7 +102,7 @@ async function kindOf(path: string): Promise<'link' | 'other' | null> {
 }
 
 /** The index of a large project does not have to fit into memory: only the marked files are kept. */
-function markedFiles(folder: string): Promise<string[]> {
+function markedFiles(folder: string, maxBytes: number): Promise<string[]> {
   return new Promise((resolve, reject) => {
     const child = spawn('git', ['ls-files', '-v', '-z'], { cwd: folder, env: environment(), stdio: ['ignore', 'pipe', 'pipe'], timeout: LIMIT_MS }), marked: string[] = [];
     let rest = '', size = 0, said = '';
@@ -112,18 +112,18 @@ function markedFiles(folder: string): Promise<string[]> {
       const lines = (rest + text).split('\0'); rest = lines.pop()!;
       // A small letter: assume-unchanged. S: skip-worktree.
       for (const line of lines) if (/^(?:[a-z]|S) /.test(line)) { marked.push(line.slice(2)); size += line.length; }
-      if (size > MAX_BYTES) { child.kill(); reject(new Error('Too many files to look through')); }
+      if (size > maxBytes) { child.kill(); reject(new Error('Too many files to look through')); }
     });
     child.on('error', reject);
     child.on('close', (code, signal) => code === 0 ? resolve(marked) : reject(new Error(said.trim() || `git ls-files ended with ${signal ?? code}`)));
   });
 }
 
-/** Throws when it cannot look: then nobody may take the folder for empty. `now`: for the tests. */
-export async function lookInWorktree(folder: string, now: () => number = Date.now): Promise<WorktreeContents> {
+/** Throws when it cannot look: then nobody may take the folder for empty. `now` and `maxBytes`: for the tests. */
+export async function lookInWorktree(folder: string, { now = Date.now, maxBytes = MAX_BYTES }: { now?: () => number; maxBytes?: number } = {}): Promise<WorktreeContents> {
   const end = now() + LIMIT_MS, inTime = () => { if (now() > end) throw new Error('Looking through the files took too long'); };
   // No setting of the person may change the answer. Git names an ignored folder once and does not go into it.
-  const lines = (await git(folder, ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false', 'status', '--porcelain=v1', '-z', '--untracked-files=normal', '--ignored=matching', '--ignore-submodules=none'])).split('\0');
+  const lines = (await git(folder, ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false', 'status', '--porcelain=v1', '-z', '--untracked-files=normal', '--ignored=matching', '--ignore-submodules=none'], maxBytes)).split('\0');
   const found: WorktreeContents = { dirty: false, ignored: none(), hidden: none(), unusedPatterns: [] }, ignored: string[] = [];
   for (let at = 0; at < lines.length - 1; at++) {
     const line = lines[at], path = line.slice(3);
@@ -146,7 +146,7 @@ export async function lookInWorktree(folder: string, now: () => number = Date.no
     if (found.ignored.count) found.unusedPatterns = project.unused;
   }
   const gone = new Set<string>();
-  for (const path of await markedFiles(folder)) {
+  for (const path of await markedFiles(folder, maxBytes)) {
     inTime();
     // A sparse checkout leaves whole folders out: look for each only once.
     const parent = path.slice(0, path.lastIndexOf('/') + 1);
