@@ -70,6 +70,20 @@ export async function waitForBridgeOnline(page: Page): Promise<void> {
   await expect(createButton(page)).toBeEnabled({ timeout: 30_000 });
 }
 
+/** Once, in WebKit, the name typed here was gone and nobody knows why. If it happens again, the failure says which events came and where the keyboard was. */
+async function typeProject(page: Page, name: string): Promise<void> {
+  const field = page.getByLabel("Project", { exact: true });
+  await field.evaluate(input => {
+    const seen: string[] = [], began = performance.now(); (window as unknown as { seenTyping: string[] }).seenTyping = seen;
+    const note = (what: string, at: EventTarget | null) => seen.push(`${Math.round(performance.now() - began)} ms ${what} ${at instanceof HTMLElement ? at.tagName + "#" + at.id : "-"} project=${JSON.stringify((input as HTMLInputElement).value)}${input.isConnected ? "" : " (taken off the page)"}`);
+    for (const type of ["focusin", "focusout", "beforeinput", "input"]) document.addEventListener(type, event => note(type, event.target), true);
+    new MutationObserver(() => note("drawn", document.activeElement)).observe(input.closest('[role="dialog"]')!, { subtree: true, childList: true, characterData: true });
+  });
+  await field.fill(name);
+  const now = await field.inputValue();
+  if (now !== name) throw new Error(`Typed ${JSON.stringify(name)}, but the field has ${JSON.stringify(now)}:\n${(await page.evaluate(() => (window as unknown as { seenTyping: string[] }).seenTyping)).join("\n")}`);
+}
+
 /**
  * Open the New Session modal, choose a plain zsh shell (so no claude binary / API
  * key is needed) on `bridgeId` (default: the shared bridge e2e/.bridge-home), name it, and submit.
@@ -77,7 +91,7 @@ export async function waitForBridgeOnline(page: Page): Promise<void> {
 export async function createShellSession(page: Page, name: string, bridgeId: string = readBridgePointer().bridgeId): Promise<void> {
   await createButton(page).click();
   await expect(page.getByText("New Session", { exact: true })).toBeVisible();
-  await page.getByLabel("Project", { exact: true }).fill("E2E");
+  await typeProject(page, "E2E");
   await page.locator("#ns-shell-type").selectOption("shell");
   await page.locator(`input[name="ns-computer"][value="${bridgeId}"]`).check();
   await page.getByText("More options").click();
