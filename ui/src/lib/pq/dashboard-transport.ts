@@ -151,7 +151,7 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
     if (askedAt === undefined || !relay || direct || signal.aborted) return trust();
     // Anything counts: an answer can wait behind a lot of output.
     if ((relay.session.heardAt ?? 0) > askedAt) return trust();
-    if (!doubting) { doubting = true; options.doubted?.(true); }
+    if (!doubting) { doubting = true; options.doubted?.(true); askRestingNow(); }
     if (options.shown?.()) ask();
     // Without a sign of life a second look is cheap: it stays inside this computer until something is heard.
     askTimer = setTimeout(lookAtRelay, 500);
@@ -364,6 +364,8 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
       mine.timer = setTimeout(askResting, REST_ASK_MS, mine);
     }, () => undefined);
   };
+  /** The relay has ended or fallen silent: do not wait for the next turn. */
+  const askRestingNow = () => { if (resting && resting.askedAt === undefined) { clearTimeout(resting.timer); askResting(resting); } };
   /** It ends when it stays silent for as long as one that carries the terminals may. Only then a new one is dialled. */
   const lookAtResting = (mine: Resting) => {
     mine.look = setTimeout(async () => {
@@ -443,7 +445,7 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
       dialAt = Date.now() + pauseMs;
       restoreRelay = true; retryMs = 1000;
       if (!direct) options.changed('Reconnecting');
-      if (resting && resting.askedAt === undefined) { clearTimeout(resting.timer); askResting(resting); }
+      askRestingNow();
       limitPreparation();
       schedule(pauseMs);
       if (!direct && pauseMs >= TOLD_FROM_MS) wait('long');

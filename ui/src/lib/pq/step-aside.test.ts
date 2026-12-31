@@ -203,13 +203,21 @@ it('comes back also when the person returns to the page just then', async () => 
 it('carries the terminals again after a single answer when the relay falls silent without an end, however often it has stepped aside', async () => {
   const p = await page({ nearby: () => new Promise(() => {}) }), stepAside = async () => { p.direct.after = null; p.transport.unheard(); await pass(STEP_MS); await p.direct.wakes(20); };
   for (let i = 0; i < 2; i++) { await stepAside(); await pass(35_000); expect(await p.via()).toBe('direct'); }
-  await stepAside(); await pass(10); p.events.splice(0); p.relay.after = null; void p.via(); await pass(SILENT_RELAY_MS + REST_ASK_MS + 100);
+  await stepAside(); await pass(10); p.events.splice(0); p.relay.after = null; void p.via(); await pass(SILENT_RELAY_MS - 1); expect(p.events).toEqual([]); await pass(100);
   expect(p.events.at(-1)).toBe('Direct connection'); p.end();
 });
 
 it('does not look for a way nearby again and again while the resting one has not answered, but once when it ends', async () => {
-  const nearby = vi.fn(() => new Promise<never>(() => {})), p = await page({ nearby }); p.transport.unheard(); await pass(STEP_MS); await p.direct.wakes(20); p.relay.after = null; void p.via();
-  const timers = vi.spyOn(globalThis, 'setTimeout'); await pass(REST_ASK_MS - 100); expect(p.direct.closed).toBe(false); expect(nearby).not.toHaveBeenCalled();
+  const nearby = vi.fn(() => new Promise<never>(() => {})), p = await page({ nearby }); p.transport.unheard(); await pass(STEP_MS); await p.direct.wakes(20); p.relay.after = null; void p.via(); p.direct.after = 2_000;
+  const timers = vi.spyOn(globalThis, 'setTimeout'); await pass(SILENT_RELAY_MS + 1_900); expect(p.direct.closed).toBe(false); expect(nearby).not.toHaveBeenCalled();
   expect(timers.mock.calls.filter(([, ms]) => ms === 0).length).toBeLessThan(3);
   p.direct.close(); await pass(1_000); expect(nearby).toHaveBeenCalledOnce(); p.end();
+});
+
+it('one question at a time: the relay falls silent or ends while an answer is awaited, or between two', async () => {
+  const nearby = () => new Promise<never>(() => {}), waits = await page({ nearby }); waits.transport.unheard(); await pass(STEP_MS); const asked = waits.direct.pings;
+  waits.relay.close(); expect(waits.direct.pings).toBe(asked); waits.end();
+  let first = true; const between = await page({ nearby, handover: next => { if (first) { first = false; next(); return Promise.resolve(); } return new Promise(() => {}); } });
+  between.transport.unheard(); await pass(STEP_MS); await between.direct.wakes(20); await pass(1_000); between.direct.pings = 0; between.relay.close(); expect(between.direct.pings).toBe(1);
+  await pass(REST_ASK_MS); expect(between.direct.pings).toBe(1); await pass(100); expect(between.direct.pings).toBe(2); between.end();
 });
