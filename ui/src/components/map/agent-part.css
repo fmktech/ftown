@@ -1,0 +1,15 @@
+/* Mark, words and signs of an agent in a line of the Overview, which stands beside the map and not in it. Sizes as in the phone's list. */
+.m2-agent-mark { flex: none; color: var(--m2-ink); }
+.m2-agent-mark > svg { width: 18px; height: 18px; }
+.m2-agent-words { font-weight: 700; color: var(--m2-ink); }
+.m2-agent-words[data-asks] { padding: 1px 8px; border-radius: 8px; background: var(--m2-ask); color: var(--m2-on-ask); }
+.m2-agent-bad { color: var(--m2-red); }
+.m2-agent-pr { flex: none; display: flex; align-items: center; gap: 3px; font-size: 14px; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--m2-ink); }
+.m2-agent-pr > svg { stroke-width: 2.6; }
+:is(.m2-agent-pr-passed, .m2-agent-pr-merged) { color: var(--m2-green); }
+.m2-agent-pr-failed { color: var(--m2-red); }
+.m2-agent-sign { flex: none; width: 20px; height: 20px; color: var(--m2-ink); }
+.m2-agent-sign > span { display: grid; place-items: center; width: 100%; height: 100%; }
+.m2-agent-sign svg { width: 100%; height: 100%; }
+/* The sign of a shell is written, not drawn: as large as the drawn ones. */
+.m2-agent-sign span > span { font-size: 14px; }

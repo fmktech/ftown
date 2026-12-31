@@ -58,7 +58,8 @@ describe("SessionCardChip", () => {
     const chip = screen.getByRole("img", { name: "working: h" });
     expect(chip.style.border).toBe("");
     expect(chip.style.background).toBe("");
-    expect(chip.style.fontSize).toBe("10px");
+    // Its letters are in app/overview.css: small in today's page, larger with the map.
+    expect(chip.className).toBe("card-chip");
   });
 
   it("shows the full line truncated with the whole text as title", () => {

@@ -26,9 +26,9 @@ it("in the Overview a long name is shortened and never runs under the buttons be
   const child = session("child", { name, parentSessionId: "manager", block: { reason: "usage_limit", screenTail: "", detectedAt: stamp, transitionKey: "k" }, card: { state: "blocked", headline: "Limit", updatedAt: stamp } });
   const { container } = render(<PullRequestStatusProvider send={async () => ({ requestId: "r", success: true })} sessions={[manager, child]} readyBridgeIds={["studio"]} connected={false}>
     <SessionOverview session={manager} sessions={[manager, child]} onHandoff={async () => {}} /></PullRequestStatusProvider>);
-  const label = screen.getByText(name);
-  expect(label.style.minWidth).toBe("0px"); expect(label.style.overflow).toBe("hidden"); expect(label.style.flexShrink).not.toBe("0");
-  expect(screen.getByRole("button", { name: "Hand off " + name }).className).toBe("ov-action");
+  const label = getComputedStyle(screen.getByText(name));
+  expect(label.minWidth).toBe("0px"); expect(label.overflow).toBe("hidden"); expect(label.flexShrink).not.toBe("0");
+  expect(screen.getByRole("button", { name: "Hand off " + name }).classList).toContain("ov-action");
   const sheet = [...container.querySelectorAll("style"), ...document.querySelectorAll("style")].map(node => node.textContent).join("");
   expect(sheet).toMatch(/@media \(max-width: ?767px\), ?\(pointer: ?coarse\)\{\.ov-line\{flex-wrap:wrap\}\.ov-action\{min-height:44px;min-width:44px\}/);
 });

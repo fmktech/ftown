@@ -1,0 +1,78 @@
+/* The Overview of a manager, the head of its column, and the window that hands a stopped agent to another. First what today's page shows; the rest of the Overview's own sizes is in SessionOverview.tsx. */
+.session-aux-name { padding: 6px 12px; font-weight: 600; }
+.card-chip { font: italic 10px/1.4 var(--font-mono); }
+.block-badge { font-size: 12px; }
+.handoff-title { font-size: 14px; }
+.handoff :is(p, label) { font-size: 12px; }
+.handoff-buttons { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
+.handoff-buttons button { min-height: 36px; }
+:root[data-view="classic"] .handoff :is(input, select) { min-height: 36px; font-size: 14px; }
+
+/* With the map. One card for each agent: its mark, its name and its signs, below them the words of the map and what the agent does. */
+:root:not([data-view="classic"]) .overview {
+  font-family: var(--font-sans);
+  & .ov-page { gap: 16px; padding-top: 12px; }
+  & .ov-mono { font-family: var(--font-sans); font-size: 14px; }
+  & .ov-manager { display: block; margin-bottom: 0; }
+  & .ov-manager-name { display: block; font-size: 18px; font-weight: 700; overflow-wrap: anywhere; }
+  & .ov-manager svg { display: inline-block; vertical-align: -3px; margin-right: 6px; }
+  & .block-badge { font-size: 14px; }
+  & .ov-second .block-badge { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+  & .ov-group { margin-bottom: 2px; font-size: 15px; font-weight: 700; color: var(--m2-ink); }
+  & .ov-group::first-letter, & .ov-fold > span:nth-child(2)::first-letter { text-transform: uppercase; }
+  & .ov-row { border: 2px solid var(--m2-line); border-radius: 12px; background: var(--m2-card); }
+  & .ov-row + .ov-row { margin-top: 6px; }
+  & .ov-row:is(:hover, :focus-within) { background: var(--m2-card); border-color: var(--look-edge); }
+  & .ov-toggle { display: block; min-height: 44px; padding: 5px 9px 6px; border-radius: 10px; }
+  & .ov-first { display: flex; align-items: center; gap: 8px; }
+  & .ov-row[data-open="true"] .ov-first { align-items: flex-start; }
+  & .ov-name { flex: 0 1 auto; margin-right: auto; font-size: 16px; font-weight: 700; line-height: 1.35; }
+  /* It gives way first: without room it goes as a whole into a second line that is not seen. */
+  & .ov-age { flex: 0 1000 auto; display: flex; flex-wrap: wrap; justify-content: flex-end; height: 1.4em; overflow: hidden; opacity: 1; font-size: 14px; color: var(--m2-muted); white-space: nowrap; }
+  & .ov-age::before { content: ""; width: 1px; height: 1.4em; }
+  & .ov-second { font-size: 15px; line-height: 1.35; color: var(--m2-muted); overflow-wrap: anywhere; }
+  & .ov-row .ov-second { display: block; padding-left: 26px; }
+  & .ov-row[data-loud="true"] .ov-second { color: var(--m2-ink); }
+  & .ov-row[data-open="false"] .ov-second { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+  & .ov-row[data-open="false"] .ov-second:has(.block-badge) { -webkit-line-clamp: 3; }
+  & .ov-action { min-width: 44px; min-height: 44px; margin-inline-end: 7px; padding: 4px 14px; border: 2px solid var(--look-edge); border-radius: 12px; font-size: 15px; font-weight: 600; color: var(--m2-ink); }
+  & .ov-action:hover { background: var(--m2-hover); }
+  /* What the person came for. */
+  & .ov-action[data-first] { border-color: var(--accent); background: var(--accent); color: var(--on-accent); }
+  & .ov-details { gap: 4px; margin: 0; padding: 0 9px 9px 35px; font-size: 14px; line-height: 1.45; }
+  & .ov-details > div { align-items: baseline; }
+  & .ov-details dt { width: 72px; }
+  /* The badge of a pull request has its small size at the element, for the tiles and the lists. */
+  & .ov-details dd a { overflow: visible !important; min-width: 44px; padding: 11px 10px !important; border-radius: 12px !important; font-size: 14px !important; font-weight: 600; text-align: center; }
+  & .ov-question { display: block; min-height: 44px; font-weight: 600; }
+  & .ov-fold { align-items: center; min-height: 44px; padding: 4px; border-radius: 12px; font-size: 15px; }
+  & .ov-fold > span:nth-child(2) { display: inline-block; flex: none; font-weight: 700; color: var(--m2-ink); }
+  /* The plan: things to do and no agents, so lines and no cards. */
+  & .ov-item { border-width: 0; border-radius: 0; }
+  & .ov-item + .ov-item { margin-top: 0; border-top: 1px solid var(--m2-line); }
+  & .ov-plan { align-items: center; min-height: 32px; padding: 4px; font-size: 15px; }
+  & .ov-plan:hover { background: var(--m2-hover); }
+  @media (max-width: 767px), (pointer: coarse) {
+    & .ov-toggle + .ov-action { margin-inline-start: 35px; }
+    & .ov-action { margin-bottom: 8px; }
+    & .ov-plan { min-height: 44px; }
+  }
+}
+/* The head of the column: letters as in a window, and the one cross of all windows. */
+:root:not([data-view="classic"]) .session-aux-head {
+  & .session-aux-name { padding: 10px 16px; font-size: 16px; font-weight: 700; }
+  & .mobile-tab { font-size: 15px; }
+  & .session-preview-icon { border-color: transparent; border-radius: 12px; color: var(--m2-ink); }
+  & .session-preview-icon svg { width: 22px; height: 22px; stroke-width: 2.7; }
+}
+:root:not([data-view="classic"]) .handoff {
+  & .handoff-title { font-size: 18px; line-height: 1.3; overflow-wrap: anywhere; }
+  & :is(p, label) { font-size: 15px; line-height: 1.4; }
+  & label { font-weight: 600; }
+  & :is(input, select) { min-height: 44px; font-weight: 400; padding: 8px 12px; border-width: 2px; border-radius: 12px; font-family: var(--font-sans); font-size: 16px; }
+  & .handoff-buttons button { min-width: 44px; min-height: 44px; padding: 8px 18px; border: 2px solid var(--look-edge); border-radius: 12px; font-size: 16px; font-weight: 600; }
+  & .handoff-buttons [type="submit"] { border-color: var(--accent); background: var(--accent); color: var(--on-accent); }
+  & .handoff-buttons button:hover:not(:disabled) { filter: brightness(1.08); }
+  & .handoff-buttons :disabled { opacity: .6; }
+  @media (max-width: 767px) { & .handoff-buttons { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); } & .handoff-buttons button { padding-inline: 6px; } }
+}

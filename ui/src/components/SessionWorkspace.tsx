@@ -19,7 +19,7 @@ import type { SessionActivity } from '@/hooks/useAllSessionEvents';
 import type { AttentionAnswerEntry } from '../../../bridge/src/attention-prompt-protocol';
 import type { AttentionAnswerSubmitResult } from './AttentionAnswerForm';
 import { InboxItemBody, inboxItemKey, useKeptDrafts, type DescribeClosed, type InboxEntry } from './SessionInbox';
-import { SessionOverview, childSessionsOf, type OpenAttentionCount } from './SessionOverview';
+import { SessionOverview, childSessionsOf, type OpenAttentionCount, type SessionOverviewProps } from './SessionOverview';
 import { childSessionPrompts, mergeChildAttentionItems, type ChildAttentionItem } from './child-attention';
 import { useSessionBoard } from "@/hooks/useSessionBoard";
 import { clampPreviewRatio, isPreviewDescriptor, previewDocument, previewRatioBounds, previewSize } from '@/lib/session-preview';
@@ -43,6 +43,8 @@ interface Props {
   attentionActivation?: number;
   /** The person closed the Overview beside the terminal. In a narrow window it is a tab like the others, and stays. */
   overviewClosed?: boolean;
+  /** With the map: mark, words and signs of an agent, for the Overview. */
+  agentPart?: SessionOverviewProps["agentPart"];
   /** Counts how often the person asked for it. */
   overviewActivation?: number;
   onCloseOverview?: () => void;
@@ -119,7 +121,7 @@ function focusIsIdle(workspace: HTMLElement | null): boolean {
   const active = document.activeElement;
   return !active || active === document.body || (!!workspace?.contains(active) && !!active.closest('[id$="session-overview-panel"]'));
 }
-export function SessionWorkspace({ session, computerName, client, userId, readable, keptText, offlineNotice, visible = true, onUsageVisibilityChange, sendCommand, subscribeAuthority, securityGeneration, open, onClose, isDesktop, mobileTab, onMobileTab, onRefit, children, sessions = [], activity, activityBySession, openAttentionBySession, idleSince, reviewOpen = false, reviewActivation = 0, onCloseReview = () => {}, sessionActivation = 0, attention, onHandoff, attentionEntries, describeClosed, openAttentionId = null, openAttentionFront = true, onOpenAttentionChange, onOpenAttentionFront, onOpenAttentionPane, onDismissAttention, onReplyAttention, onAnswerAttention, onOpenSessionById, half = false, previewActivation = 0, attentionActivation = 0, previewNew = false, onPreviewSeen, overviewClosed = false, overviewActivation = 0, onCloseOverview, onOverviewAway, onFocusTerminal }: Props) {
+export function SessionWorkspace({ session, computerName, client, userId, readable, keptText, offlineNotice, visible = true, onUsageVisibilityChange, sendCommand, subscribeAuthority, securityGeneration, open, onClose, isDesktop, mobileTab, onMobileTab, onRefit, children, sessions = [], activity, activityBySession, openAttentionBySession, idleSince, reviewOpen = false, reviewActivation = 0, onCloseReview = () => {}, sessionActivation = 0, attention, onHandoff, attentionEntries, describeClosed, openAttentionId = null, openAttentionFront = true, onOpenAttentionChange, onOpenAttentionFront, onOpenAttentionPane, onDismissAttention, onReplyAttention, onAnswerAttention, onOpenSessionById, half = false, previewActivation = 0, attentionActivation = 0, previewNew = false, onPreviewSeen, overviewClosed = false, overviewActivation = 0, onCloseOverview, onOverviewAway, onFocusTerminal, agentPart }: Props) {
   const own = useOwnId();
   const mainRef = useRef<HTMLDivElement>(null);
   const previousView = useRef<{ showPreview: boolean; view: WorkspaceTab | 'sessions' }>({ showPreview: false, view: 'terminal' });
@@ -585,7 +587,7 @@ export function SessionWorkspace({ session, computerName, client, userId, readab
     <svg aria-hidden="true" focusable="false" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M5 5l14 14M19 5 5 19" /></svg>
   </button>;
   const overviewMounted = !!session && (view === 'overview' || (hasChildSessions && !!childItem));
-  const overview = session && <SessionOverview session={session} sessions={sessions} activityBySession={activityBySession} openAttentionBySession={openAttentionBySession} snapshot={boardSnapshot ?? undefined} idleSince={idleSince} onHandoff={onHandoff} childAttention={childActions ? { items: childAttentionItems, sessionPrompts, onOpen: openChildItem, onOpenSession: childActions.onOpenSession } : undefined} notice={childNotice?.sessionKey === sessionKey ? childNotice : null} />;
+  const overview = session && <SessionOverview agentPart={agentPart} session={session} sessions={sessions} activityBySession={activityBySession} openAttentionBySession={openAttentionBySession} snapshot={boardSnapshot ?? undefined} idleSince={idleSince} onHandoff={onHandoff} childAttention={childActions ? { items: childAttentionItems, sessionPrompts, onOpen: openChildItem, onOpenSession: childActions.onOpenSession } : undefined} notice={childNotice?.sessionKey === sessionKey ? childNotice : null} />;
   const tabbed = compact || reviewOpen;
   const terminalVisible = !activeExpanded && (!hasAux || !compact || view === 'terminal' || view === 'overview');
   const reviewVisible = reviewOpen && view === 'review';
@@ -611,7 +613,7 @@ export function SessionWorkspace({ session, computerName, client, userId, readab
       {(hasAux || switcherColumn) && !compact && !activeExpanded && <div role="separator" aria-label="Resize terminal and preview" aria-orientation="vertical" aria-valuemin={Number(min.toFixed(1))} aria-valuemax={Number(max.toFixed(1))} aria-valuenow={Number(actualRatio.toFixed(1))} tabIndex={0} className="session-preview-separator" onPointerDown={start} onPointerMove={move} onPointerUp={finish} onPointerCancel={finish} onLostPointerCapture={finish} onKeyDown={keyDown} onDoubleClick={() => setSplit(50)} />}
       {(hasAux || attention || mountedChildItems.length > 0 || switcherColumn) && <div className="session-aux-pane" hidden={(!hasAux && !switcherColumn) || (compact && (view === 'terminal' || view === 'overview'))}>
       {!compact && auxTabs.length > 1 && <div className="session-aux-head"><div role="tablist" aria-label="Auxiliary view" onKeyDown={tabKeys} className="session-preview-tabs">{auxTabs.map(tab => <button key={tab} data-preview-tab={tab} role="tab" aria-selected={view === tab} aria-controls={own(`session-${tab}-panel`)} tabIndex={view === tab ? 0 : -1} onClick={() => choose(tab)} className={`mobile-tab ${view === tab ? 'mobile-tab-active' : ''}`}>{tabLabel(tab)}</button>)}</div>{closeOverview}</div>}
-      {!compact && auxTabs.length === 1 && auxTabs[0] === 'overview' && <div className="session-aux-head"><div className="session-preview-tabs" style={{ padding: '6px 12px', fontWeight: 600 }}>Overview</div>{closeOverview}</div>}
+      {!compact && auxTabs.length === 1 && auxTabs[0] === 'overview' && <div className="session-aux-head"><div className="session-preview-tabs session-aux-name">Overview</div>{closeOverview}</div>}
       {(slotOpen || attention || mountedChildItems.length > 0) && <section id={own("session-preview-panel")} role={!slotOpen ? undefined : tabbed ? 'tabpanel' : attentionShown ? undefined : 'region'} aria-label={!slotOpen ? undefined : attentionShown ? (tabbed ? 'Waiting' : undefined) : 'Session preview'} hidden={!slotOpen || view !== 'preview'} className="session-preview-pane">
         <div className="session-preview-toolbar">
           {viewSelector}

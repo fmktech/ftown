@@ -32,10 +32,10 @@ function send(): Promise<CommandResponse> {
   return Promise.resolve({ requestId: "r", success: true });
 }
 
-function renderOverview(manager: Session, sessions: Session[], options: { activityBySession?: Map<string, SessionActivity>; openAttentionBySession?: Map<string, OpenAttentionCount>; snapshot?: OverviewSnapshot; childAttention?: SessionOverviewProps["childAttention"]; onHandoff?: (sessionId: string, input: { shellType?: string; model?: string; name?: string }) => Promise<void> } = {}) {
+function renderOverview(manager: Session, sessions: Session[], options: { agentPart?: SessionOverviewProps["agentPart"]; activityBySession?: Map<string, SessionActivity>; openAttentionBySession?: Map<string, OpenAttentionCount>; snapshot?: OverviewSnapshot; childAttention?: SessionOverviewProps["childAttention"]; onHandoff?: (sessionId: string, input: { shellType?: string; model?: string; name?: string }) => Promise<void> } = {}) {
   return render(
     <PullRequestStatusProvider send={send} sessions={sessions} readyBridgeIds={["bridge"]} connected={false}>
-      <SessionOverview session={manager} sessions={sessions} now={NOW} activityBySession={options.activityBySession} openAttentionBySession={options.openAttentionBySession} snapshot={options.snapshot} childAttention={options.childAttention} onHandoff={options.onHandoff} />
+      <SessionOverview agentPart={options.agentPart} session={manager} sessions={sessions} now={NOW} activityBySession={options.activityBySession} openAttentionBySession={options.openAttentionBySession} snapshot={options.snapshot} childAttention={options.childAttention} onHandoff={options.onHandoff} />
     </PullRequestStatusProvider>,
   );
 }
@@ -71,6 +71,44 @@ describe("SessionOverview", () => {
     expect(screen.queryByRole("table")).toBeNull();
     expect(screen.queryByText("Notes")).toBeNull();
     expect(screen.queryByRole("region", { name: "Needs attention" })).toBeNull();
+  });
+
+  it("has the marks and words of the map where the map gives them, and today's signs without it", () => {
+    const manager = managerSession({ brief: undefined, card: card("working", { headline: "Leads" }) });
+    const sessions = [manager, session("one", { name: "One", parentSessionId: "manager", card: card("working", { headline: "Paints" }), requireGreenPr: true })];
+    const agentPart = vi.fn((id: string, part: string) => <i>{`${part} of ${id}`}</i>), draw = (map: boolean) => render(
+      <PullRequestStatusProvider send={send} sessions={sessions} readyBridgeIds={["bridge"]} connected={false}><SessionOverview session={manager} sessions={sessions} now={NOW} agentPart={map ? agentPart : undefined} /></PullRequestStatusProvider>);
+    const words = () => screen.getByRole("region", { name: "Overview: Manager" }).textContent!;
+    draw(true);
+    for (const part of ["mark", "words", "pr", "sign"]) expect(words()).toContain(`${part} of one`);
+    expect(words()).toContain("words of manager Leads"); expect(words()).toContain("Paints"); expect(words()).toContain("4m ago");
+    expect(words()).not.toMatch(/[▸⚠◷○✓✗]/);
+    cleanup(); draw(false); expect(words()).toMatch(/▸.*PR ◷/); expect(words()).not.toContain(" of one");
+  });
+
+  it("with the map, a stopped agent has its reason in the closed line, whatever the map says of it", () => {
+    const manager = managerSession({ brief: undefined }), block: Session["block"] = { reason: "usage_limit", screenTail: "", detectedAt: minutesAgo(3), transitionKey: "k" };
+    const stopped = session("one", { name: "One", parentSessionId: "manager", block, card: card("working", { headline: "Paints" }) });
+    // It asks at the same time, its mark was dismissed on the map, the map does not know it.
+    for (const word of ["asks you", "running", null]) {
+      render(<PullRequestStatusProvider send={send} sessions={[manager, stopped]} readyBridgeIds={["bridge"]} connected={false}><SessionOverview session={manager} sessions={[manager, stopped]} now={NOW} agentPart={(_, part) => part === "words" ? word : null} onHandoff={async () => {}} /></PullRequestStatusProvider>);
+      const line = document.querySelector('[data-overview-row="one"]')!;
+      expect(line.getAttribute("aria-expanded")).toBe("false"); expect(within(line as HTMLElement).getAllByLabelText("Blocked: usage limit")).toHaveLength(1); cleanup();
+    }
+  });
+
+  it("with the map, a stopped manager has its reason in its own line too", () => {
+    const manager = managerSession({ brief: undefined, block: { reason: "auth", screenTail: "", detectedAt: minutesAgo(3), transitionKey: "k" } });
+    renderOverview(manager, [manager, session("one", { parentSessionId: "manager" })], { agentPart: () => null });
+    expect(within(screen.getByTestId("manager-line")).getByLabelText("Blocked: auth expired")).toBeTruthy();
+  });
+
+  it("with the map, an agent that waits for the person by its card alone can be opened from its line", () => {
+    const manager = managerSession({ brief: undefined }), waits = session("one", { name: "One", parentSessionId: "manager", card: card("blocked", { blockedOn: { kind: "human", text: "the key" } }) });
+    const onOpenSession = vi.fn(), draw = (map: boolean) => render(<PullRequestStatusProvider send={send} sessions={[manager, waits]} readyBridgeIds={["bridge"]} connected={false}>
+      <SessionOverview session={manager} sessions={[manager, waits]} now={NOW} agentPart={map ? () => null : undefined} childAttention={{ items: [], sessionPrompts: [], onOpen: vi.fn(), onOpenSession }} /></PullRequestStatusProvider>);
+    draw(true); fireEvent.click(screen.getByRole("button", { name: "Open session One" })); expect(onOpenSession).toHaveBeenCalledExactlyOnceWith("one");
+    cleanup(); draw(false); expect(screen.queryByRole("button", { name: "Open session One" })).toBeNull();
   });
 
   it("orders active rows waiting review, then working newest first, then no card", () => {

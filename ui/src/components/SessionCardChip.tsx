@@ -105,12 +105,10 @@ export function SessionCardChip({ card, compact = false }: SessionCardChipProps)
       role="img"
       aria-label={ariaLabel}
       title={text}
+      className="card-chip"
       style={{
         display: "flex",
         minWidth: 0,
-        fontSize: 10,
-        fontStyle: "italic",
-        fontFamily: "var(--font-mono)",
         fontVariantNumeric: "tabular-nums",
         lineHeight: 1.4,
         overflow: "hidden",
