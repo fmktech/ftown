@@ -8,7 +8,7 @@ import { BRIDGE_HOME, E2E_DIR } from "../helpers/config";
 import { test } from "../helpers/fixtures";
 import { controlBroker, controlDirect, holdIncoming, withShells } from "../helpers/pq-transport";
 import { loginWorkspace } from "../helpers/pq-workspace";
-import { atomicHtml, createPreviewFixture, previewSimpleHtml } from "../helpers/session-preview";
+import { atomicHtml, clickInPreview, createPreviewFixture, previewSimpleHtml } from "../helpers/session-preview";
 import { isolatedEnv } from "../../scripts/test-env/real-config-env.mjs";
 
 /** Two real terminals beside each other. The line that must not move: what is typed for one agent never reaches the other. */
@@ -190,7 +190,7 @@ test("a page in one half: the bar stays, and a click into the page moves the sig
       await into(page, plum); await hasKeyboard(page, plum); await expect(side(page, plum)).toHaveAttribute("data-side", "keys");
       const paper = side(page, fig).frameLocator('iframe[title="Preview: paper.html"]').locator("body");
       await expect(paper).toBeVisible({ timeout: 30_000 });
-      await expect(async () => { await paper.click(); await expect(side(page, fig)).toHaveAttribute("data-side", "keys", { timeout: 1_000 }); }).toPass({ timeout: 15_000 });
+      await clickInPreview(paper, side(page, fig), "data-side", "keys");
       await into(page, plum); await page.keyboard.type("back");
       await expect.poll(() => text(page, plum)).toMatch(/back$/);
       await toMap(page); await expect(tile(page, plum)).toBeFocused();
