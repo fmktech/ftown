@@ -59,7 +59,9 @@ async function openRelay(wasm: FtownTls, workspaceId: string, namespace: string,
     mux = new RelayStreamMux({ publish: frame => ch.publish(frame) });
     // This mux only dials. A second tab or a roster probe can open another
     // stream on the same channel; only the bridge answers those opens.
+    let heardAt = Date.now();
     ch.onPublication(data => {
+      heardAt = Date.now();
       if (typeof data === 'object' && data !== null && 'd' in data && data.d === 1) mux!.receive(data);
       else mux!.receiveEcho(data);
     });
@@ -69,7 +71,7 @@ async function openRelay(wasm: FtownTls, workspaceId: string, namespace: string,
     signal.throwIfAborted();
     begun = begin?.();
     const carrier = relayCarrier(await mux.openWhenReady(begun?.first));
-    return { carrier, begun, close };
+    return { carrier, begun, close, heardAt: () => heardAt };
   } catch (error) { begun?.end(); close(); throw error; }
 }
 
@@ -229,8 +231,8 @@ async function verifiedDeviceLink(device: StoredDevice, target: WorkspaceMember,
       }
       return result;
     };
-    /** `local`: over the network that both are in, without the relay. */
-    return { local: direct, session, snapshot, authenticate, unlock, unlockReceipt, legacyUnlockReceipt, close() { session.close(); return link.close(); } };
+    /** `local`: over the network that both are in, without the relay. `lineHeardAt`: see `Line.heardAt`. */
+    return { local: direct, lineHeardAt: link.heardAt, session, snapshot, authenticate, unlock, unlockReceipt, legacyUnlockReceipt, close() { session.close(); return link.close(); } };
   } catch (error) { session.close(); void link.close(); throw error; }
 }
 

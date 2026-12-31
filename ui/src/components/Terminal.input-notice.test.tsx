@@ -27,6 +27,7 @@ function show(phone = false, mode: TerminalTransportMode = "local", first: Parti
 
 it.each([false, true])("shows a stalled connection in the header until something arrives (phone: %s)", phone => {
   const { emit } = show(phone);
+  const before = document.body.textContent; emit("unheard"); expect(document.body.textContent).toBe(before);
   expect(screen.queryByText(/Not responding/)).toBeNull();
   emit("stalled");
   expect(screen.getAllByText(/Not responding/)).toHaveLength(phone ? 2 : 1); expect(screen.queryByText("Encrypted relay")).toBeNull();
@@ -142,6 +143,12 @@ it("shows a loss that came while the terminal was put on the page", () => {
   let lost: LostInput | null = null; const { transport, change } = show();
   Object.assign(transport, { lostInput: () => lost, onLostInputChange: () => { lost = { unsent: 2, maybe: 0, answered: false, at: 0 }; return () => {}; } });
   change("s2"); expect(screen.getByText("2 characters were not sent.")).toBeTruthy();
+});
+
+it("keeps the notice of lost input when later input has no answer yet", () => {
+  const { emit } = show();
+  emit("lost"); expect(screen.getByText(new RegExp(LOST))).toBeTruthy();
+  emit("unheard"); expect(screen.getByText(new RegExp(LOST))).toBeTruthy();
 });
 
 it.each([false, true])("has room for a line between the bar and the screen, and says when it was last used (phone: %s)", phone => {

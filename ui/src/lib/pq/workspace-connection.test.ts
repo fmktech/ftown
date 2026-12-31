@@ -125,6 +125,15 @@ function opening(stored: unknown) {
   return { session, open: () => openDeviceSession(enrolled, cached.members[1] as never, new AbortController().signal) };
 }
 
+it.each([['its own frame, given back by the relay', { d: 0 }], ['a frame of the computer', { d: 1 }]])('knows when the relay last brought something: %s', async (_name, frame) => {
+  vi.useFakeTimers();
+  try {
+    const opened = await opening({ snapshot: { ...cached, head: 'head' } }).open(), from = opened.lineHeardAt!();
+    vi.setSystemTime(Date.now() + 5_000); expect(opened.lineHeardAt!()).toBe(from);
+    publications.at(-1)!(frame); expect(opened.lineHeardAt!()).toBe(from + 5_000);
+  } finally { vi.useRealTimers(); }
+});
+
 it('opens a session without downloading a roster the browser already has', async () => {
   const { session, open } = opening({ snapshot: { ...cached, head: 'head' } });
   expect((await open()).session).toBe(session);

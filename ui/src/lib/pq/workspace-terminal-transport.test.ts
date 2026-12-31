@@ -19,7 +19,7 @@ function connectedBridge(id: string) {
 
 it('says of which computer typed input gets no answer, and when something arrives again', () => {
   const router = new WorkspaceTerminalTransport(), a = connectedBridge('a'), b = connectedBridge('b'), said: unknown[] = [];
-  router.unanswered = (id, waits) => { said.push([id, waits]); };
+  router.unanswered = (id, waits) => { said.push([id, waits]); }; router.unheard = id => { said.push(id); };
   router.add('a', a); router.add('b', b);
   const events = vi.fn();
   router.subscribeTerminal('one', 'a', { onScreen() {}, onOutput() {}, onInputEvent: events }); router.subscribeTerminal('two', 'b', { onScreen() {}, onOutput() {} });
@@ -27,6 +27,8 @@ it('says of which computer typed input gets no answer, and when something arrive
   tell('stalled'); tell('confirmed'); tell('responding'); tellA('stalled');
   expect(said).toEqual([['b', true], ['b', false], ['a', true]]);
   expect(events.mock.calls).toEqual([['stalled']]); // the bar of the terminal is told as before
+  // The sign before that only asks the computer. Nobody is told anything.
+  said.splice(0); tellA('unheard'); expect(said).toEqual(['a']); expect(events).toHaveBeenCalledOnce(); expect(router.getInputNotice('one')).toBeNull();
   router.dispose();
 });
 

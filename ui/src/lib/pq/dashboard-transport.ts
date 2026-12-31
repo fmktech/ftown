@@ -31,6 +31,16 @@ export const SILENT_RELAY_MS = 4_000;
 /** Pauses between those looks while the relay stays silent. The last one repeats. */
 export const NEARBY_PAUSES_MS = [10_000, 20_000, 30_000];
 
+/** Asked for so long, neither the relay nor a direct connection has brought anything: the relay is dialled once more, beside the old connection. */
+export const BESIDE_AFTER_MS = 3_000;
+/** Pause after such a dial that got nowhere, as without a network. Doubles. */
+export const BESIDE_AGAIN_MS = 3_000;
+/** Pause after one that was not needed, since the old connection answered in the end. Doubles. */
+export const BESIDE_NEEDLESS_MS = 30_000;
+const BESIDE_MAX_MS = 5 * 60_000;
+/** After an address change the other computers are asked within this time, not all in one moment. */
+const OTHERS_WITHIN_MS = 2_000;
+
 /** Without internet a lost computer is looked for in the own network all the time. After ten tries it is more likely gone, or this is another network. */
 export const LONELY_TRIES = 10, LONELY_PAUSE_MS = 120_000;
 
@@ -62,6 +72,10 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
   waiting?(waiting: Waiting): void;
   /** One of its terminals is on the page. */
   shown?(): boolean;
+  /** The relay carries the terminals as before, but over a new connection. */
+  relayReplaced?(): void;
+  /** The old connection to the relay was dead and a new one stands: those of the other computers may be dead as well. */
+  others?(): void;
 }) {
   let relay: DeviceConnection | undefined;
   let direct: BrowserSession | undefined, line: DirectCarrier | undefined;
@@ -116,6 +130,7 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
     // Anything counts: an answer can wait behind a lot of output.
     if ((relay.session.heardAt ?? 0) > askedAt) return trust();
     if (!doubting) { doubting = true; options.doubted?.(true); }
+    if (options.shown?.()) ask();
     // Without a sign of life a second look is cheap: it stays inside this computer until something is heard.
     askTimer = setTimeout(lookAtRelay, 500);
     if (document.hidden || Date.now() < lookAt) return;
@@ -229,10 +244,101 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
       }, () => undefined);
     }
     if (direct) { endSilence(); interrupt(direct, true); }
+    // Whatever was asked before the page was away proves nothing.
+    endQuestion();
+    if (options.shown?.()) ask(false);
   };
   const limitPreparation = () => {
     const alone = preparing;
     if (alone) setTimeout(() => { if (preparing === alone && !relay) alone.close(); }, PREPARE_ALONE_MS);
+  };
+  /** Both ways were asked at the same moment, and nothing has come in since. */
+  interface Question { at: number; link: DeviceConnection; carrier?: DirectCarrier; received?: number; timer?: ReturnType<typeof setTimeout> }
+  let question: Question | undefined, askLater: ReturnType<typeof setTimeout> | undefined;
+  /** A dial beside the old relay connection is on its way. Should the old one end meanwhile, this dial replaces it. */
+  let beside = false;
+  let besideAt = 0, needlessMs = BESIDE_NEEDLESS_MS;
+  const endQuestion = () => { clearTimeout(question?.timer); question = undefined; };
+  /** The direct connection of the question has brought something since, be it a single byte. */
+  const directHeard = async ({ at, carrier, received }: Question) => {
+    if (!carrier) return false;
+    const now = (await counted(carrier)).received;
+    return carrier.heardAt > at || (now !== undefined && received !== undefined && now !== received);
+  };
+  /**
+   * Whether anything has come in since the question. Over the relay only whole messages can be seen, but also those of this page, which come
+   * back from there: a computer that sleeps, or an upload that the question waits behind, does not make the connection to the relay a dead one.
+   */
+  const heardSince = async (asked: Question) => {
+    const relayHeard = () => Math.max(asked.link.session.heardAt ?? 0, asked.link.lineHeardAt?.() ?? 0) > asked.at;
+    return relayHeard() || await directHeard(asked) || relayHeard();
+  };
+  /** `ping`: false if both were asked just now. */
+  const ask = (ping = true) => {
+    if (question || beside || !relay || relay.local || signal.aborted || document.hidden) return;
+    clearTimeout(askLater);
+    const early = besideAt - BESIDE_AFTER_MS - Date.now();
+    // In the pause after a needless dial. An answer to a question from now would say nothing about the time after it.
+    if (early > 0) { askLater = setTimeout(ask, early); return; }
+    const mine: Question = question = { at: Date.now(), link: relay, ...(direct && { carrier: line }) };
+    if (mine.carrier) void counted(mine.carrier).then(({ received }) => { mine.received = received; });
+    if (ping) for (const session of [relay.session, direct]) session?.ping().catch(() => undefined);
+    dialLater(mine, BESIDE_AFTER_MS, BESIDE_AGAIN_MS);
+  };
+  const dialLater = (mine: Question, ms: number, againMs: number) => {
+    const due = Date.now() + ms;
+    mine.timer = setTimeout(async () => {
+      // Timers stand still while the device sleeps: then the time proves nothing.
+      if (Date.now() - due > STALE_MS) { endQuestion(); ask(); return; }
+      if (await heardSince(mine) || question !== mine || relay !== mine.link || document.hidden) { if (question === mine) endQuestion(); return; }
+      void dialBeside(mine, againMs);
+    }, ms);
+  };
+  const dialBeside = async (mine: Question, againMs: number) => {
+    const dialledAt = Date.now();
+    beside = true;
+    let next: DeviceConnection | undefined;
+    try { next = await options.reconnect('relay'); } catch { /* the old one stays */ }
+    beside = false;
+    if (signal.aborted) { next?.close(); return; }
+    if (next && !next.session.unlockState.unlocked) { next.close(); options.locked(); return; }
+    if (!relay) {
+      endQuestion();
+      if (next) { adopt(next, Date.now() - dialledAt); restoreRelay = false; wait(false); if (!direct) options.changed(pathOf(next)); }
+      if (!busy) schedule(next ? 0 : Math.max(0, dialAt - Date.now()));
+      return;
+    }
+    // Only slow after all, or gone. A slow line brings a large screen in one piece, seconds after the question.
+    if (await heardSince(mine) || question !== mine || relay !== mine.link || signal.aborted) {
+      next?.close();
+      if (question === mine) endQuestion();
+      besideAt = Date.now() + needlessMs; needlessMs = Math.min(BESIDE_MAX_MS, 2 * needlessMs);
+      return;
+    }
+    if (!next) { dialLater(mine, againMs, Math.min(BESIDE_MAX_MS, 2 * againMs)); return; }
+    endQuestion();
+    takeOver(mine, next, Date.now() - dialledAt);
+  };
+  const takeOver = (asked: Question, next: DeviceConnection, openedInMs: number) => {
+    // Another direct connection may have come since the question. Its silence was never asked about.
+    const old = asked.link, silent = asked.carrier && line === asked.carrier ? direct : undefined;
+    needlessMs = BESIDE_NEEDLESS_MS;
+    upgrade?.abort(); // it was introduced over the old one
+    relayProof = undefined;
+    adopt(next, openedInMs);
+    if (!direct) options.relayReplaced?.();
+    else if (silent) {
+      // It was asked together with the relay, so its time counts from then.
+      const giveUp = async () => {
+        const { roundTripMs = 0 } = await counted(asked.carrier!);
+        const left = asked.at + Math.max(INTERRUPTED_WITH_RELAY_MS, 2 * roundTripMs) - Date.now();
+        if (direct !== silent || await directHeard(asked) || direct !== silent) return;
+        if (left > 0) setTimeout(giveUp, left); else silent.close();
+      };
+      void giveUp();
+    }
+    old.close();
+    options.others?.();
   };
   const adopt = (link: DeviceConnection, openedInMs = 0) => {
     relay = link; lonely = 0;
@@ -254,7 +360,7 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
   };
   async function recover() {
     // A hidden page does not dial; visibilitychange resumes it.
-    if (busy || signal.aborted || document.hidden) return;
+    if (busy || signal.aborted || document.hidden || (!relay && beside)) return;
     busy = true;
     let dialing = false;
     try {
@@ -382,15 +488,21 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
   document.addEventListener('visibilitychange', wake);
   signal.addEventListener('abort', () => {
     stopBack();
-    clearTimeout(timer); clearTimeout(unlockTimer); clearTimeout(askTimer); endStill(); endSilence(); window.removeEventListener('online', wake); window.removeEventListener('pageshow', wake);
+    endQuestion(); clearTimeout(askLater); clearTimeout(timer); clearTimeout(unlockTimer); clearTimeout(askTimer); endStill(); endSilence(); window.removeEventListener('online', wake); window.removeEventListener('pageshow', wake);
     document.removeEventListener('visibilitychange', wake); direct?.close(); relay?.close();
   }, { once: true });
   schedule(0);
   return {
     hurry,
     unanswered,
+    /** Typed input gets no answer. Asks over both ways; the new connection comes only if neither brings anything. */
+    unheard: () => ask(),
+    /** Another computer's old connection to the relay was dead. */
+    suspect() { setTimeout(ask, Math.random() * OTHERS_WITHIN_MS); },
     /** True while an authenticated session (direct or relayed) is open. */
     get open() { try { current(); return true; } catch { return false; } },
+    /** The session that carries what is asked now. */
+    get over() { return direct ?? relay?.session; },
     /** When something proven last came from this very computer, over either connection. */
     get heardAt() { return Math.max(direct?.heardAt ?? 0, relay?.session.heardAt ?? 0); },
     /** The bridge's current signed roster bundle, over the open session: no hosted request. */

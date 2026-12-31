@@ -9,7 +9,7 @@ import { CHECKING_AFTER_MS, WorkspaceDashboard } from './workspace-dashboard';
 import { LocalBrowserClient } from '../local-browser-client';
 import { SecureEndpointRuntime } from '../secure-endpoint-runtime';
 import { openDirectCarrier } from './direct-carrier';
-import { STILL_MS } from './dashboard-transport';
+import { BESIDE_AFTER_MS, STILL_MS } from './dashboard-transport';
 import { forgetLocalWays, rememberLocalWay } from './local-dial';
 
 vi.mock('./direct-carrier', () => ({ openDirectCarrier: vi.fn(() => new Promise(() => {})) }));
@@ -202,4 +202,35 @@ it('tries the computers again soon while a newer list is loading, and at once wh
     expect(await dashboard.rosterFromOpenSession(new AbortController().signal)).toBe(snapshot);
     expect(rosterArrived).toHaveBeenCalledExactlyOnceWith(snapshot);
   } finally { dashboard.dispose(); vi.useRealTimers(); dial.mockReset(); vi.mocked(rosterAwaited).mockReturnValue(false); }
+});
+
+it.each(['typed input gets no answer', 'the page comes back'])('%s over a dead relay: the terminal goes over to the second connection, and the computer never leaves the list', async how => {
+  const workspaceId = '00000000-0000-4000-8000-000000000015';
+  const device = { workspaceId, endpoint: await generateEndpoint(workspaceId, 'browser') } as StoredDevice;
+  const members: WorkspaceMember[] = await Promise.all(['air', 'studio'].map(async bridgeId => { const { endpoint } = await generateEndpoint(workspaceId, 'bridge');
+    return { role: 'bridge' as const, id: endpoint.id, endpoint, bridgeId, label: bridgeId, publicKey: endpoint.publicKey, rendezvousGrantDigest: endpoint.id }; }));
+  const roster: WorkspaceSnapshot = { workspaceId, head: 'h', generation: 1, revision: 1, policy: 'strict',
+    writerId: members[0].id, leaseUntil: Date.now() + 3_600_000, accounts: [], members, revoked: [], delegationVersion: 4 };
+  const dashboard = new WorkspaceDashboard(device, roster);
+  const connection = () => { const session = { heardAt: 0, ping: vi.fn(() => new Promise<void>(() => {})), unlockState: { unlocked: true, until: Date.now() + 900_000 }, onClose() {}, onLocked() {}, close: vi.fn(),
+    openSocket: vi.fn(() => new Promise(() => {})) }; return { session, link: { snapshot: roster, close: () => session.close(), session, authenticate: vi.fn() } as unknown as DeviceConnection }; };
+  const old = connection(), other = connection(), next = connection();
+  const spies = [vi.spyOn(SecureEndpointRuntime.prototype, 'handshake').mockResolvedValue(), vi.spyOn(LocalBrowserClient.prototype, 'start').mockImplementation(() => {})];
+  const removed = vi.spyOn(dashboard.terminals, 'remove'), added = vi.spyOn(dashboard.terminals, 'add');
+  vi.useFakeTimers(); vi.mocked(openDeviceSession).mockReset().mockResolvedValueOnce(next.link).mockReturnValue(new Promise(() => {}));
+  try {
+    await dashboard.attach(members[0], old.link, new AbortController()); await dashboard.attach(members[1], other.link, new AbortController());
+    const before = dashboard.snapshot()[0]; added.mockClear();
+    if (how === 'the page comes back') {
+      vi.spyOn(dashboard.terminals, 'shows').mockImplementation(id => id === 'air'); await vi.advanceTimersByTimeAsync(2_000);
+      window.dispatchEvent(new Event('pageshow')); await vi.advanceTimersByTimeAsync(CHECKING_AFTER_MS); expect(dashboard.snapshot()[0].path).toBe('Checking connection'); other.session.ping.mockClear();
+      await vi.advanceTimersByTimeAsync(BESIDE_AFTER_MS - CHECKING_AFTER_MS);
+    } else { dashboard.terminals.unheard!('air'); await vi.advanceTimersByTimeAsync(BESIDE_AFTER_MS); }
+    expect(dashboard.snapshot()[0].path).toBe('Encrypted relay');
+    expect(vi.mocked(openDeviceSession).mock.calls.map(call => [call[1].bridgeId, call[3]])).toEqual([['air', 'relay']]);
+    expect(added).toHaveBeenCalledExactlyOnceWith('air', expect.anything()); expect(old.session.close).toHaveBeenCalled();
+    expect(dashboard.snapshot()[0]).toMatchObject({ path: before.path, online: before.online }); expect(removed.mock.calls.filter(([id]) => id === 'air' && !added.mock.calls.length)).toEqual([]);
+    expect(other.session.ping).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(2_000); expect(other.session.ping).toHaveBeenCalledOnce(); expect(next.session.ping).not.toHaveBeenCalled();
+  } finally { dashboard.dispose(); for (const spy of spies) spy.mockRestore(); vi.useRealTimers(); }
 });

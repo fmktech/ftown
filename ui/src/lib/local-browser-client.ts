@@ -107,7 +107,8 @@ class LocalSubscription extends LocalSubscriptionEvents implements MessageSubscr
 }
 
 /** A workspace connection to one computer. `heardAt`: when something proven last came from this very computer, over any of its connections. */
-export interface ComputerLink { readonly open: boolean; readonly heardAt: number }
+/** `over`: the connection that carries what is asked now. */
+export interface ComputerLink { readonly open: boolean; readonly heardAt: number; readonly over?: unknown }
 /** Nothing at all from the computer for this long: it does not answer. */
 const SILENT_MS = 30_000;
 /** Only news are missing: the dashboard would show old states as if they were new. */
@@ -115,6 +116,8 @@ const NO_NEWS_MS = 90_000;
 /** Until then an answer can still arrive on a slow line. The encryption drops it after 120 s. */
 const NEWS_MS = 110_000;
 const WATCH_MS = 1_000;
+/** So often the question for news is asked at once over another connection, until news arrive. */
+const NEWS_OVER_OTHERS = 3;
 /** For so long the news wait for somebody to ask for the sessions, and then for the answer. After that they begin with the oldest. */
 const LIST_ASKED_MS = 5_000;
 const LIST_ANSWER_MS = 20_000;
@@ -317,8 +320,9 @@ export class LocalBrowserClient implements MessageClient {
     }
   }
   private async poll(): Promise<void> {
-    let askedAnew = false;
+    let askedAnew = 0;
     while (!this.abort.signal.aborted) {
+      const over = this.link?.over;
       let endWatch = () => {};
       try {
         await this.ensureReady();
@@ -341,14 +345,15 @@ export class LocalBrowserClient implements MessageClient {
         // A concurrent command may already have recovered the bridge while this old poll was in flight.
         if (isEpochChangedReply(result) && this.securityRuntime!.state(this.boot.bridgeId).status === 'ready') continue;
         if (!Array.isArray(result.events) || !Number.isSafeInteger(result.cursor)) throw new Error('Invalid local event page');
-        askedAnew = false;
+        askedAnew = 0;
         this.cursor = result.cursor;
         for (const event of result.events) this.deliver(event.channel, event.data);
         if (result.reset) for (const sub of this.subscriptions.values()) if (sub.state === 'subscribed') sub.emit('subscribed', UNRECOVERED_SUBSCRIBED_CONTEXT);
       } catch (error) {
-        // The connection it was asked on ended, or the page slept through the answer, and another connection stands: ask there. Once, until news arrive.
-        if (this.link?.open && this.online && !this.lostAuthority(error) && !askedAnew) { askedAnew = true; continue; }
-        askedAnew = false;
+        // The connection it was asked on ended, or the page slept through the answer, and another connection stands: ask there. Once over the same one, until news arrive.
+        // Of two that went silent together the second ends a little later than the first, and by then a new one stands.
+        if (this.link?.open && this.online && !this.lostAuthority(error) && (!askedAnew || (this.link.over !== over && askedAnew < NEWS_OVER_OTHERS))) { askedAnew++; continue; }
+        askedAnew = 0;
         this.handleError(error);
         if (this.abort.signal.aborted) return;
         await new Promise<void>(resolve => {
