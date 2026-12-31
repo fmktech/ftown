@@ -19,15 +19,15 @@ class Shell extends Computer {
   says(line: Line, text: string) { this.out += text; line.toPage.push(line.output(text)); }
 }
 
-let shell: Shell, router: WorkspaceTerminalTransport, view: HeldInputView | null, term: Terminal;
+let size: { cols: number; rows: number } | undefined, shell: Shell, router: WorkspaceTerminalTransport, view: HeldInputView | null, term: Terminal;
 const pass = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
 const connect = () => { const line = new Line(shell); router.add(B, line.api); return line; };
 const both = async (line: Line) => { for (let i = 0; i < 6; i++) { line.up(); line.down(); await pass(); } };
 const type = (...keys: string[]) => { for (const key of keys) router.sendInput(S, key, true); };
 beforeEach(() => {
-  vi.useFakeTimers(); shell = new Shell(); router = new WorkspaceTerminalTransport(); view = null;
+  vi.useFakeTimers(); size = undefined; shell = new Shell(); router = new WorkspaceTerminalTransport(); view = null;
   term = new Terminal({ cols: 40, rows: 12, allowProposedApi: true });
-  router.showTerminal(S, B, { screen: () => `1\n${screenState(term)}`, drawn: done => { term.write("", done); }, heldInput: next => { view = next; }, unsent() {} });
+  router.showTerminal(S, B, { screen: () => `1\n${screenState(term)}`, drawn: done => { term.write("", done); }, heldInput: next => { view = next; }, unsent() {}, opening: () => size });
   router.subscribeTerminal(S, B, { onScreen: data => { term.write("\x1bc" + data); }, onOutput: data => { term.write(data); }, onInputEvent() {} });
 });
 afterEach(() => { router.dispose(); vi.useRealTimers(); });
@@ -143,6 +143,56 @@ it.each([["a new connection", true], ["the same one", false]])("knows from the a
   one.toPage = one.toPage.filter(message => message.kind !== "output"); one.down(); await pass(); router.setSilent(B, true); type("c");
   if (ends) router.remove(B); const next = ends ? connect() : one; if (!ends) { one.wake(); router.setSilent(B, false); }
   await both(next); await pass(QUIET_MS); await both(next); expect(typed()).toBe("abc"); expect(view).toBeNull();
+});
+
+/** The line stays open and brings what it was given only after the change. `size`s are what the computer gets, in its order. */
+async function aside() {
+  const sizes: string[] = [], over = (line: Line, name: string) => { line.api.sendResize = (_id, cols, rows) => { line.put({ kind: "resize", sessionId: S, cols, rows } as never); }; return Object.assign(line, { name }); };
+  const arrive = (line: Line) => { for (const message of line.toComputer as unknown as Array<{ kind: string; cols: number; rows: number }>) if (message.kind === "resize") sizes.push(`${message.cols}x${message.rows}`); line.up(); };
+  const one = over(new Line(shell), "direct"); one.close = () => {}; router.add(B, one.api); await both(one); type("a"); await both(one);
+  return { one, sizes, arrive, change: () => { const line = over(new Line(shell), "relay"); router.add(B, line.api); return line; } };
+}
+
+it("letters and a paste that the old connection brings after the change are written once and in order", async () => {
+  const { one, arrive, change } = await aside(), paste = `\x1b[200~${"x".repeat(200_000)}\x1b[201~`;
+  type("b", paste, "c"); one.inputs.end(); const two = change(); await both(two); arrive(one); await both(two); type("d"); arrive(one); await both(two);
+  expect(typed()).toBe(`ab${paste}cd`); expect(view).toBeNull();
+});
+
+it("an old size that arrives after the change does not stay", async () => {
+  const { one, sizes, arrive, change } = await aside();
+  router.sendResize(S, 45, 20); const two = change(); router.sendResize(S, 45, 32); arrive(two); arrive(one); expect(sizes).toEqual(["45x32", "45x20"]);
+  router.sizesAgain(B); router.sizesAgain(B); arrive(two); expect(sizes).toEqual(["45x32", "45x20", "45x32"]);
+});
+
+it("knows also the size that the new connection was opened with", async () => {
+  const { sizes, arrive, change } = await aside(); router.sendResize(S, 45, 20); size = { cols: 45, rows: 32 }; const two = change(); router.sizesAgain(B); arrive(two); expect(sizes).toEqual(["45x32"]);
+});
+
+it("an old width does not stay either", async () => {
+  const { one, sizes, arrive, change } = await aside(); router.sendResize(S, 90, 32); const two = change(); router.sendResize(S, 45, 32); arrive(two); arrive(one); router.sizesAgain(B); arrive(two); expect(sizes.at(-1)).toBe("45x32");
+});
+
+it("an old size does not stay either when the new connection was opened with the same one", async () => {
+  const { one, sizes, arrive, change } = await aside();
+  router.sendResize(S, 45, 20); size = { cols: 45, rows: 20 }; const two = change(); router.sendResize(S, 45, 20); router.sendResize(S, 45, 32); arrive(two); arrive(one); expect(sizes.at(-1)).toBe("45x20");
+  router.sizesAgain(B); arrive(two); expect(sizes.at(-1)).toBe("45x32");
+});
+
+it("an old size does not stay when the relay was replaced in between", async () => {
+  const { one, sizes, arrive, change } = await aside(); router.sendResize(S, 45, 20); size = { cols: 45, rows: 32 };
+  arrive(change()); const three = change(); router.sendResize(S, 45, 32); arrive(three); arrive(one); expect(sizes.at(-1)).toBe("45x20"); router.sizesAgain(B); arrive(three); expect(sizes.at(-1)).toBe("45x32");
+});
+
+it("says no size again that was the same on both connections, since another device may have changed it", async () => {
+  const { one, sizes, arrive, change } = await aside();
+  router.sendResize(S, 45, 32); arrive(one); const two = change(); router.sendResize(S, 45, 32); arrive(two); router.sizesAgain(B); arrive(two); expect(sizes).toEqual(["45x32", "45x32"]);
+});
+
+it("says no size again of another computer, without a connection, or after two sizes on the same one", async () => {
+  const { sizes, arrive, change } = await aside(); router.sendResize(S, 45, 20); const two = change(); router.sendResize(S, 45, 32); arrive(two);
+  router.sizesAgain("other"); arrive(two); expect(sizes).toEqual(["45x32"]); router.remove(B); router.sizesAgain(B); const three = change(); arrive(three); sizes.splice(0);
+  router.sendResize(S, 45, 32); router.sizesAgain(B); router.sendResize(S, 45, 33); router.sizesAgain(B); arrive(three); expect(sizes).toEqual(["45x32", "45x33"]);
 });
 
 it("knows nothing of letters that do not show, like those of a password", async () => {

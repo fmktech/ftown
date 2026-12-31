@@ -110,6 +110,10 @@ interface Selection {
  */
 export class WorkspaceTerminalTransport implements TerminalTransportApi {
   private bridges = new Map<string, Bridge>();
+  /** The size last said for each session, and over which connection. */
+  private sizes = new Map<string, TerminalSize & { over: TerminalTransportApi }>();
+  /** What each earlier connection of a session was told last: it can arrive there after everything the present one says. */
+  private earlierSizes = new Map<string, TerminalSize[]>();
   private selections = new Map<string, Selection>();
   private modes = new Set<ModeListener>();
   private reachability = new Set<ReachabilityListener>();
@@ -459,6 +463,9 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
   /** After a planned change it takes input before its screen is drawn. */
   private isPlanned(id: string, shown: Shown): boolean { return this.isAttached(id) && shown.planned !== undefined && shown.planned === this.owner(id); }
 
+  /** Input of this computer's terminals that went out on a dead connection can be found out and sent again. */
+  numbersInput(bridgeId: string): boolean { return [...this.shown].every(([id, shown]) => shown.bridgeId !== bridgeId || !!this.writers.get(id)?.numbers); }
+
   private unready(bridgeId: string): void {
     for (const [id, shown] of this.shown) if (shown.bridgeId === bridgeId) { shown.ready = shown.planned = undefined; if (shown.held.view) this.tell(id, shown); else this.mark(id, shown); }
   }
@@ -519,7 +526,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
   setSilent(bridgeId: string, silent: boolean, returned = false): void {
     const transport = this.bridges.get(bridgeId)?.transport;
     if (!transport) return;
-    if (silent && returned && [...this.shown].every(([id, shown]) => shown.bridgeId !== bridgeId || this.writers.get(id)?.numbers)) return;
+    if (silent && returned && this.numbersInput(bridgeId)) return;
     if (silent) {
       // Away once more before the answer: `ready` is gone, but it is still the same connection.
       const alive = returned ? new Set([...this.shown].filter(([id, shown]) => shown.bridgeId === bridgeId && (this.isReady(id, shown) || this.isPlanned(id, shown))).map(([id]) => id)) : undefined;
@@ -660,7 +667,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
    */
   /** `silent`: whether the old connection has not answered for seconds, also when that begins during the wait. Input that is numbered goes out again over the new one and is taken once. */
   async handover(bridgeId: string, change: () => void, usable: () => boolean = () => true, silent: () => boolean = () => false): Promise<void> {
-    const safe = () => silent() && [...this.shown].every(([id, shown]) => shown.bridgeId !== bridgeId || this.writers.get(id)?.numbers);
+    const safe = () => silent() && this.numbersInput(bridgeId);
     for (let again = AGAIN_MS; usable();) {
       const from = this.bridges.get(bridgeId)?.transport;
       if (!from || this.handovers.has(bridgeId)) { change(); return; }
@@ -790,6 +797,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
   private attach(selection: Selection, transport: TerminalTransportApi, size?: TerminalSize): void {
     const { sessionId, bridgeId, handlers } = selection;
     const current = () => this.selections.get(sessionId) === selection && this.owner(sessionId) === transport;
+    if (size) this.noteSize(sessionId, size, transport);
     selection.detach = transport.subscribeTerminal(sessionId, bridgeId, {
       onOutput: data => {
         if (!current()) return;
@@ -852,7 +860,26 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     }
     else if (byHand) this.dropped(id, [data]);
   }
-  sendResize(id: string, cols: number, rows: number) { this.owner(id)?.sendResize(id, cols, rows); }
+  sendResize(id: string, cols: number, rows: number) {
+    const owner = this.owner(id);
+    owner?.sendResize(id, cols, rows);
+    if (owner) this.noteSize(id, { cols, rows }, owner);
+  }
+
+  private noteSize(id: string, size: TerminalSize, over: TerminalTransportApi): void {
+    const last = this.sizes.get(id);
+    if (last && last.over !== over) this.earlierSizes.set(id, [...this.earlierSizes.get(id) ?? [], last]);
+    this.sizes.set(id, { ...size, over });
+  }
+
+  /** Nothing more can arrive of what an earlier connection was given: the size it brought late, if any, gives way to the present one. */
+  sizesAgain(bridgeId: string): void {
+    for (const [id, earlier] of this.earlierSizes) if (this.selections.get(id)?.bridgeId === bridgeId) {
+      this.earlierSizes.delete(id);
+      const { cols, rows } = this.sizes.get(id)!;
+      if (earlier.some(size => size.cols !== cols || size.rows !== rows)) this.owner(id)?.sendResize(id, cols, rows);
+    }
+  }
   getMode(id: string) { return this.owner(id)?.getMode(id) ?? 'unavailable'; }
   getFallbackReason(id: string) { return this.owner(id)?.getFallbackReason(id) ?? null; }
 

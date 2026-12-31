@@ -48,11 +48,12 @@ async function bound(address: string) {
   return socket;
 }
 
-/** Puts every direct connection of the page behind a router of its own. */
-export async function behindRouters(page: Page) {
+/** Puts every direct connection of the page behind a router of its own. While `blocked` says so, a new one gets nothing through. */
+export async function behindRouters(page: Page, blocked = () => false) {
   const routers: Router[] = [];
   await page.exposeFunction("openRouter", async (address: string, port: number) => {
     const router = await Router.open(address, port);
+    router.silent = blocked();
     routers.push(router);
     return router.port;
   });

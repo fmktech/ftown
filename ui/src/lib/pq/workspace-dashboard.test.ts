@@ -9,7 +9,7 @@ import { CHECKING_AFTER_MS, WorkspaceDashboard } from './workspace-dashboard';
 import { LocalBrowserClient } from '../local-browser-client';
 import { SecureEndpointRuntime } from '../secure-endpoint-runtime';
 import { openDirectCarrier } from './direct-carrier';
-import { BESIDE_AFTER_MS, STILL_MS } from './dashboard-transport';
+import { BESIDE_AFTER_MS, LEAD_MS, REST_ASK_MS, STILL_MS } from './dashboard-transport';
 import { forgetLocalWays, rememberLocalWay } from './local-dial';
 
 vi.mock('./direct-carrier', () => ({ openDirectCarrier: vi.fn(() => new Promise(() => {})) }));
@@ -111,7 +111,8 @@ it('uses the terminal connection that was opened over the direct one, and change
     writerId: member.id, leaseUntil: Date.now() + 3_600_000, accounts: [], members: [member], revoked: [], delegationVersion: 4 };
   const dashboard = new WorkspaceDashboard(device, roster), opened = Promise.withResolvers<void>(), carrier = Promise.withResolvers<never>();
   const pongs: (() => void)[] = [];
-  const session = (ready: Promise<void>) => ({ ping: () => new Promise<void>(resolve => { pongs.push(resolve); }), unlockState: { unlocked: true, until: Date.now() + 900_000 }, onClose() {}, onLocked() {}, close() {},
+  const heard = { at: 0 };
+  const session = (ready: Promise<void>) => ({ get heardAt() { return heard.at; }, ping: () => new Promise<void>(resolve => { pongs.push(resolve); }), unlockState: { unlocked: true, until: Date.now() + 900_000 }, onClose() {}, onLocked() {}, close() {},
     openSocket: vi.fn(async () => { await ready; return { send: async () => {}, onMessage() {}, onClose() {}, close() {} }; }) });
   let endDirect!: () => void;
   const relay = session(Promise.resolve()), direct = { ...session(opened.promise), onClose(ended: () => void) { endDirect = ended; } };
@@ -141,6 +142,13 @@ it('uses the terminal connection that was opened over the direct one, and change
     dashboard.terminals.unanswered!('air', true); await vi.advanceTimersByTimeAsync(STILL_MS); expect(silent.mock.calls.at(-1)).toEqual(['air', true, false]);
     await vi.advanceTimersByTimeAsync(CHECKING_AFTER_MS); expect(path()).toBe('Checking connection');
     pongs.splice(0).forEach(pong => pong()); await vi.advanceTimersByTimeAsync(0); expect(path()).toBe('Direct connection');
+    // Only the relay answers: it carries the terminals until the direct one has proved itself again. Not with input that nobody numbers.
+    const again = vi.spyOn(dashboard.terminals, 'sizesAgain'), numbers = vi.spyOn(dashboard.terminals, 'numbersInput').mockReturnValue(false);
+    const onlyRelay = async () => { dashboard.terminals.unheard!('air'); await vi.advanceTimersByTimeAsync(1); pongs.shift()!(); heard.at = Date.now(); await vi.advanceTimersByTimeAsync(LEAD_MS); };
+    await onlyRelay(); expect(path()).toBe('Direct connection'); pongs.splice(0).forEach(pong => pong()); await vi.advanceTimersByTimeAsync(3_000); numbers.mockRestore();
+    await onlyRelay(); expect(path()).toBe('Encrypted relay'); expect(again).not.toHaveBeenCalled();
+    for (let i = 0; i < 4; i++) { pongs.splice(0).forEach(pong => pong()); await vi.advanceTimersByTimeAsync(REST_ASK_MS); }
+    expect(again.mock.calls).toEqual([['air']]); expect(path()).toBe('Direct connection');
     // It ends unproven: the relay is shown, and checked in its turn.
     await vi.advanceTimersByTimeAsync(1_000); window.dispatchEvent(new Event('pageshow')); await vi.advanceTimersByTimeAsync(CHECKING_AFTER_MS); endDirect(); expect(path()).toBe('Encrypted relay');
     await vi.advanceTimersByTimeAsync(CHECKING_AFTER_MS); expect(path()).toBe('Checking connection');
