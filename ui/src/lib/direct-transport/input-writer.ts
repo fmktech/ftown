@@ -1,4 +1,5 @@
 import type { DirectMessage } from './contract';
+import { TypedLine } from './typed-line';
 
 /** A text that nobody confirmed is dropped after this time: it can be a password. */
 export const KEEP_MS = 5 * 60_000;
@@ -67,6 +68,8 @@ export class InputWriter {
   /** Dropped because of its age, while the person has not been told or has not read it. Only its counts: the text is gone. */
   private aged: Kept[] = [];
   private disposed = false;
+  /** The letters of the line that is being typed. */
+  readonly typedLine = new TypedLine();
   /** Letters that go together and have not gone: the last input, with its number. */
   private open?: { input: Kept; go: () => void };
   private timer?: ReturnType<typeof setTimeout>;
@@ -120,7 +123,7 @@ export class InputWriter {
   renew(): void {
     clearTimeout(this.retry);
     this.open = undefined; this.aged = []; this.clear();
-    this.id = newId(); this.a = this.n = 0; this.state = 'refused';
+    this.id = newId(); this.a = this.n = 0; this.state = 'refused'; this.typedLine.renew();
   }
 
   /** Whether this answers the last attach. */
@@ -144,10 +147,10 @@ export class InputWriter {
 
   /** What the input carries; null when it must not be sent. `mark`: its number on the connection. */
   send(line: object, data: string, typed: boolean, mark: number): { writer?: string; n?: number } | null {
-    if (this.mode === 'old' || this.mode === 'plain' || line !== this.line) return {};
+    if (this.mode === 'old' || this.mode === 'plain' || line !== this.line) { this.typedLine.end(); return {}; }
     if (!this.free) { if (typed) this.keep(data, { n: Infinity, a: 0, mark: Infinity }); return null; }
     this.n++;
-    if (typed) this.keep(data, { n: this.n, a: this.a, mark });
+    if (typed) this.note(this.keep(data, { n: this.n, a: this.a, mark })); else this.typedLine.end();
     return { writer: this.id, n: this.n };
   }
 
@@ -155,7 +158,7 @@ export class InputWriter {
   collect(line: object, data: string, go: () => void): boolean {
     if (this.mode !== 'numbered' || line !== this.line || !this.free || this.size + data.length > MAX_KEPT_CHARS) return false;
     this.n++;
-    this.keep(data, { n: this.n, a: this.a, mark: Infinity });
+    this.note(this.keep(data, { n: this.n, a: this.a, mark: Infinity }));
     this.open = { input: this.kept.at(-1)!, go };
     return true;
   }
@@ -164,6 +167,7 @@ export class InputWriter {
   addTo(line: object, data: string, most: number): boolean {
     const input = this.collected(line);
     if (!input || input.data!.length + data.length > most || this.size + data.length > MAX_KEPT_CHARS) return false;
+    this.typedLine.typed(input.n, data, this.deps.screen());
     input.data += data; input.characters += [...data].length; this.size += data.length;
     return true;
   }
@@ -181,10 +185,14 @@ export class InputWriter {
     return line === this.line && this.free && this.open && this.kept.includes(this.open.input) ? this.open.input : undefined;
   }
 
-  private keep(data: string, where: Pick<Kept, 'n' | 'a' | 'mark'>): void {
+  private note({ n, data, screen }: Kept): void { this.typedLine.typed(n, data ?? '', screen); }
+
+  private keep(data: string, where: Pick<Kept, 'n' | 'a' | 'mark'>): Kept {
     const fits = this.size + data.length <= MAX_KEPT_CHARS;
     if (fits) this.size += data.length;
-    this.kept.push({ ...where, data: fits ? data : null, characters: [...data].length, at: Date.now(), screen: this.deps.screen(), place: this.deps.place() });
+    const input = { ...where, data: fits ? data : null, characters: [...data].length, at: Date.now(), screen: this.deps.screen(), place: this.deps.place() };
+    this.kept.push(input);
+    return input;
   }
 
   /**
@@ -201,6 +209,7 @@ export class InputWriter {
    */
   wrote(line: object, n: number): number {
     if (line !== this.line || !this.answered || this.mode !== 'numbered') return 0;
+    this.typedLine.wrote(n);
     return this.kept.reduce((last, input) => input.n <= n && input.mark !== Infinity ? Math.max(last, input.mark) : last, 0);
   }
 
@@ -216,12 +225,13 @@ export class InputWriter {
     // The numbers after `n` are used again.
     this.aged = this.aged.map(input => input.n === Infinity ? input : { ...input, n: Infinity, mark: Infinity, denied: true });
     if (first && !this.kept.some(input => input.a < a)) {
-      if (!this.free) { this.n = n; this.state = 'open'; this.deps.changed(); }
+      if (!this.free) { this.n = n; this.typedLine.endsAt(n); this.state = 'open'; this.deps.changed(); }
+      else this.typedLine.wrote(n);
       return;
     }
     // Asked after a connection ended: the rest goes on from here. Otherwise the computer has refused something.
     const refused = !first || this.free;
-    this.n = n;
+    this.n = n; this.typedLine.endsAt(n);
     this.state = refused ? 'refused' : 'open';
     if (refused) this.retry = setTimeout(again, REFUSED_MS);
     this.giveBack(refused);
@@ -230,6 +240,7 @@ export class InputWriter {
 
   /** The computer does not know this writer any more, or takes no new one. */
   private start(full: boolean, again: () => void): void {
+    this.typedLine.renew();
     if (full) { this.mode = 'plain'; this.numbered = false; this.state = 'refused'; this.giveBack(true); }
     else {
       this.id = newId(); this.a = this.n = 0; this.state = 'refused';
@@ -245,7 +256,7 @@ export class InputWriter {
   /** The computer on this connection cannot number input. */
   old(line: object): void {
     if (line !== this.line) return;
-    this.mode = 'old'; this.numbered = false; this.state = 'open';
+    this.mode = 'old'; this.numbered = false; this.state = 'open'; this.typedLine.renew();
     const gone = lostOf([...this.aged.filter(input => input.n !== Infinity), ...this.kept.filter(input => input.a < this.a)]);
     this.aged = this.aged.filter(input => input.n === Infinity); this.clear();
     if (gone.characters) this.deps.lost(gone);
@@ -266,11 +277,11 @@ export class InputWriter {
   drop(): boolean {
     const typed = this.kept.length > 0;
     if (this.open && this.collected(this.line!)) this.n--; // they never go: the computer expects the next input with their number
-    this.clear();
+    this.typedLine.end(); this.clear();
     return typed;
   }
 
-  dispose(): void { this.open?.go(); this.disposed = true; clearTimeout(this.retry); this.clear(); }
+  dispose(): void { this.open?.go(); this.disposed = true; clearTimeout(this.retry); this.typedLine.end(); this.clear(); }
 
   private clear(): void { clearTimeout(this.timer); this.kept = []; this.size = 0; }
 

@@ -1,5 +1,6 @@
 import type { HeldInputView } from '../direct-transport/contract';
 import type { Span } from '../direct-transport/input-writer';
+import { isPlain, type OwnChange } from '../direct-transport/typed-line';
 
 /** Longest time from the first held key until the terminal is back. After it nothing is sent by itself. */
 export const HOLD_MS = 10_000;
@@ -9,6 +10,8 @@ export const FORGET_MS = 5 * 60_000;
 export const MAX_HELD_CHARS = 1_000_000;
 /** Timers stand still while the computer sleeps, the clock does not: it is looked at this often. */
 const LOOK_MS = 5_000;
+/** The screen has to stay as it is for this long when it differs, by letters of the person alone, from the one the input was typed for. */
+export const QUIET_MS = 300;
 
 /**
  * Keys that stop or leave something. Only an input made of nothing else counts: arrow keys begin with Esc too, and a paste is text. After a gap
@@ -59,7 +62,8 @@ class Block {
 
 /**
  * Input typed for one session while its connection is gone. All of it is sent in its order, once, when the screen that comes
- * back is exactly the one the first key was typed for, and no key in it stops something. Otherwise it waits for the person: a key can answer another question by then.
+ * back is exactly the one the first key was typed for, and no key in it stops something. Letters go also when all that is new on it are
+ * the letters typed just before them. Otherwise it waits for the person: a key can answer another question by then.
  * What is typed after a gap waits as a block of its own, so that nobody sends a line that was never typed. In memory only.
  */
 export class HeldInput {
@@ -87,10 +91,16 @@ export class HeldInput {
   /** When the first of it was typed. */
   private since = Infinity;
   private timer?: ReturnType<typeof setTimeout>;
+  /** The terminal takes input, and what is held waits only until the screen shows the letters typed before it, and is quiet. */
+  private settling?: ReturnType<typeof setTimeout>;
 
   constructor(private readonly deps: {
     /** The screen the person sees, as `screenState` tells it; null when none was drawn yet. */
     screen(): string | null;
+    /** What `now` has that `seen` had not, as far as the person typed it. */
+    own?(seen: string | null, now: string | null): OwnChange;
+    /** Whether the terminal still takes input. */
+    open?(): boolean;
     send(data: string): void;
     changed(view: HeldInputView | null): void;
     /** Waiting input, so many characters, was forgotten because of its age. */
@@ -124,6 +134,12 @@ export class HeldInput {
 
   /** Whether text waits and nothing typed went past it since. */
   get goesOn(): boolean { this.look(); return this.phase === 'waiting' && !this.isSending && !this.passed; }
+
+  /** What is typed now belongs behind what is held, although the terminal takes input. */
+  get isSettling(): boolean { this.look(); return this.settling !== undefined; }
+
+  /** The person does something else first: what is held waits. */
+  giveWay(): void { if (this.settling !== undefined) this.wait(); }
 
   get isSending(): boolean { return this.sending !== undefined; }
 
@@ -218,11 +234,33 @@ export class HeldInput {
     return true;
   }
 
-  /** The terminal has drawn something. Any difference counts, also one that would be gone again later. */
+  /**
+   * The terminal has drawn something. Any difference counts, also one that would be gone again later. Only not the letters typed just
+   * before: they may have been on their way.
+   */
   screenChanged(): void {
     this.look();
-    if (this.phase !== 'holding' || this.deps.screen() === this.seen) return;
-    if (this.trusting) this.moved = true; else this.wait();
+    const now = this.deps.screen();
+    if (this.phase !== 'holding' || now === this.seen) return;
+    if (this.trusting) this.moved = true;
+    else if (this.own(now) === 'other') this.wait();
+    else if (this.settling !== undefined) this.settle();
+  }
+
+  private own(now: string | null): OwnChange { return this.deps.own?.(this.seen, now) ?? 'other'; }
+
+  /** Looks again when the screen was quiet for a time: more of the letters, or what the program makes of them, may follow. */
+  private settle(): void {
+    clearTimeout(this.settling);
+    this.settling = setTimeout(() => {
+      this.settling = undefined;
+      this.look();
+      if (this.phase !== 'holding' || this.deps.open?.() === false) return; // `connected` comes again
+      const change = this.own(this.deps.screen());
+      if (change === 'part') { this.settle(); return; }
+      // The person did not see these letters when typing on, and may have typed one twice: a key that does something with them must wait.
+      if (change === 'whole' && this.blocks[0].parts.every(isPlain)) this.release(); else this.wait();
+    }, QUIET_MS);
   }
 
   /** Something speaks against the line: from here on it counts as one that was away. */
@@ -245,7 +283,8 @@ export class HeldInput {
   connected(): void {
     this.screenChanged();
     this.lost = this.closed = false;
-    if (this.phase === 'holding') this.release();
+    if (this.phase !== 'holding') return;
+    if (this.deps.screen() === this.seen) this.release(); else this.settle();
   }
 
   /** The person sends the oldest block, after seeing the new screen. */
@@ -256,7 +295,7 @@ export class HeldInput {
 
   /** The terminal, its session, the unlock or the computer's enrollment ended. */
   clear(): void {
-    clearTimeout(this.timer);
+    clearTimeout(this.timer); this.stopSettling();
     this.blocks = []; this.since = Infinity; this.seen = null; this.full = false; this.trusting = this.moved = false;
     if (this.phase === 'idle') return;
     this.phase = 'idle';
@@ -296,7 +335,10 @@ export class HeldInput {
     this.deps.forgotten(characters, at);
   }
 
+  private stopSettling(): void { clearTimeout(this.settling); this.settling = undefined; }
+
   private wait(since = Date.now()): void {
+    this.stopSettling();
     this.phase = 'waiting'; this.seen = null; this.trusting = this.moved = false;
     this.limit(since + FORGET_MS);
     this.report();
