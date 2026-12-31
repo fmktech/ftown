@@ -408,7 +408,8 @@ function OverviewRow({ entry, owner, open, onToggle, context, onHandoff, agentPa
   const questions = context.questions.get(entry.id) ?? [];
   const { onOpenAttention, onOpenSession } = context;
   const forUser = onOpenAttention && questions.find(question => !question.withManager && !question.inSession);
-  const inSession = onOpenSession && questions.some(question => !question.withManager && question.inSession);
+  // Its card can say that it waits for the person without a question that could be answered here. The map says "asks you" then too, so there is a way.
+  const inSession = onOpenSession && (questions.some(question => !question.withManager && question.inSession) || (!!agentPart && owner === "you" && !forUser));
   const recent = context.events.filter(event => event.sessionId === entry.id).slice(-3).reverse();
   const prBadge = prRequirementBadge(entry);
   const stateLabel = card

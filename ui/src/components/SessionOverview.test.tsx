@@ -86,6 +86,14 @@ describe("SessionOverview", () => {
     cleanup(); draw(false); expect(words()).toMatch(/▸.*PR ◷/); expect(words()).not.toContain(" of one");
   });
 
+  it("with the map, an agent that waits for the person by its card alone can be opened from its line", () => {
+    const manager = managerSession({ brief: undefined }), waits = session("one", { name: "One", parentSessionId: "manager", card: card("blocked", { blockedOn: { kind: "human", text: "the key" } }) });
+    const onOpenSession = vi.fn(), draw = (map: boolean) => render(<PullRequestStatusProvider send={send} sessions={[manager, waits]} readyBridgeIds={["bridge"]} connected={false}>
+      <SessionOverview session={manager} sessions={[manager, waits]} now={NOW} agentPart={map ? () => null : undefined} childAttention={{ items: [], sessionPrompts: [], onOpen: vi.fn(), onOpenSession }} /></PullRequestStatusProvider>);
+    draw(true); fireEvent.click(screen.getByRole("button", { name: "Open session One" })); expect(onOpenSession).toHaveBeenCalledExactlyOnceWith("one");
+    cleanup(); draw(false); expect(screen.queryByRole("button", { name: "Open session One" })).toBeNull();
+  });
+
   it("orders active rows waiting review, then working newest first, then no card", () => {
     const manager = managerSession({ brief: undefined });
     const children = [
