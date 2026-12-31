@@ -169,6 +169,16 @@ it("knows also the size that the new connection was opened with", async () => {
   const { sizes, arrive, change } = await aside(); router.sendResize(S, 45, 20); size = { cols: 45, rows: 32 }; const two = change(); router.sizesAgain(B); arrive(two); expect(sizes).toEqual(["45x32"]);
 });
 
+it("an old width does not stay either", async () => {
+  const { one, sizes, arrive, change } = await aside(); router.sendResize(S, 90, 32); const two = change(); router.sendResize(S, 45, 32); arrive(two); arrive(one); router.sizesAgain(B); arrive(two); expect(sizes.at(-1)).toBe("45x32");
+});
+
+it("an old size does not stay either when the new connection was opened with the same one", async () => {
+  const { one, sizes, arrive, change } = await aside();
+  router.sendResize(S, 45, 20); size = { cols: 45, rows: 20 }; const two = change(); router.sendResize(S, 45, 20); router.sendResize(S, 45, 32); arrive(two); arrive(one); expect(sizes.at(-1)).toBe("45x20");
+  router.sizesAgain(B); arrive(two); expect(sizes.at(-1)).toBe("45x32");
+});
+
 it("says no size again that was the same on both connections, since another device may have changed it", async () => {
   const { one, sizes, arrive, change } = await aside();
   router.sendResize(S, 45, 32); arrive(one); const two = change(); router.sendResize(S, 45, 32); arrive(two); router.sizesAgain(B); arrive(two); expect(sizes).toEqual(["45x32", "45x32"]);

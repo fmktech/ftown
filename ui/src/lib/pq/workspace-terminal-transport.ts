@@ -112,8 +112,8 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
   private bridges = new Map<string, Bridge>();
   /** The size last said for each session, and over which connection. */
   private sizes = new Map<string, TerminalSize & { over: TerminalTransportApi }>();
-  /** Sessions whose earlier connection was told another size, which can arrive there after the present one. */
-  private otherSize = new Set<string>();
+  /** What the earlier connection of a session was told last: it can arrive there after everything the present one says. */
+  private earlierSize = new Map<string, TerminalSize>();
   private selections = new Map<string, Selection>();
   private modes = new Set<ModeListener>();
   private reachability = new Set<ReachabilityListener>();
@@ -868,16 +868,16 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
 
   private noteSize(id: string, size: TerminalSize, over: TerminalTransportApi): void {
     const last = this.sizes.get(id);
-    if (last && last.over !== over && (last.cols !== size.cols || last.rows !== size.rows)) this.otherSize.add(id);
+    if (last && last.over !== over) this.earlierSize.set(id, last);
     this.sizes.set(id, { ...size, over });
   }
 
   /** Nothing more can arrive of what an earlier connection was given: the size it brought late, if any, gives way to the present one. */
   sizesAgain(bridgeId: string): void {
-    for (const id of this.otherSize) if (this.selections.get(id)?.bridgeId === bridgeId) {
-      this.otherSize.delete(id);
+    for (const [id, earlier] of this.earlierSize) if (this.selections.get(id)?.bridgeId === bridgeId) {
+      this.earlierSize.delete(id);
       const { cols, rows } = this.sizes.get(id)!;
-      this.owner(id)?.sendResize(id, cols, rows);
+      if (cols !== earlier.cols || rows !== earlier.rows) this.owner(id)?.sendResize(id, cols, rows);
     }
   }
   getMode(id: string) { return this.owner(id)?.getMode(id) ?? 'unavailable'; }

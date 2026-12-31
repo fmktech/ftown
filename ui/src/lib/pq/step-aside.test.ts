@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { DeviceConnection } from './workspace-connection';
 import { openDirectCarrier } from './direct-carrier';
-import { BESIDE_AFTER_MS, INTERRUPTED_WITH_RELAY_MS, LEAD_MS, LOOK_MS, REST_ANSWERS, REST_ASK_MS, REST_LATE_MS, TRUSTED_AGAIN_MS, workspaceDashboardTransport } from './dashboard-transport';
+import { BESIDE_AFTER_MS, INTERRUPTED_WITH_RELAY_MS, LEAD_MS, LOOK_MS, REST_ANSWERS, REST_ASK_MS, REST_LATE_MS, SILENT_RELAY_MS, TRUSTED_AGAIN_MS, workspaceDashboardTransport } from './dashboard-transport';
 
 vi.mock('./web-reach', () => ({ webSilent: () => false, onWebBack: () => () => {} }));
 vi.mock('./direct-carrier', () => ({ openDirectCarrier: vi.fn() }));
@@ -13,7 +13,7 @@ afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.resetAllMocks(); 
 const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 const show = (seen: boolean) => { hidden = !seen; document.dispatchEvent(new Event('visibilitychange')); return pass(0); };
 
-async function page(options: { numbered?: boolean; handover?: (change: () => void) => Promise<void> } = {}) {
+async function page(options: { numbered?: boolean; nearby?: () => Promise<never>; handover?: (change: () => void) => Promise<void> } = {}) {
   const controller = new AbortController(), events: string[] = [], unlockState = { unlocked: true, until: Date.now() + 86_400_000 };
   /** `after`: how long an answer takes; null: none comes. */
   const session = (name: string) => {
@@ -32,7 +32,7 @@ async function page(options: { numbered?: boolean; handover?: (change: () => voi
   const sessions = [direct]; let nextRelay = Promise.withResolvers<DeviceConnection>();
   const link = (over: ReturnType<typeof session>) => ({ session: over, close: () => { over.close(); }, authenticate: async () => sessions.shift() ?? session('second direct') }) as unknown as DeviceConnection;
   const transport = workspaceDashboardTransport(link(relay), controller.signal, { reconnect: () => nextRelay.promise, locked() {}, unavailable() {}, shown: () => true, stepsAside: () => options.numbered ?? true,
-    changed: path => { events.push(path); }, interrupted: silent => { if (silent) events.push('held'); }, prepare: async () => { events.push('prepared'); }, emptied, ...(options.handover && { handover: change => options.handover!(change) }) });
+    nearby: options.nearby, changed: path => { events.push(path); }, interrupted: silent => { if (silent) events.push('held'); }, prepare: async () => { events.push('prepared'); }, emptied, ...(options.handover && { handover: change => options.handover!(change) }) });
   await pass(1); events.splice(0); for (const one of [direct, relay]) one.pings = 0;
   return { transport, events, emptied, direct, relay, line, later, end: () => controller.abort(), via: async () => (await transport.request('/api/security/envelope', {})),
     relayStands: async () => { const next = session('new relay'); next.after = 20; nextRelay.resolve(link(next)); nextRelay = Promise.withResolvers(); await pass(0); return next; } };
@@ -198,4 +198,18 @@ it('comes back also when the person returns to the page just then', async () => 
   let change = () => {}, first = true; const p = await page({ handover: next => { if (first) { first = false; next(); return Promise.resolve(); } return new Promise(done => { change = () => { next(); done(); }; }); } });
   p.transport.unheard(); await pass(STEP_MS); await p.direct.wakes(20); await pass(11_000); await show(false); await pass(100); await show(true); change(); await pass(0);
   expect(p.direct.closed).toBe(false); expect(await p.via()).toBe('direct'); p.end();
+});
+
+it('carries the terminals again after a single answer when the relay falls silent without an end, however often it has stepped aside', async () => {
+  const p = await page({ nearby: () => new Promise(() => {}) }), stepAside = async () => { p.direct.after = null; p.transport.unheard(); await pass(STEP_MS); await p.direct.wakes(20); };
+  for (let i = 0; i < 2; i++) { await stepAside(); await pass(35_000); expect(await p.via()).toBe('direct'); }
+  await stepAside(); await pass(10); p.events.splice(0); p.relay.after = null; void p.via(); await pass(SILENT_RELAY_MS + REST_ASK_MS + 100);
+  expect(p.events.at(-1)).toBe('Direct connection'); p.end();
+});
+
+it('does not look for a way nearby again and again while the resting one has not answered, but once when it ends', async () => {
+  const nearby = vi.fn(() => new Promise<never>(() => {})), p = await page({ nearby }); p.transport.unheard(); await pass(STEP_MS); await p.direct.wakes(20); p.relay.after = null; void p.via();
+  const timers = vi.spyOn(globalThis, 'setTimeout'); await pass(REST_ASK_MS - 100); expect(p.direct.closed).toBe(false); expect(nearby).not.toHaveBeenCalled();
+  expect(timers.mock.calls.filter(([, ms]) => ms === 0).length).toBeLessThan(3);
+  p.direct.close(); await pass(1_000); expect(nearby).toHaveBeenCalledOnce(); p.end();
 });

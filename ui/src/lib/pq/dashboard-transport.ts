@@ -359,8 +359,8 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
       mine.askedAt = undefined;
       if (!mine.emptied) { mine.emptied = true; options.emptied?.(); }
       mine.answers = Date.now() - asked > REST_LATE_MS ? 0 : mine.answers + 1;
-      // Without the relay it is the only way there is.
-      if (mine.answers >= answersWanted || !relay) { mine.ready = true; if (!busy) schedule(0); }
+      // Without a relay that answers it is the only way there is.
+      if (mine.answers >= answersWanted || !relay || doubting) { mine.ready = true; if (!busy) schedule(0); }
       mine.timer = setTimeout(askResting, REST_ASK_MS, mine);
     }, () => undefined);
   };
@@ -532,7 +532,7 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
       if (dialing) lonely++;
     } finally {
       busy = false;
-      if (!relay || (!direct && !relay.local)) schedule(resting?.ready ? 0 : lookNearby ? 0 : restoreRelay ? Math.max(0, dialAt - Date.now()) : !relay && webSilent() && lonely >= LONELY_TRIES ? LONELY_PAUSE_MS : retryMs);
+      if (!relay || (!direct && !relay.local)) schedule(resting?.ready ? 0 : lookNearby && !resting ? 0 : restoreRelay ? Math.max(0, dialAt - Date.now()) : !relay && webSilent() && lonely >= LONELY_TRIES ? LONELY_PAUSE_MS : retryMs);
     }
   }
   /** What waited only because of the outage goes on now. */
