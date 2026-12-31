@@ -112,10 +112,19 @@ test(`a question that was closed elsewhere while the page was away: its agent sa
     expect(await screenHeight()).toBe(before); expect(await page.evaluate(at => at === document.activeElement, typing)).toBe(true);
 
     // The very next start asks nobody again and says the same.
-    await reconnectDashboard(page); await waitForBridgeOnline(page);
-    if (!await strip(page).isVisible()) await openSession(page, fig);
+    if (face === "map") {
+      // It comes back with the open agent in front, not with the map.
+      const unlock = page.getByRole("button", { name: "Unlock with passkey", exact: true }), front = page.getByTestId("terminal-header");
+      await page.reload(); await expect(unlock.or(front).first()).toBeVisible({ timeout: 45_000 });
+      if (await unlock.isVisible()) await unlock.click();
+      await expect(front).toContainText(fig, { timeout: 45_000 });
+    } else {
+      await reconnectDashboard(page); await waitForBridgeOnline(page);
+      if (!await strip(page).isVisible()) await openSession(page, fig);
+    }
     await expect(strip(page)).toBeVisible({ timeout: 45_000 }); await strip(page).getByRole("button", { name: "Remove" }).click(); await expect(strip(page)).toHaveCount(0);
     expect(await kept(page)).not.toContain(text); expect(await kept(page)).toContain(`half for ${plum}`); expect(await arrived(figId, text)).toBe(0);
+    if (face === "map") await backToAgents(page, face);
     await openInbox(); await expect(field(page, plumId, plum)).toHaveValue(`half for ${plum}`);
   });
 });
