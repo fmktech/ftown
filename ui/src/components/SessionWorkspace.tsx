@@ -640,14 +640,14 @@ export function SessionWorkspace({ session, computerName, client, userId, readab
           </button>
         </div>}
         {/* The item body stays mounted, hidden, while its item exists, so a reply draft or half-filled answer survives a peek at a file. It is keyed by the item: nothing typed for one item can reach another. */}
-        {attention && <div key={inboxItemKey(attention.entry)} hidden={!ownShown} role={ownShown ? 'region' : undefined} aria-label={ownShown ? 'Waiting for you' : undefined} className="session-preview-content p-3" style={{ overflowY: 'auto' }} onKeyDown={event => { if (event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); attention.onHide(true); } }}>
+        {attention && <div key={inboxItemKey(attention.entry)} hidden={!ownShown} role={ownShown ? 'region' : undefined} aria-label={ownShown ? 'Waiting for you' : undefined} className="session-preview-content attention-pane p-3" style={{ overflowY: 'auto' }} onKeyDown={event => { if (event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); attention.onHide(true); } }}>
           <div className="min-w-0 space-y-2">
             <InboxItemBody entry={attention.entry} onOpenSession={() => {}} onDismiss={attention.onDismiss} onReply={attention.onReply} onAnswer={attention.onAnswer} onDraft={attention.onDraft} hideOpenSession />
           </div>
         </div>}
         {childActions && mountedChildItems.map(item => {
           const shown = childShown && item === childItem;
-          return <div key={inboxItemKey(item.entry)} data-child-item={item.eventId} tabIndex={-1} hidden={!shown} role={shown ? 'region' : undefined} aria-label={shown ? `Request from ${childItemName(item)}` : undefined} className="session-preview-content p-3" style={{ overflowY: 'auto', outline: 'none' }} onKeyDown={event => { if (event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); closeChildItem(); } }}>
+          return <div key={inboxItemKey(item.entry)} data-child-item={item.eventId} tabIndex={-1} hidden={!shown} role={shown ? 'region' : undefined} aria-label={shown ? `Request from ${childItemName(item)}` : undefined} className="session-preview-content attention-pane p-3" style={{ overflowY: 'auto', outline: 'none' }} onKeyDown={event => { if (event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); closeChildItem(); } }}>
             <div className="min-w-0 space-y-2">
               <InboxItemBody entry={item.entry} {...childActions} onDraft={onChildDraft} initiallyExpanded />
             </div>
