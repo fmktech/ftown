@@ -32,10 +32,10 @@ function send(): Promise<CommandResponse> {
   return Promise.resolve({ requestId: "r", success: true });
 }
 
-function renderOverview(manager: Session, sessions: Session[], options: { activityBySession?: Map<string, SessionActivity>; openAttentionBySession?: Map<string, OpenAttentionCount>; snapshot?: OverviewSnapshot; childAttention?: SessionOverviewProps["childAttention"]; onHandoff?: (sessionId: string, input: { shellType?: string; model?: string; name?: string }) => Promise<void> } = {}) {
+function renderOverview(manager: Session, sessions: Session[], options: { agentPart?: SessionOverviewProps["agentPart"]; activityBySession?: Map<string, SessionActivity>; openAttentionBySession?: Map<string, OpenAttentionCount>; snapshot?: OverviewSnapshot; childAttention?: SessionOverviewProps["childAttention"]; onHandoff?: (sessionId: string, input: { shellType?: string; model?: string; name?: string }) => Promise<void> } = {}) {
   return render(
     <PullRequestStatusProvider send={send} sessions={sessions} readyBridgeIds={["bridge"]} connected={false}>
-      <SessionOverview session={manager} sessions={sessions} now={NOW} activityBySession={options.activityBySession} openAttentionBySession={options.openAttentionBySession} snapshot={options.snapshot} childAttention={options.childAttention} onHandoff={options.onHandoff} />
+      <SessionOverview agentPart={options.agentPart} session={manager} sessions={sessions} now={NOW} activityBySession={options.activityBySession} openAttentionBySession={options.openAttentionBySession} snapshot={options.snapshot} childAttention={options.childAttention} onHandoff={options.onHandoff} />
     </PullRequestStatusProvider>,
   );
 }
@@ -95,6 +95,12 @@ describe("SessionOverview", () => {
       const line = document.querySelector('[data-overview-row="one"]')!;
       expect(line.getAttribute("aria-expanded")).toBe("false"); expect(within(line as HTMLElement).getAllByLabelText("Blocked: usage limit")).toHaveLength(1); cleanup();
     }
+  });
+
+  it("with the map, a stopped manager has its reason in its own line too", () => {
+    const manager = managerSession({ brief: undefined, block: { reason: "auth", screenTail: "", detectedAt: minutesAgo(3), transitionKey: "k" } });
+    renderOverview(manager, [manager, session("one", { parentSessionId: "manager" })], { agentPart: () => null });
+    expect(within(screen.getByTestId("manager-line")).getByLabelText("Blocked: auth expired")).toBeTruthy();
   });
 
   it("with the map, an agent that waits for the person by its card alone can be opened from its line", () => {

@@ -619,7 +619,7 @@ export function SessionOverview(props: SessionOverviewProps) {
       <div className="ov-page">
         <div data-testid="manager-line" className="ov-manager">
           <span className="ov-manager-name">{managerName}</span>
-          {props.agentPart ? <span className="ov-second">{props.agentPart(session.id, "mark")}{props.agentPart(session.id, "words")}{session.card?.headline && <span> {session.card.headline}</span>}</span> : <SessionCardChip card={session.card} />}
+          {props.agentPart ? <span className="ov-second">{props.agentPart(session.id, "mark")}{props.agentPart(session.id, "words")}{session.block && <> <SessionBlockBadge block={session.block} /></>}{session.card?.headline && <span> {session.card.headline}</span>}</span> : <SessionCardChip card={session.card} />}
         </div>
 
         {props.notice && <p role="status" className={`rounded-md border border-[var(--border-muted)] p-2 text-sm ${props.notice.warn ? "text-[var(--status-pending)]" : "text-[var(--text-primary)]"}`}>{props.notice.message}</p>}
