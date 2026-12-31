@@ -1,6 +1,8 @@
 @import "tailwindcss";
 @import "./look.css";
 @import "./menus.css";
+@import "./new-agent.css";
+@import "./computers.css";
 
 :root {
   /* What the clock, the camera and the round corners of a phone cover. All 0 in a browser with bars of its own. */
@@ -704,6 +706,9 @@ body {
 .session-preview-link-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; overflow-wrap: anywhere; word-break: break-all; }
 .session-preview-link-host { font-weight: 600; }
 .session-preview-link-actions { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+/* The edge of what waits for an answer. The map has cards of its own (components/map/answers.css). */
+[data-inbox-entry][data-kind="waiting"] { border-left: 3px solid var(--status-pending); }
 
 /* Durable inbox trigger highlight */
 .session-inbox-trigger-active {

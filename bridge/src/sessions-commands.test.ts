@@ -548,7 +548,7 @@ test('create --worktree maps worktree, --branch and --base to POST body and reje
 })));
 
 test('remove maps --keep-worktree and --force-worktree query params and prints worktreeOutcome', async () => {
-  let currentOutcome: { action: string; reason?: string } | undefined;
+  let currentOutcome: { action: string; reason?: string; path?: string } | undefined;
   await fixture(async (requests, output) => {
     assert.equal(await runSessions(['remove', 'sess-1', '--keep-worktree', '--force-worktree']), 1);
     assert.equal(requests.length, 0);
@@ -571,6 +571,19 @@ test('remove maps --keep-worktree and --force-worktree query params and prints w
     assert.equal(await runSessions(['remove', 'sess-3']), 0);
     assert.ok(requests.at(-1)?.url.endsWith('/api/sessions/sess-3'));
     assert.ok(output.some((line) => line.includes('worktree retained: uncommitted changes')));
+
+    output.length = 0;
+    currentOutcome = { action: 'retained', reason: '1 file that git ignores: .env', path: '/repo/w' };
+    assert.equal(await runSessions(['remove', 'sess-3']), 0);
+    assert.ok(output.includes('To remove the worktree all the same: ftown worktrees remove /repo/w --force'));
+    output.length = 0;
+    assert.equal(await runSessions(['remove', 'sess-3', '--plain']), 0);
+    assert.deepEqual(output, ['removed sess-3 (worktree retained: 1 file that git ignores: .env)', 'To remove the worktree all the same: ftown worktrees remove /repo/w --force']);
+
+    output.length = 0;
+    currentOutcome = { action: 'removed', reason: '1 file that git ignores: .env' };
+    assert.equal(await runSessions(['remove', 'sess-3', '--force-worktree', '--plain']), 0);
+    assert.deepEqual(output, ['removed sess-3 (worktree removed with 1 file that git ignores: .env)']);
   }, () => ({ removed: true, ...(currentOutcome ? { worktreeOutcome: currentOutcome } : {}) }));
 });
 

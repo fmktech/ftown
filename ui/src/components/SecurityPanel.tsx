@@ -58,7 +58,7 @@ export function SecurityPanel({ open, onClose, bridges, currentEndpointId, curre
             {bridges.map(bridge => <option key={bridge.bridgeId} value={bridge.bridgeId}>{bridge.label}</option>)}
           </select>
         </label>}
-        <button type="button" aria-label="Close security" className="btn-ghost min-h-11 min-w-11 shrink-0 sm:min-h-8 sm:min-w-8" onClick={onClose}>✕</button>
+        <button type="button" aria-label="Close security" className="btn-ghost window-close min-h-11 min-w-11 shrink-0 sm:min-h-8 sm:min-w-8" onClick={onClose}>✕</button>
       </header>
       <div data-security-content className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:p-4">
         {workspaceAccess ? <WorkspaceAccessMap {...workspaceAccess} deviceActions={workspaceDeviceActions} /> : <>

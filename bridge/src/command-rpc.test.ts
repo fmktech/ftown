@@ -1141,6 +1141,15 @@ test('a refused Stop or Remove is a failure with its reason', async () => {
   }
 });
 
+test('Remove tells the page what became of the worktree', async () => {
+  const responses: CommandResponse[] = [], worktreeOutcome = { action: 'retained', reason: '1 file that git ignores: .env', path: '/repo/w' };
+  for (const outcome of [worktreeOutcome, undefined]) {
+    const handler = createCommandHandler({ bridgeId: 'bridge', publishCommandResponse: async response => { responses.push(response); }, sessionController: { remove: async () => ({ removed: true, ...(outcome && { worktreeOutcome: outcome }) }) } as unknown as SessionController });
+    await handler({ type: 'remove_session', requestId: 'r', payload: { sessionId: 's' } } as Command);
+  }
+  assert.deepEqual(responses.map(response => response.data), [{ removed: true, worktreeOutcome }, { removed: true }]);
+});
+
 test('get_session_board returns a read-only snapshot and rejects a bad payload', async () => {
   const responses: CommandResponse[] = [];
   const queries: unknown[] = [];

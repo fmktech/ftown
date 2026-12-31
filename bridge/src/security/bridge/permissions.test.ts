@@ -179,10 +179,12 @@ test('phase-B brief routes classify per method and deny extras', () => {
 
 test('phase-B worktree routes classify list as read and prune as control', () => {
   assert.deepEqual(classifyHttp('GET', '/api/worktrees'), { permission: 'read', mutating: false, operation: 'worktrees_list', sessionId: null });
+  assert.deepEqual(classifyHttp('POST', '/api/worktrees/remove'), { permission: 'control', mutating: true, operation: 'worktrees_remove', sessionId: null });
   assert.deepEqual(classifyHttp('POST', '/api/worktrees/prune'), { permission: 'control', mutating: true, operation: 'worktrees_prune', sessionId: null });
   for (const [method, path] of [
     ['POST', '/api/worktrees'], ['DELETE', '/api/worktrees'], ['GET', '/api/worktrees?x=1'],
     ['GET', '/api/worktrees/prune'], ['PUT', '/api/worktrees/prune'], ['POST', '/api/worktrees/prune?x=1'],
+    ['GET', '/api/worktrees/remove'], ['DELETE', '/api/worktrees/remove'], ['POST', '/api/worktrees/remove?force=1'],
     ['GET', '/api/worktrees/other'],
   ]) assert.throws(() => classifyHttp(method, path), { code: 'permission_denied' }, `${method} ${path}`);
 });

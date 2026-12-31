@@ -126,7 +126,7 @@ function Modal({ name, close, children }: { name: string; close: () => void; chi
   return <dialog ref={dialog} aria-label={name} className="computers-dialog discussion-dialog p-5"
     onCancel={e => { e.preventDefault(); close(); }}>
     <header className="mb-4 flex items-center justify-between gap-4"><h3 className="text-base font-semibold">{name}</h3>
-      <button className="btn-ghost" aria-label={"Close " + name} onClick={close}>×</button></header>
+      <button className="btn-ghost window-close" aria-label={"Close " + name} onClick={close}>×</button></header>
     {children}
   </dialog>;
 }

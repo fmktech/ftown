@@ -5,7 +5,7 @@ import { isUpdating, UPDATING_MESSAGE } from "@/lib/bridge-updating";
 import { nameComputer } from "@/lib/computer-name";
 import { sessionLineage } from "@/lib/session-lineage";
 import { formatResources, ramCapacity, type HostResources } from "@/lib/host-resources";
-import { useState, useCallback, useEffect, useMemo, useRef } from "react";
+import { useState, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { ShellType, type AccountHarness, type HarnessAccountSummary, type Session } from "@/types";
 import { BridgeInfo } from "@/hooks/useBridges";
 import { CreateSessionBridgeError, CreateSessionOptions } from "@/hooks/useSessions";
@@ -428,17 +428,21 @@ export function NewSessionModal({ isOpen, onClose, onSubmit, bridges, upgradedBr
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [missingWorkingDir, setMissingWorkingDir] = useState<string | null>(null);
   const firstFieldRef = useRef<HTMLTextAreaElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const initializedForOpenRef = useRef(false);
   const pendingRestoredBridgeIdRef = useRef<string | null>(null);
   const accountResetRef = useRef("");
   const shellEditedRef = useRef(false);
 
-  // Move focus into the modal when it opens (a11y: focus-in).
-  useEffect(() => {
-    if (isOpen) {
-      const id = window.setTimeout(() => firstFieldRef.current?.focus(), 0);
-      return () => window.clearTimeout(id);
-    }
+  /** On a touch screen a field would bring up the device's keyboard, over the lower half of the window: there the window itself takes the focus. */
+  const enter = () => (window.matchMedia?.("(pointer: coarse)").matches ? dialogRef : firstFieldRef).current?.focus();
+  // As soon as the window stands there. A menu that closes for it may take the focus back a moment later: only then, when nobody is in the
+  // window, it is moved once more. Whoever types in a field already stays there.
+  useLayoutEffect(() => {
+    if (!isOpen) return;
+    enter();
+    const id = window.setTimeout(() => { if (!dialogRef.current?.contains(document.activeElement)) enter(); }, 0);
+    return () => window.clearTimeout(id);
   }, [isOpen]);
 
   const sessionsById = useMemo(() => new Map(sessions.map(row => [row.id, row])), [sessions]);
@@ -462,9 +466,9 @@ export function NewSessionModal({ isOpen, onClose, onSubmit, bridges, upgradedBr
     : eligible.find(b => b.bridgeId === bridgeId) ?? eligible.find(b => b.bridgeId === fallbackBridgeId) ?? eligible[0];
   const effectiveBridgeId = selectedBridge?.bridgeId ?? "";
   // Keep the current destination when a newly discovered computer sorts ahead of it.
-  useEffect(() => { setFallbackBridgeId(isOpen ? effectiveBridgeId : ""); }, [isOpen, opening, effectiveBridgeId]);
+  useLayoutEffect(() => { setFallbackBridgeId(isOpen ? effectiveBridgeId : ""); }, [isOpen, opening, effectiveBridgeId]);
   useEffect(() => { for (const bridge of bridges) bridgeNames.current.set(bridge.bridgeId, computerName(bridge, bridges)); }, [bridges]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (isOpen && task.trim() && !pinnedBridgeId && effectiveBridgeId) setPinnedBridgeId(effectiveBridgeId);
   }, [isOpen, task, pinnedBridgeId, effectiveBridgeId]);
   const computerProblem = pinnedBridgeId && !selectedBridge
@@ -517,7 +521,7 @@ export function NewSessionModal({ isOpen, onClose, onSubmit, bridges, upgradedBr
   // Never leave Create disabled, or an account in doubt, with the reason folded away.
   const moreNeeded = Boolean(parentProblem || needsReplacement || incompatibleInheritance || parentDisallowsDefault || policyUnavailable
     || currentAccounts?.status === "error" || (accountHarness !== null && !accountsLoading && choices.length === 0));
-  useEffect(() => { if (isOpen && moreNeeded) setMoreOpen(true); }, [isOpen, moreNeeded]);
+  useLayoutEffect(() => { if (isOpen && moreNeeded) setMoreOpen(true); }, [isOpen, moreNeeded]);
 
   useEffect(() => {
     if (!isOpen || !effectiveBridgeId) return;
@@ -574,7 +578,7 @@ export function NewSessionModal({ isOpen, onClose, onSubmit, bridges, upgradedBr
 
   // A new opening, computer, agent or parent resets the account. Closing, reopening and a computer that comes back do not.
   const accountContext = JSON.stringify([opening, pinnedBridgeId || effectiveBridgeId, shellType, parentSessionId, preferredAccount]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!isOpen || accountResetRef.current === accountContext) return;
     accountResetRef.current = accountContext;
     setAccount(preferredAccount);
@@ -594,7 +598,8 @@ export function NewSessionModal({ isOpen, onClose, onSubmit, bridges, upgradedBr
   // Initialize exactly once for each opening. Bridge presence can update while
   // the modal is open; rerunning this initialization on that update used to
   // replace a working directory while the user was typing it.
-  useEffect(() => {
+  // Before the window is drawn, as is all above that sets a field: nothing of the last opening is seen, and nothing typed is cleared.
+  useLayoutEffect(() => {
     if (!isOpen) {
       initializedForOpenRef.current = false;
       return;
@@ -678,7 +683,7 @@ export function NewSessionModal({ isOpen, onClose, onSubmit, bridges, upgradedBr
 
   // Bridge discovery is asynchronous. Restore a saved bridge when it arrives,
   // but never replace a pinned one.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!isOpen || pinnedBridgeId) return;
     const pendingBridgeId = pendingRestoredBridgeIdRef.current;
     if (!pendingBridgeId || !bridges.some((bridge) => bridge.bridgeId === pendingBridgeId)) return;
@@ -787,7 +792,7 @@ export function NewSessionModal({ isOpen, onClose, onSubmit, bridges, upgradedBr
         return;
       }
       // The disabled Create button has dropped the focus; without it Escape and the shortcut do nothing.
-      if (document.activeElement === document.body) firstFieldRef.current?.focus();
+      if (document.activeElement === document.body) enter();
       const message = err instanceof Error ? err.message : String(err);
       // Nobody knows whether it started, whether the time ran out or the connection ended.
       const code = err && typeof err === "object" && "code" in err ? String(err.code) : "";
@@ -865,10 +870,12 @@ export function NewSessionModal({ isOpen, onClose, onSubmit, bridges, upgradedBr
       onKeyDown={handleKeyDown}
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby="new-session-title"
-        className="window w-full max-w-lg lg:max-w-2xl bg-[var(--bg-surface)] max-h-[min(90dvh,var(--free-height))] overflow-y-auto new-session-dialog"
+        className="outline-none window w-full max-w-lg lg:max-w-2xl bg-[var(--bg-surface)] max-h-[min(90dvh,var(--free-height))] overflow-y-auto new-session-dialog"
         onClick={(e) => e.stopPropagation()}
       >
         <h2

@@ -4,6 +4,7 @@
  * Installed to ~/.ftown/ftown-sessions by ftown-bridge.
  */
 
+import { canStillBeRemoved, removeCommand } from './worktrees-cli.js';
 import { normalizeShellType } from './harness-registry.js';
 import { findProject, projectDirectory, unknownProjectMessage, type ProjectChoice } from './session-project.js';
 import { Command, CommanderError } from 'commander';
@@ -866,11 +867,15 @@ async function executeSessionCommand(cmd: SessionCommand, rest: string[], option
             : '';
         const { data } = await api('DELETE', `/api/sessions/${id}${query}`);
         const outcomeText = formatWorktreeOutcome(data);
+        const kept = (data as { worktreeOutcome?: { action?: string; reason?: string; path?: string } } | null)?.worktreeOutcome;
+        const wayOut = kept?.action === 'retained' && kept.path && canStillBeRemoved(kept.reason) ? `To remove the worktree all the same: ${removeCommand(kept.path)}` : undefined;
         if (jsonOut) {
           console.log(JSON.stringify(data, null, 2));
           if (outcomeText) console.error(outcomeText);
+          if (wayOut) console.error(wayOut);
         } else {
           console.log(outcomeText ? `removed ${id} (${outcomeText})` : `removed ${id}`);
+          if (wayOut) console.log(wayOut);
         }
         break;
       }
@@ -918,9 +923,9 @@ function formatSessionList(data: unknown): string {
 }
 
 function formatWorktreeOutcome(data: unknown): string | undefined {
-  const outcome = (data as { worktreeOutcome?: { action?: string; reason?: string } } | null)?.worktreeOutcome;
+  const outcome = (data as { worktreeOutcome?: { action?: string; reason?: string; path?: string } } | null)?.worktreeOutcome;
   if (!outcome || typeof outcome !== 'object') return undefined;
-  if (outcome.action === 'removed') return 'worktree removed';
+  if (outcome.action === 'removed') return outcome.reason ? `worktree removed with ${outcome.reason}` : 'worktree removed';
   if (outcome.action === 'retained') {
     return outcome.reason ? `worktree retained: ${outcome.reason}` : 'worktree retained';
   }

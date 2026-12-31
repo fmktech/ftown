@@ -2559,7 +2559,7 @@ describe('LocalApiServer coordination routes and attention tree events (via disp
     const keep = await f.call('DELETE', '/api/sessions/child-b?worktree=keep');
     assert.equal(keep.status, 200);
     assert.equal(keep.body.removed, true);
-    assert.deepEqual(keep.body.worktreeOutcome, { action: 'retained', reason: 'kept by request' });
+    assert.deepEqual(keep.body.worktreeOutcome, { action: 'retained', reason: 'kept by request', path: '/repo/.claude/worktrees/child-b' });
     assert.equal(await f.store.loadSession('child-b'), null);
 
     const plain = await f.call('DELETE', '/api/sessions/child-a');

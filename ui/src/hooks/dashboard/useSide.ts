@@ -114,7 +114,7 @@ export function useSide({ side, sessionId, session, sessions, inbox, inboxRef, i
     requestAnimationFrame(() => {
       // The button of this side. On today's page it may also stand outside of it.
       const seen = (root: ParentNode | null, name: string) => Array.from(root?.querySelectorAll<HTMLButtonElement>(`[aria-label="${name}"]`) ?? []).find(element => element.getClientRects().length && (root !== document || !element.closest("[data-side]")));
-      (seen(workspaceFocusRef.current, "Review pull request") ?? seen(workspaceFocusRef.current, "Pull request") ?? seen(document, "Review pull request"))?.focus();
+      (seen(workspaceFocusRef.current, "Review pull request") ?? seen(workspaceFocusRef.current, "Pull request") ?? seen(workspaceFocusRef.current, "PR review") ?? seen(document, "Review pull request"))?.focus();
     });
   }, [workspaceFocusRef]);
   useEffect(() => { setReviewChoice(previous => previous.identity && previous.identity !== reviewIdentity ? { ...previous, identity: "" } : previous); }, [reviewIdentity]);

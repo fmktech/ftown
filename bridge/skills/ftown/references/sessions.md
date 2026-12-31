@@ -138,7 +138,8 @@ Handoff commits uncommitted changes as `wip: handoff from <id>` only in a
 bridge-created worktree, a linked git worktree, or a working directory that
 is itself the git toplevel and is not this checkout. Otherwise it records
 why it skipped the commit and still continues. It then creates a new
-session in that same directory. The brief carries the original prompt, the
+session in that same directory. If the directory is gone, handoff is refused
+and the old session goes on. The brief carries the original prompt, the
 block reason, about the last 300 screen lines, `git log` and `git diff
 --stat` against the worktree base, the linked PR, and the plan item. The
 plan item and PR link move to the new session. The old session is archived.
@@ -224,6 +225,7 @@ ftown sessions create --parent --worktree [--branch <b>] [--base <ref>] [--workd
 ftown sessions remove <id> [--keep-worktree | --force-worktree]
 ftown worktrees list [--json]
 ftown worktrees prune [--json]
+ftown worktrees remove <path> [--force] [--json]
 ```
 
 On remove, a clean worktree whose branch is merged or fully pushed is
@@ -235,6 +237,33 @@ branch (made on a detached HEAD) is always retained without it. If the base bran
 compared with the default branch of `origin` as last fetched. If that is not
 known either, the worktree is retained. `prune` applies the same rule to archived
 sessions only.
+
+Files that git ignores would go with the folder without a word, so a worktree
+that has some is retained and up to three are named (`3 files or folders that
+git ignores: .env, notes/ and 1 more`). The same holds for files marked
+assume-unchanged or skip-worktree, whose changes git does not report. Links do
+not count, nor does what a tool plainly builds again: `node_modules`, `.next`,
+`.nuxt`, `.svelte-kit`, `.turbo`, `.parcel-cache`, `dist`, `build`, `target`,
+`coverage`, `__pycache__`, `.venv`, `venv`, `.pytest_cache`, `.mypy_cache`,
+`.ruff_cache`, `.gradle`, `test-results`, `playwright-report` (whole ignored
+folders without a git repository of their own), `*.tsbuildinfo`, `*.pyc`,
+`.DS_Store` and `Thumbs.db`. If ftown cannot look, the worktree is retained.
+
+A project can name more of its own; ask its owner first:
+
+```bash
+git config --add ftown.rebuildable "ui/public/generated.wasm"
+```
+
+A plain name counts in every folder, a path from the top of the worktree. `*`
+stands for part of one name, `**` for any folders. A pattern that would hit
+everything or leaves the project is not used, and `.env*` and `.security-notes`
+have to be named exactly.
+
+`ftown worktrees remove <path>` says what would be lost with one worktree of a
+removed session and changes nothing; with `--force` it removes it with
+everything in it. It refuses, also with `--force`, while an agent or a program
+works in the folder, or when that cannot be told (always on Windows).
 
 ## Preview session files
 

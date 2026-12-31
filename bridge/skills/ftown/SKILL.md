@@ -473,9 +473,12 @@ For children that write code, create them with their own worktree:
 `ftown sessions create --parent --worktree [--branch <b>] [--base <ref>]`.
 `ftown sessions remove <id>` retires a bridge-created worktree when it is
 clean and merged or pushed; otherwise it keeps the worktree and says why.
-`--keep-worktree` always keeps it, `--force-worktree` forces removal.
+It also keeps one with files that git ignores, such as `.env` or notes, unless
+they can plainly be built again (`node_modules`, `dist`). `--keep-worktree`
+always keeps it, `--force-worktree` removes it with everything in it.
 Inspect or clean up archived worktrees with `ftown worktrees list` and
-`ftown worktrees prune`.
+`ftown worktrees prune`. `ftown worktrees remove <path>` says what one still
+holds; add `--force` only when none of that is needed any more.
 
 ## Connection and compatibility
 

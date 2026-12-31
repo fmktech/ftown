@@ -1,4 +1,5 @@
 import { sanitizeAttentionText } from './attention-events.js';
+import { FolderFault } from './project-folder.js';
 import type { ProgramState } from './tmux.js';
 import type { Session, SessionBlock, StartFault } from './types.js';
 
@@ -25,6 +26,7 @@ export class StartFailed extends Error {
 
 /** Only what is certain. tmux's "no space for new pane" means its window, for example, and is none of these. */
 export function startFaultOf(error: unknown): StartFault | undefined {
+  if (error instanceof FolderFault) return error.why;
   const { code, cmd, stderr } = (error ?? {}) as { code?: unknown; cmd?: unknown; stderr?: unknown };
   if (code === 'ENOSPC' || /\bno space left on device\b/i.test(String(stderr ?? ''))) return 'disk_full';
   // Only the call of tmux has a command. Without one a file of ftown is meant.
@@ -32,7 +34,7 @@ export function startFaultOf(error: unknown): StartFault | undefined {
   return code === 'EACCES' || code === 'EPERM' ? 'no_permission' : undefined;
 }
 
-const FAULT_WORDS: Record<StartFault, string> = { disk_full: 'the disk is full', no_tmux: 'tmux is missing', no_permission: 'no permission' };
+const FAULT_WORDS: Record<StartFault, string> = { disk_full: 'the disk is full', no_tmux: 'tmux is missing', no_permission: 'no permission', folder_missing: 'the project folder is missing' };
 
 /** For the mail, the board and Hand off. Undefined if a program ran. */
 export function startWords(start: SessionBlock['start']): string | undefined {
@@ -40,6 +42,9 @@ export function startWords(start: SessionBlock['start']): string | undefined {
 }
 
 export const couldNotStart = (reason: string): string => `The program could not be started: ${sanitizeAttentionText(reason, 300) || 'unknown fault'}`;
+
+/** The same for a folder. That one can come back, with a drive that is connected later, for example. */
+export const folderRefusal = (fault: FolderFault): string => `${couldNotStart(fault.message)}${fault.why === 'folder_missing' ? '. As soon as it is back, Rerun works again.' : ''}`;
 
 /** For Remove and Hand off, as long as ftown has not brought the session back. */
 export const STARTING = 'ftown is still starting. Try again in a moment.';

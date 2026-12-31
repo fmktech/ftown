@@ -3,7 +3,7 @@ import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, lstat, rename, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import { bridgeApiFetch } from "./bridge-api";
 import { BRIDGE_HOME, E2E_DIR, UI_BASE_URL } from "./config";
 import { isolatedEnv } from "../../scripts/test-env/real-config-env.mjs";
@@ -49,20 +49,29 @@ export async function inPreviewFrame<R, N>(page: Page, fileName: string, fn: (bo
 }
 
 /**
- * Click a relative preview link that requests a switch-file and wait for the target tab to become selected.
+ * Clicks inside a preview until `result` has the attribute. The result decides, not the end of the click:
  *
  * Chromium routes the trusted pointer click to the embedder <iframe> element (never into the out-of-process
  * sandboxed frame content) when the frame was inserted within ~75ms: Playwright's hit-target check passes in
- * the dashboard, yet the click lands on the embedder and no postMessage is produced. The first attempt can
- * therefore fail with no product bug, so the click plus the tab assertion retry. Repeated attempts are harmless
- * because switching to the already-selected file is a no-op (same effectiveFileName/identity/iframe key), so
- * retries cannot remount or reset the preview.
+ * the dashboard, yet the click lands on the embedder and nothing happens in the preview. So it is tried again.
+ *
+ * And once in CI a click that took its own document off the page never came back, although it had arrived and the
+ * preview had switched. So each click has a limit of its own, well below the one for all attempts.
+ * A click that failed without the result says why in its own words.
  */
-export async function clickPreviewLinkAndExpectSelected(page: Page, fromFileName: string, linkHref: string, toFileName: string): Promise<void> {
+export async function clickInPreview(target: Locator, result: Locator, attribute: string, value: string): Promise<void> {
   await expect(async () => {
-    await page.frameLocator(`iframe[title="Preview: ${fromFileName}"]`).locator(`a[href="${linkHref}"]`).click();
-    await expect(page.getByRole("tab", { name: toFileName, exact: true })).toHaveAttribute("aria-selected", "true", { timeout: 1000 });
+    if (await result.getAttribute(attribute, { timeout: 1_000 }) === value) return;
+    let failed: unknown;
+    await target.click({ timeout: 3_000 }).catch(error => { failed = error; });
+    await expect(result).toHaveAttribute(attribute, value, { timeout: 1_000 }).catch(error => { throw failed ?? error; });
   }).toPass({ timeout: 15_000 });
+}
+
+/** Clicks a relative link to another registered file and waits until its tab is selected. */
+export async function clickPreviewLinkAndExpectSelected(page: Page, fromFileName: string, linkHref: string, toFileName: string): Promise<void> {
+  await clickInPreview(page.frameLocator(`iframe[title="Preview: ${fromFileName}"]`).locator(`a[href="${linkHref}"]`),
+    page.getByRole("tab", { name: toFileName, exact: true }), "aria-selected", "true");
 }
 
 export interface CliOutput { code: number; stdout: string; stderr: string }

@@ -914,7 +914,7 @@ test.describe("mobile preview", () => {
       await page.locator(".xterm").evaluate((element, value) => element.setAttribute("data-made", value), mark);
       await fixture.register(session, fileName);
       const bar = page.getByTestId("terminal-header"), document = documentFrame(page, fileName).getByRole("heading", { name: `Paper ${mark}` }).first();
-      const offered = bar.getByRole("button", { name: "Preview, new", exact: true });
+      const offered = bar.getByRole("tab", { name: "Preview, new", exact: true });
       await expect(offered).toBeVisible({ timeout: 30_000 });
       await expect(page.locator(".xterm")).toBeVisible();
       await offered.tap();
@@ -922,7 +922,10 @@ test.describe("mobile preview", () => {
       await noHorizontalOverflow(page);
       await page.getByRole("tab", { name: "Terminal", exact: true }).tap();
       await expect(page.locator(`.xterm[data-made="${mark}"]`)).toBeVisible();
-      await expect(document).toBeHidden();
+      // The frame itself is asked: WebKit calls the text in a hidden frame visible.
+      const frame = page.locator(`iframe[title="Preview: ${fileName}"]`);
+      await expect(frame).toBeHidden();
+      await expect(frame).toHaveCount(1); // put aside, not thrown away
     } finally {
       await fixture.cleanup();
     }
