@@ -71,19 +71,27 @@ describe('who works in a folder', () => {
     await assert.rejects(programsIn('/w', { ...look, platform: 'win32' }), /does not tell/);
   });
 
-  it('leaves out the person\'s own service manager, which may not tell, and nobody else who does not tell', async (t) => {
+  it('leaves out the person\'s own service manager with a right that ftown lacks, and nobody else who does not tell', async (t) => {
     // systemd --user has one capability more than ftown on newer systems (Ubuntu 26.04), and Linux then keeps its folder from ftown.
-    const proc = await folder(t), uid = 1234, own = process.getuid?.() ?? 0, look = { platform: 'linux' as const, proc, self: 7, uid: own };
-    await mkdir(join(proc, '7')); await symlink('/elsewhere', join(proc, '7/cwd'));
-    await mkdir(join(proc, '8')); await writeFile(join(proc, '8/cwd'), ''); await writeFile(join(proc, '8/comm'), 'systemd\n');
-    const at = (group: string) => writeFile(join(proc, '8/cgroup'), group);
-    const manager = `/user.slice/user-${own}.slice/user@${own}.service/init.scope`;
-    await assert.rejects(programsIn('/w', look), /process 8 \(systemd\) does not tell/);
-    await at(`0::${manager}\n`); assert.deepEqual(await programsIn('/w', look), []);
-    await at(`12:pids:/user.slice\n1:name=systemd:${manager}\n0::${manager}\n`); assert.deepEqual(await programsIn('/w', look), []);
-    for (const other of [`/user.slice/user-${own}.slice/session-3.scope`, `/user.slice/user-${own}.slice/user@${own}.service/app.slice/x.service`, `${manager}/below`, `/user.slice/user@${uid}.service/init.scope`, '/init.scope']) {
-      await at(`0::${other}\n`); await assert.rejects(programsIn('/w', look), /process 8 \(systemd\) does not tell/, other);
-    }
+    const proc = await folder(t), uid = process.getuid?.() ?? 0, look = { platform: 'linux' as const, proc, self: 7, uid };
+    const user = `/user.slice/user-${uid}.slice`, manager = `0::${user}/user@${uid}.service/init.scope\n`, wake = '0000000800000000', none = '0000000000000000';
+    await mkdir(join(proc, '7')); await symlink('/elsewhere', join(proc, '7/cwd')); await mkdir(join(proc, '8')); await writeFile(join(proc, '8/cwd'), '');
+    const status = (pid: number, permitted: string, effective: string) => writeFile(join(proc, `${pid}/status`), `Name:\tx\nCapInh:\t${wake}\nCapPrm:\t${permitted}\nCapEff:\t${effective}\nCapBnd:\t000001ffffffffff\n`);
+    const set = async (group: string | null, theirs: string, ours: string) => { await rm(join(proc, '8/cgroup'), { force: true }); if (group !== null) await writeFile(join(proc, '8/cgroup'), group); await status(8, theirs, none); await status(7, 'ffffffffffffffff', ours); };
+    const leftOut = async (why: string) => assert.deepEqual(await programsIn('/w', look), [], why), refuses = (why: string) => assert.rejects(programsIn('/w', look), /process 8 \(systemd\) does not tell/, why);
+    await writeFile(join(proc, '8/comm'), 'systemd\n');
+
+    await refuses('neither rights nor place are known');
+    await set(manager, wake, none); await leftOut('the manager with one right more');
+    let asked = 0; const second = async (path: string) => { if (path.includes('/7/')) return '/elsewhere'; if (asked++) return '/w/deep'; throw Object.assign(new Error('refused'), { code: 'EACCES' }); };
+    assert.deepEqual(await programsIn('/w', { ...look, readFolder: second }), [8], 'one that tells at the second look');
+    await set(manager, '0000000800000400', '0000000000000400'); await leftOut('ftown has a right itself, the manager that one and one more');
+    await set(manager, '0000000000000400', wake); await leftOut('each has one that the other lacks');
+    for (const [theirs, ours, why] of [[none, none, 'no rights at all'], [wake, wake, 'the same right'], [wake, '0000000800000400', 'fewer than ftown'], ['', none, 'not told'], ['zz', none, 'not a number'], [wake, '', 'its own not told']]) { await set(manager, theirs, ours); await refuses(why); }
+    await set(manager, wake, none); await rm(join(proc, '8/status')); await refuses('no status');
+    await set(manager, wake, none); await rm(join(proc, '7/status')); await refuses('no status of ftown');
+    for (const group of [null, '', `1:name=systemd:${user}/user@${uid}.service/init.scope\n`, `0::${user}/session-3.scope\n`, `0::${user}/user@${uid}.service/app.slice/x.service\n`, `${manager.trim()}/below\n`,
+      `0::/user.slice/user@${uid}1.service/init.scope\n`, `0::/user.slice/xuser@${uid}.service/init.scope\n`, '0::/init.scope\n', '0::/system.slice/ftown-bridge.service\n', '0::/system.slice/other.service\n']) { await set(group, wake, none); await refuses(String(group)); }
   });
 
   it('believes a refusal only when a second look says the same: a program may end or become another in between', async (t) => {
