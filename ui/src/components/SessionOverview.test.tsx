@@ -73,6 +73,19 @@ describe("SessionOverview", () => {
     expect(screen.queryByRole("region", { name: "Needs attention" })).toBeNull();
   });
 
+  it("has the marks and words of the map where the map gives them, and today's signs without it", () => {
+    const manager = managerSession({ brief: undefined, card: card("working", { headline: "Leads" }) });
+    const sessions = [manager, session("one", { name: "One", parentSessionId: "manager", card: card("working", { headline: "Paints" }), requireGreenPr: true })];
+    const agentPart = vi.fn((id: string, part: string) => <i>{`${part} of ${id}`}</i>), draw = (map: boolean) => render(
+      <PullRequestStatusProvider send={send} sessions={sessions} readyBridgeIds={["bridge"]} connected={false}><SessionOverview session={manager} sessions={sessions} now={NOW} agentPart={map ? agentPart : undefined} /></PullRequestStatusProvider>);
+    const words = () => screen.getByRole("region", { name: "Overview: Manager" }).textContent!;
+    draw(true);
+    for (const part of ["mark", "words", "pr", "sign"]) expect(words()).toContain(`${part} of one`);
+    expect(words()).toContain("words of manager Leads"); expect(words()).toContain("Paints"); expect(words()).toContain("4m ago");
+    expect(words()).not.toMatch(/[▸⚠◷○✓✗]/);
+    cleanup(); draw(false); expect(words()).toMatch(/▸.*PR ◷/); expect(words()).not.toContain(" of one");
+  });
+
   it("orders active rows waiting review, then working newest first, then no card", () => {
     const manager = managerSession({ brief: undefined });
     const children = [

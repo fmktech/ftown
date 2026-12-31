@@ -78,12 +78,15 @@ function lastSeen(at: number): string {
 }
 
 const CHECKS = { in_progress: ["clock", "checks are running"], passed: ["check", "checks passed"], failed: ["close", "a check failed"], merged: ["check", "merged"], closed: ["close", "closed"], cancelled: ["clock", "a check was cancelled"] } as const;
+export function pullRequestWords(number: number, status: ReturnType<typeof usePullRequestStatus>) {
+  const state = status?.checks ?? status?.state, [icon, text] = state && state !== "unknown" ? CHECKS[state] : [];
+  return { state: state ?? "unknown", icon, name: `Pull request ${number}${text ? `, ${status!.stale ? "last known: " : ""}${text}` : ""}` };
+}
 export function PullRequestSign({ session, actions }: { session: Session; actions: MapActions }) {
   const pr = parsePullRequestUrl(session.pullRequestUrl), status = usePullRequestStatus(pr?.url ?? "");
   if (!pr) return null;
-  const state = status?.checks ?? status?.state, [icon, text] = state && state !== "unknown" ? CHECKS[state] : [];
-  const name = `Pull request ${pr.number}${text ? `, ${status!.stale ? "last known: " : ""}${text}` : ""}`;
-  return <button type="button" className={`m2-pr m2-pr-${state ?? "unknown"}`} aria-label={name} title={name} onClick={() => actions.openReview(session.id)}><Icon name="pr" small />{pr.number}{icon && <Icon name={icon} small />}</button>;
+  const { state, icon, name } = pullRequestWords(pr.number, status);
+  return <button type="button" className={`m2-pr m2-pr-${state}`} aria-label={name} title={name} onClick={() => actions.openReview(session.id)}><Icon name="pr" small />{pr.number}{icon && <Icon name={icon} small />}</button>;
 }
 
 /** Shows or folds the workers of a manager. */

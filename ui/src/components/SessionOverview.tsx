@@ -1,12 +1,13 @@
 "use client";
 
-import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { Session, SessionBlock, SessionCard, SessionStatus } from "@/types";
 import { HandoffDialog, SessionBlockBadge, type HandoffInput } from "./SessionBlockBadge";
 import { useManagement } from "@/hooks/useManagement";
 import { StillLoading } from "./Later";
 import { isWithParentNotice } from "@/lib/hook-events";
 import { relativeTime } from "@/lib/relative-time";
+import type { TerminalFrame } from "@/hooks/dashboard/useMapView";
 import type { SessionActivity } from "@/hooks/useAllSessionEvents";
 import type { AttentionPrompt } from "../../../bridge/src/attention-prompt-protocol";
 import type { ChildAttentionItem, ChildSessionPrompt } from "./child-attention";
@@ -74,6 +75,8 @@ export interface OverviewSnapshot {
 }
 
 export interface SessionOverviewProps {
+  /** With the map: the lines have its marks, words and signs in place of today's. */
+  agentPart?: TerminalFrame["agent"];
   /** The selected manager session whose children are summarised. */
   session: Session;
   /** All known sessions; children are derived (parentSessionId === session.id). */
@@ -304,26 +307,46 @@ function firstSegment(summary: string): string {
 
 // ───────────────── Styles ─────────────────
 
-const MONO: CSSProperties = { fontFamily: "var(--font-mono)", fontSize: 12 };
-const resetButton: CSSProperties = { background: "none", border: "none", padding: 0, margin: 0, font: "inherit", color: "inherit", textAlign: "left", cursor: "pointer" };
+/** As classes, not at the elements: with the map, app/overview.css says some of it anew. */
 const STYLE_SHEET = `
+.ov-reset{background:none;border:none;padding:0;margin:0;font:inherit;color:inherit;text-align:left;cursor:pointer}
+.ov-mono{font-family:var(--font-mono);font-size:12px}
+.ov-page{padding:16px 16px 32px;max-width:760px;margin:0 auto;display:flex;flex-direction:column;gap:28px}
+.ov-manager{display:flex;align-items:baseline;gap:10px;min-width:0;margin-bottom:8px}
+.ov-manager-name{font-size:13px;font-weight:500;flex-shrink:0}
+.ov-group{margin:0;font-weight:500;color:var(--text-faint)}
+.ov-group[data-accent="true"]{color:var(--status-pending)}
+.ov-glyph{width:12px;flex-shrink:0}
+.ov-name{color:var(--text-primary);font-weight:500;min-width:0;max-width:100%}
+.ov-headline{color:var(--text-muted);flex:1;min-width:0}
+.ov-row[data-loud="true"] .ov-name{font-weight:600}
+.ov-row[data-loud="true"] .ov-headline{color:var(--text-primary)}
+.ov-row[data-open="true"] .ov-cut{overflow-wrap:anywhere}
+.ov-row[data-open="false"] .ov-cut{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ov-tag[data-owner]{color:var(--text-faint)}
+.ov-tag[data-owner="you"]{color:var(--status-pending)}
+.ov-details{margin:2px 0 8px 24px;display:flex;flex-direction:column;gap:2px}
+.ov-details dt{color:var(--text-faint);width:64px;flex-shrink:0}
+.ov-fold{color:var(--text-faint);display:flex;gap:8px;width:100%;padding:3px 4px}
+.ov-plan{display:flex;align-items:baseline;gap:8px;width:100%;padding:5px 4px;font-size:13px}
 .ov-row{border-radius:4px}
 .ov-row:hover,.ov-row:focus-within{background:var(--bg-hover)}
 .ov-age{opacity:0}
 .ov-row:hover .ov-age,.ov-row:focus-within .ov-age,.ov-row[data-open="true"] .ov-age{opacity:1}
-.ov-toggle{padding:5px 4px}
-.ov-action{min-height:36px}
-@media (max-width:767px),(pointer:coarse){.ov-line{flex-wrap:wrap}.ov-action{min-height:44px;min-width:44px}.ov-toggle{flex-wrap:wrap;padding-block:13px;padding-inline-start:24px}.ov-glyph{margin-inline-start:-20px}.ov-headline{flex-basis:7em!important}.ov-toggle + .ov-action{margin-inline-start:16px!important}.ov-row:not([data-open="true"]) .ov-age{display:none}}
+.ov-toggle{display:flex;align-items:baseline;gap:8px;width:100%;min-width:0;padding:5px 4px;font-size:13px;line-height:1.4}
+.ov-action[data-warn]{color:var(--status-pending)}
+.ov-action{flex-shrink:0;min-height:36px;padding:4px 8px;font-size:12px;color:var(--accent)}
+@media (max-width:767px),(pointer:coarse){.ov-line{flex-wrap:wrap}.ov-action{min-height:44px;min-width:44px}.ov-toggle{flex-wrap:wrap;padding-block:13px;padding-inline-start:24px}.ov-glyph{margin-inline-start:-20px}.ov-headline{flex-basis:7em}.ov-toggle + .ov-action{margin-inline-start:16px}.ov-row:not([data-open="true"]) .ov-age{display:none}}
 `;
 
 function GroupLabel({ children, accent = false }: { children: ReactNode; accent?: boolean }) {
-  return <h3 style={{ ...MONO, margin: 0, fontWeight: 500, color: accent ? "var(--status-pending)" : "var(--text-faint)" }}>{children}</h3>;
+  return <h3 className="ov-mono ov-group" data-accent={accent}>{children}</h3>;
 }
 
 function Detail({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div style={{ display: "flex", gap: 8, minWidth: 0 }}>
-      <dt style={{ color: "var(--text-faint)", width: 64, flexShrink: 0 }}>{label}</dt>
+      <dt>{label}</dt>
       <dd style={{ margin: 0, color: "var(--text-secondary)", minWidth: 0, overflowWrap: "anywhere" }}>{children}</dd>
     </div>
   );
@@ -366,7 +389,8 @@ function prRequirementBadge(entry: OverviewEntry): { label: string; color: strin
   return { label: "PR ◷", color: entry.prState === "in_progress" || entry.prUrl ? "var(--status-pending)" : "var(--text-faint)" };
 }
 
-function OverviewRow({ entry, owner, open, onToggle, context, onHandoff }: {
+function OverviewRow({ entry, owner, open, onToggle, context, onHandoff, agentPart }: {
+  agentPart?: SessionOverviewProps["agentPart"];
   entry: OverviewEntry;
   owner?: AttentionOwner;
   open: boolean;
@@ -392,43 +416,47 @@ function OverviewRow({ entry, owner, open, onToggle, context, onHandoff }: {
     : null;
 
   return (
-    <li className="ov-row" data-open={open} style={{ listStyle: "none" }}>
+    <li className="ov-row" data-open={open} data-loud={loud} style={{ listStyle: "none" }}>
       <div className="ov-line" style={{ display: "flex", alignItems: "center", gap: 4, minWidth: 0 }}>
       <button
         type="button"
-        className="ov-toggle"
+        className="ov-reset ov-toggle"
         data-overview-row={entry.id}
         aria-expanded={open}
         onClick={onToggle}
         onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); onToggle(); } }}
-        style={{ ...resetButton, display: "flex", alignItems: "baseline", gap: 8, width: "100%", minWidth: 0, padding: undefined, fontSize: 13, lineHeight: 1.4 }}
       >
-        <span aria-hidden className="ov-glyph" style={{ color: glyphColor, width: 12, flexShrink: 0 }}>{glyph.icon}</span>
-        <span style={{ color: "var(--text-primary)", fontWeight: loud ? 600 : 500, minWidth: 0, maxWidth: "100%", ...(open ? { overflowWrap: "anywhere" } : { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }) }}>{entry.name}</span>
-        <span title={headline} className="ov-headline" style={{ color: loud ? "var(--text-primary)" : "var(--text-muted)", flex: 1, minWidth: 0, ...(open ? { overflowWrap: "anywhere" } : { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }) }}>{headline}</span>
+        {agentPart ? <>
+          <span className="ov-first">{agentPart(entry.id, "mark")}<span className="ov-name ov-cut">{entry.name}</span>{card && <span className="ov-age"><span>{relativeTime(card.updatedAt, now)}</span></span>}{agentPart(entry.id, "pr")}{agentPart(entry.id, "sign")}</span>
+          <span className="ov-second" title={headline}>{agentPart(entry.id, "words")}{headline && <span> {headline}</span>}</span>
+        </> : <>
+        <span aria-hidden className="ov-glyph" style={{ color: glyphColor }}>{glyph.icon}</span>
+        <span className="ov-name ov-cut">{entry.name}</span>
+        <span title={headline} className="ov-headline ov-cut">{headline}</span>
         {entry.block && <SessionBlockBadge block={entry.block} />}
-        {prBadge && <span style={{ ...MONO, color: prBadge.color, flexShrink: 0 }}>{prBadge.label}</span>}
-        {card && <span className="ov-age" style={{ ...MONO, color: "var(--text-faint)", flexShrink: 0 }}>{relativeTime(card.updatedAt, now)}</span>}
-        {owner && <span style={{ ...MONO, color: owner === "you" ? "var(--status-pending)" : "var(--text-faint)", flexShrink: 0 }}>{owner === "you" ? "you" : managerName}</span>}
+        {prBadge && <span className="ov-mono ov-tag" style={{ color: prBadge.color, flexShrink: 0 }}>{prBadge.label}</span>}
+        {card && <span className="ov-mono ov-age" style={{ color: "var(--text-faint)", flexShrink: 0 }}>{relativeTime(card.updatedAt, now)}</span>}
+        {owner && <span className="ov-mono ov-tag" data-owner={owner} style={{ flexShrink: 0 }}>{owner === "you" ? "you" : managerName}</span>}
+        </>}
       </button>
       {forUser && (
-        <button type="button" className="ov-action" aria-label={`${forUser.prompt ? "Answer" : "View"} ${entry.name}`} onClick={event => onOpenAttention(forUser.id, event.currentTarget)} style={{ ...resetButton, flexShrink: 0, padding: "4px 8px", fontSize: 12, color: "var(--accent)" }}>
+        <button type="button" data-first className="ov-reset ov-action" aria-label={`${forUser.prompt ? "Answer" : "View"} ${entry.name}`} onClick={event => onOpenAttention(forUser.id, event.currentTarget)}>
           {forUser.prompt ? "Answer" : "View"}
         </button>
       )}
       {inSession && (
-        <button type="button" className="ov-action" aria-label={`Open session ${entry.name}`} onClick={() => onOpenSession(entry.id)} style={{ ...resetButton, flexShrink: 0, padding: "4px 8px", fontSize: 12, color: "var(--accent)" }}>
+        <button type="button" data-first className="ov-reset ov-action" aria-label={`Open session ${entry.name}`} onClick={() => onOpenSession(entry.id)}>
           Open session
         </button>
       )}
       {entry.block && onHandoff && (
-        <button type="button" className="ov-action" aria-label={`Hand off ${entry.name}`} onClick={onHandoff} style={{ ...resetButton, flexShrink: 0, padding: "4px 8px", fontSize: 12, color: "var(--status-pending)" }}>
+        <button type="button" className="ov-reset ov-action" aria-label={`Hand off ${entry.name}`} onClick={onHandoff} data-warn>
           Hand off
         </button>
       )}
       </div>
       {open && (
-        <dl style={{ ...MONO, margin: "2px 0 8px 24px", display: "flex", flexDirection: "column", gap: 2 }}>
+        <dl className="ov-mono ov-details">
           {entry.block && <Detail label="blocked"><SessionBlockBadge block={entry.block} /></Detail>}
           {stateLabel && <Detail label="state">{stateLabel}</Detail>}
           {card?.state === "blocked" && card.blockedOn && <Detail label="blocked">{card.blockedOn.text}</Detail>}
@@ -438,7 +466,7 @@ function OverviewRow({ entry, owner, open, onToggle, context, onHandoff }: {
                 return (
                   <Detail key={question.id} label="question">
                     {onOpenAttention && !question.inSession ? (
-                      <button type="button" data-attention-open={question.id} onClick={event => onOpenAttention(question.id, event.currentTarget)} style={{ ...resetButton, color: "var(--accent)", textDecoration: "underline", textUnderlineOffset: 2 }}>{label}</button>
+                      <button type="button" data-attention-open={question.id} onClick={event => onOpenAttention(question.id, event.currentTarget)} className="ov-reset ov-question" style={{ color: "var(--accent)", textDecoration: "underline", textUnderlineOffset: 2 }}>{label}</button>
                     ) : label}
                   </Detail>
                 );
@@ -465,7 +493,7 @@ function OverviewRow({ entry, owner, open, onToggle, context, onHandoff }: {
 function OverviewFold({ label, peek, open, onToggle, children }: { label: string; peek?: string; open: boolean; onToggle: () => void; children: ReactNode }) {
   return (
     <section aria-label={label.split(" ")[0]}>
-      <button type="button" data-overview-row="" aria-expanded={open} onClick={onToggle} style={{ ...resetButton, ...MONO, color: "var(--text-faint)", display: "flex", gap: 8, width: "100%", padding: "3px 4px" }}>
+      <button type="button" data-overview-row="" aria-expanded={open} onClick={onToggle} className="ov-reset ov-mono ov-fold">
         <span aria-hidden>{open ? "▾" : "▸"}</span>
         <span>{label}</span>
         {peek && !open && <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}>{peek}</span>}
@@ -555,7 +583,7 @@ export function SessionOverview(props: SessionOverviewProps) {
   const toggleFold = (key: string) => setOpenFolds(current => flip(current, key));
   const rows = (list: OverviewEntry[]) => (
     <ul style={{ margin: 0, padding: 0 }}>
-      {list.map(entry => <OverviewRow key={entry.id} entry={entry} owner={owners.get(entry.id)} open={isOpen(entry.id)} onToggle={() => setToggled(current => flip(current, entry.id))} context={context} onHandoff={props.onHandoff && entry.block ? () => setHandoffEntry(entry) : undefined} />)}
+      {list.map(entry => <OverviewRow key={entry.id} entry={entry} owner={owners.get(entry.id)} open={isOpen(entry.id)} onToggle={() => setToggled(current => flip(current, entry.id))} context={context} agentPart={props.agentPart} onHandoff={props.onHandoff && entry.block ? () => setHandoffEntry(entry) : undefined} />)}
     </ul>
   );
 
@@ -581,16 +609,16 @@ export function SessionOverview(props: SessionOverviewProps) {
   const childName = (id?: string) => entries.find(entry => entry.id === id)?.name ?? id;
 
   return (
-    <section ref={rootRef} aria-label={`Overview: ${managerName}`} onKeyDown={onKeyDown}
+    <section ref={rootRef} className="overview" aria-label={`Overview: ${managerName}`} onKeyDown={onKeyDown}
       style={{ flex: 1, minHeight: 0, overflowY: "auto", background: "var(--bg-base)", color: "var(--text-primary)" }}>
       {handoffEntry && props.onHandoff && (
         <HandoffDialog sessionName={handoffEntry.name} onClose={() => setHandoffEntry(null)} onSubmit={(input) => props.onHandoff!(handoffEntry.id, input)} />
       )}
       <style>{STYLE_SHEET}</style>
-      <div style={{ padding: "16px 16px 32px", maxWidth: 760, margin: "0 auto", display: "flex", flexDirection: "column", gap: 28 }}>
-        <div data-testid="manager-line" style={{ display: "flex", alignItems: "baseline", gap: 10, minWidth: 0, marginBottom: 8 }}>
-          <span style={{ fontSize: 13, fontWeight: 500, flexShrink: 0 }}>{managerName}</span>
-          <SessionCardChip card={session.card} />
+      <div className="ov-page">
+        <div data-testid="manager-line" className="ov-manager">
+          <span className="ov-manager-name">{managerName}</span>
+          {props.agentPart ? <span className="ov-second">{props.agentPart(session.id, "mark")}{props.agentPart(session.id, "words")}{session.card?.headline && <span> {session.card.headline}</span>}</span> : <SessionCardChip card={session.card} />}
         </div>
 
         {props.notice && <p role="status" className={`rounded-md border border-[var(--border-muted)] p-2 text-sm ${props.notice.warn ? "text-[var(--status-pending)]" : "text-[var(--text-primary)]"}`}>{props.notice.message}</p>}
@@ -620,16 +648,15 @@ export function SessionOverview(props: SessionOverviewProps) {
                   const dim = item.state === "done" || item.state === "dropped";
                   const after = item.after.map(id => plan.items.find(other => other.id === id)?.title ?? id);
                   return (
-                    <li key={item.id} className="ov-row" data-open={open} style={{ listStyle: "none" }}>
+                    <li key={item.id} className="ov-row ov-item" data-open={open} style={{ listStyle: "none" }}>
                       <button type="button" data-overview-row="" aria-expanded={open} onClick={() => setToggled(current => flip(current, key))}
-                        onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); setToggled(current => flip(current, key)); } }}
-                        style={{ ...resetButton, display: "flex", alignItems: "baseline", gap: 8, width: "100%", padding: "5px 4px", fontSize: 13 }}>
-                        <span aria-hidden style={{ ...MONO, color: "var(--text-faint)", width: 12, flexShrink: 0 }}>{mark}</span>
-                        <span style={{ ...MONO, color: "var(--text-faint)", flexShrink: 0 }}>{item.id}</span>
+                        onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); setToggled(current => flip(current, key)); } }} className="ov-reset ov-plan">
+                        <span aria-hidden className="ov-mono" style={{ color: "var(--text-faint)", width: 12, flexShrink: 0 }}>{mark}</span>
+                        <span className="ov-mono" style={{ color: "var(--text-faint)", flexShrink: 0 }}>{item.id}</span>
                         <span style={{ color: dim ? "var(--text-faint)" : "var(--text-muted)", flex: 1, minWidth: 0, ...(open ? {} : { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }) }}>{item.title}</span>
                       </button>
                       {open && (
-                        <dl style={{ ...MONO, margin: "2px 0 8px 24px", display: "flex", flexDirection: "column", gap: 2 }}>
+                        <dl className="ov-mono ov-details">
                           <Detail label="after">{after.length > 0 ? `after ${after.join(", ")}${plan.ready.includes(item.id) ? " · ready to start" : ""}` : item.state === "todo" ? "ready to start" : item.state}</Detail>
                           {item.sessionId && <Detail label="session">→ {childName(item.sessionId)}</Detail>}
                           {item.note && <Detail label="note">{item.note}</Detail>}

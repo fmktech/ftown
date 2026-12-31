@@ -3,7 +3,7 @@
 import { WAITS_FOR_STOP } from "@/lib/session-relaunch";
 import { Component, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { DashboardController } from "@/hooks/dashboard/useDashboardController";
-import type { MapFaceProps } from "@/hooks/dashboard/useMapView";
+import type { AgentPart as Part, MapFaceProps } from "@/hooks/dashboard/useMapView";
 import { besides, nextPlace, placesOf, type Place } from "@/hooks/dashboard/sides";
 import type { BoardStart } from "@/hooks/useProjectDirectory";
 import { useMapNews } from "@/hooks/dashboard/useMapNews";
@@ -16,6 +16,7 @@ import { CloudConnectionNotice } from "../CloudConnectionNotice";
 import { ListsNotThere, nothingYet } from "../MissingLists";
 import { openSessionJump } from "../SessionJump";
 import { ProjectMenu, useProjectDialogs, useSessionMenu } from "../SessionMenus";
+import { AgentPart } from "./AgentPart";
 import { aboutAgent } from "./pieces";
 import { managersFor } from "@/lib/session-drop";
 import { CopyStartDetails } from "../StartGuard";
@@ -32,7 +33,7 @@ import { showPane } from "../PhoneTabs";
 import type { PhoneView } from "./phone-places";
 import { StageBar, type StageBarProps } from "./StageBar";
 import type { SurfaceHandle } from "./Surface";
-import type { Camera, MapActions } from "./types";
+import type { Camera, MapActions, MapTile } from "./types";
 import { useDigests } from "./useDigests";
 import { useMapModel } from "./useMapModel";
 import { useReviews } from "./useReviews";
@@ -221,13 +222,13 @@ function WholeMap({ c, view, hidden, inbox }: MapFaceProps) {
   }), []);
   const allWorkers = useCallback((shown: boolean) => setUnfolded(shown ? new Set(now.current.c.sessions.flatMap(session => session.parentSessionId ?? [])) : new Set()), [setUnfolded]);
 
-  const bars = useState(() => [createLive<BarProps>(), createLive<BarProps>()])[0], bands = useState(() => [createLive<AnswerBandProps>(), createLive<AnswerBandProps>()])[0], { setFrame } = view;
+  const bars = useState(() => [createLive<BarProps>(), createLive<BarProps>()])[0], bands = useState(() => [createLive<AnswerBandProps>(), createLive<AnswerBandProps>()])[0], agents = useState(() => createLive<TileOf>())[0], { setFrame } = view;
   const { turnOff } = view;
   useLayoutEffect(() => {
     const net = (part: ReactNode) => <Net onError={() => turnOff("stopped")}>{part}</Net>;
-    setFrame({ bar: bars.map(live => now => net(<LiveBar live={live} now={now} />)), band: bands.map(live => net(<LiveBand live={live} />)), wait: net(<WaitPlace live={bars[1]} left={waited} />) });
+    setFrame({ bar: bars.map(live => now => net(<LiveBar live={live} now={now} />)), band: bands.map(live => net(<LiveBand live={live} />)), wait: net(<WaitPlace live={bars[1]} left={waited} />), agent: (id, part) => net(<LiveAgent live={agents} id={id} part={part} />) });
     return () => setFrame(undefined);
-  }, [bars, bands, setFrame, turnOff]);
+  }, [bars, bands, agents, setFrame, turnOff]);
   const others = (["question", "review", "stuck"] as const).reduce((sum, kind) => sum + model.waiting[kind].filter(id => id !== selectedSessionId && !besideIds.includes(id)).length, 0);
   const lines = useRef([0, 1].map(() => ({ id: null as string | null, line: false }))), [askedLine, setAskedLine] = useState<readonly number[]>([0, 0]);
   useLayoutEffect(() => {
@@ -251,6 +252,9 @@ function WholeMap({ c, view, hidden, inbox }: MapFaceProps) {
         onTerminal: () => { if (isDesktop) side.terminalRef.current?.focus(); /* On a phone that would raise the keyboard. */ } } : undefined);
     }
   });
+
+  // Four parts ask for the same agent. Once for each drawing of the map.
+  useLayoutEffect(() => { const known = new Map<string, MapTile | undefined>(); agents.set(id => { if (!known.has(id)) known.set(id, tileOf(id)); return known.get(id); }); });
 
   const hiddenProjects = [...projectGroups.hiddenProjects].filter(name => projectGroups.projects.has(name)), missing = nothingYet(c);
   const empty = missing ? <>{missing}{!c.connecting && <button type="button" className="m2-way" onClick={reload}>Reconnect</button>}</>
@@ -325,6 +329,11 @@ type Live<T> = ReturnType<typeof createLive<T>>;
 function LiveBar({ live, now }: { live: Live<BarProps>; now: StageBarProps["now"] }) {
   const props = useSyncExternalStore(live.listen, live.get);
   return props ? <StageBar {...props} now={now} /> : null;
+}
+type TileOf = (id: string) => MapTile | undefined;
+function LiveAgent({ live, id, part }: { live: Live<TileOf>; id: string; part: Part }) {
+  const tile = useSyncExternalStore(live.listen, live.get)?.(id);
+  return tile ? <AgentPart tile={tile} part={part} /> : null;
 }
 function LiveBand({ live }: { live: Live<AnswerBandProps> }) {
   const props = useSyncExternalStore(live.listen, live.get);

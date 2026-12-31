@@ -9,8 +9,10 @@ import type { DashboardController } from "./useDashboardController";
 
 export interface MapFaceProps { c: DashboardController; view: MapView; /** A terminal covers the map. */ hidden: boolean; /** Today's Inbox page, for the panel of the map. */ inbox: Omit<ComponentProps<typeof SessionInboxPage>, "open"> }
 type Face = ComponentType<MapFaceProps>;
+/** Of any agent, as on its tile. `null` as long as the map does not know it. */
+export type AgentPart = "mark" | "words" | "pr" | "sign";
 /** For each of the two places. */
-export interface TerminalFrame { bar: readonly ((now: TerminalNow) => ReactNode)[]; /** The open question, below the terminal. */ band: readonly ReactNode[]; /** Where the right terminal is going to stand. */ wait: ReactNode }
+export interface TerminalFrame { bar: readonly ((now: TerminalNow) => ReactNode)[]; /** The open question, below the terminal. */ band: readonly ReactNode[]; /** Where the right terminal is going to stand. */ wait: ReactNode; /** For the lines of the Overview. */ agent: (sessionId: string, part: AgentPart) => ReactNode }
 /** Place on the page, kept in the browser's own entry: `null` is the map, else the open agent. The address does not change. */
 interface Mark { at: string | null; /** This entry was added on top of the map: back leads there. */ above?: true; /** Two agents beside each other, left and right. `at` has the keyboard. */ pair?: Pair }
 export type Pair = readonly [string, string];

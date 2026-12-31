@@ -6,6 +6,7 @@ import type { MapFaceProps, TerminalFrame } from "@/hooks/dashboard/useMapView";
 import { AttentionDraftsProvider } from "../AttentionDrafts";
 import { demoGlance, demoInput, smallDemo } from "./demo";
 import { MapFace } from "./index";
+import { programOf } from "./pieces";
 
 beforeEach(() => { localStorage.clear(); vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} })); vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} }); });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
@@ -135,4 +136,15 @@ describe("the menu of an agent", () => {
     expect(screen.getByRole("alert").textContent).toBe("Session unavailable."); expect(choice.value).toBe("k0");
   });
   it("does not offer it to a manager with workers", () => { open("Kiosk lead"); expect(screen.queryByText("Move under…")).toBeNull(); expect(screen.getByText("Rename")).toBeTruthy(); });
+});
+
+it("gives the Overview the state, the words and the program of an agent as its tile has them", () => {
+  const frame = page(), id = "l0", state = document.querySelector(`[data-tile="${id}"] .m2-state, .m2-row .m2-state`)!;
+  render(<div data-testid="line">{(["mark", "words", "pr", "sign"] as const).map(part => <span key={part}>{frame.agent(id, part)}</span>)}{frame.agent("nobody", "words")}</div>);
+  const line = screen.getByTestId("line"), session = smallDemo().sessions.find(one => one.id === id)!;
+  expect(line.querySelector(".m2-mark")!.getAttribute("class")).toBe(state.querySelector(".m2-mark")!.getAttribute("class"));
+  expect(line.querySelector("b")!.textContent).toBe(state.getAttribute("title"));
+  expect(line.querySelector(".m2-sign")!.getAttribute("aria-label")).toBe(programOf(session));
+  // They stand in a button.
+  expect(line.querySelector("button")).toBeNull(); expect(line.querySelectorAll("b")).toHaveLength(1);
 });
