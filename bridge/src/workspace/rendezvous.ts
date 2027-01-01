@@ -3,7 +3,8 @@ import { openRendezvousDescription, sealRendezvousDescription, workspaceRendezvo
 import { BrokerCooldownError } from './pq/broker-gate.js';
 import { RendezvousBroker, RendezvousBrokerError, waitForRendezvous, type BrokerIdentity } from './rendezvous-client.js';
 import { loadWorkspaceRendezvousKey } from './device.js';
-import { createSignalRelay, type SignalRelay } from './bridge-signal-relay.js';
+import { createSignalRelay, type SignalRelay, type SignalTopic } from './bridge-signal-relay.js';
+import { MembershipRenewal } from './membership-renewal.js';
 import {
   exactRecord, newSignalId, parseSignal, rendezvousAddress, rendezvousAuthority, rendezvousCapabilityDigest, rendezvousNamespace,
   sharedDelay, signalId, SIGNAL_TTL_MS, type SignalFrame, type SignalReceipt,
@@ -52,10 +53,10 @@ interface Options {
   linked(): string[];
   introduce(viaEndpointId: string, message: Introduction, signal: AbortSignal): Promise<unknown>;
   /** Replaces the relay used for bridge-to-bridge signals; null disables it. */
-  signalRelay?: ((onFrame: (frame: SignalFrame, peer: string) => void) => SignalRelay) | null;
+  signalRelay?: ((onFrame: (frame: SignalFrame, peer: string, topic?: SignalTopic) => void) => SignalRelay) | null;
 }
 
-interface Context {
+export interface RendezvousContext {
   roster: WorkspaceSnapshot;
   self: WorkspaceMember;
   address: string;
@@ -96,6 +97,7 @@ export class WorkspaceRendezvous {
   private removedBefore?: ReadonlySet<string>;
   private repeating = false;
   private readonly relay?: SignalRelay;
+  private readonly renewal?: MembershipRenewal;
 
   constructor(private readonly options: Options) {
     if (workspaceRendezvousCryptoAvailable() && !options.localOnly && options.brokerOrigin) {
@@ -103,16 +105,21 @@ export class WorkspaceRendezvous {
       catch { /* An unavailable broker cannot prevent local bridge startup. */ }
     }
     if (this.broker && options.signalRelay !== null) {
-      const onFrame = (frame: SignalFrame) => {
-        this.relayed(frame).catch((error: unknown) => { console.error('[Bridge] Handling a relayed signal failed:', error); });
+      const onFrame = (frame: SignalFrame, _peer: string, topic: SignalTopic = 'rendezvous-signal') => {
+        const handled = topic === 'workspace-membership' ? this.renewal?.receive(frame) : this.relayed(frame);
+        handled?.catch((error: unknown) => { console.error('[Bridge] Handling a relayed signal failed:', error); });
       };
       try { this.relay = options.signalRelay ? options.signalRelay(onFrame) : createSignalRelay({ brokerOrigin: options.brokerOrigin!, onFrame }); }
       catch { /* The broker mailbox remains available. */ }
+      if (this.relay) this.renewal = new MembershipRenewal({
+        dataDir: options.dataDir, signingKey: options.signingKey, relay: this.relay,
+        current: () => this.context(), expired: () => this.context(true), signal: this.stop.signal,
+      });
     }
   }
 
   /** While some bridge is unlinked, subscribe the relay to every other bridge that holds a broker grant. */
-  private syncRelay(context: Context | null, needed: boolean): void {
+  private syncRelay(context: RendezvousContext | null, needed: boolean): void {
     if (!this.relay || this.stop.signal.aborted) return;
     if (!context?.brokerIdentity || !needed) { this.relay.update(null, []); return; }
     const peers = context.roster.members.flatMap(member => member.id !== context.self.id && member.role === 'bridge' &&
@@ -137,12 +144,13 @@ export class WorkspaceRendezvous {
 
   get publicIceAllowed(): boolean { return !this.options.localOnly; }
 
-  private context(): Context | null {
+  /** Nothing without a valid lease. Only the renewal asks for the context of an expired one, and nothing else may use that. */
+  private context(expired = false): RendezvousContext | null {
     if (!workspaceRendezvousCryptoAvailable()) return null;
     try {
       const roster = this.options.snapshot();
       const self = roster.members.find(member => member.id === this.options.memberId);
-      if (roster.leaseUntil <= Date.now() || !self || self.role !== 'bridge') return null;
+      if ((roster.leaseUntil <= Date.now()) !== expired || !self || self.role !== 'bridge') return null;
       const identity: LocalIdentity | null = loadWorkspaceRendezvousKey(this.options.dataDir);
       if (!identity || identity.publicKey !== self.rendezvousEncryptionKey) return null;
       const address = rendezvousAddress(roster.workspaceId, self.id);
@@ -153,11 +161,11 @@ export class WorkspaceRendezvous {
     } catch { return null; }
   }
 
-  private member(context: Context, id: string): WorkspaceMember | undefined {
+  private member(context: RendezvousContext, id: string): WorkspaceMember | undefined {
     return context.roster.members.find(member => member.id === id && member.role === 'bridge');
   }
 
-  private addressedMember(context: Context, address: string): WorkspaceMember | undefined {
+  private addressedMember(context: RendezvousContext, address: string): WorkspaceMember | undefined {
     return context.roster.members.find(member => member.role === 'bridge' &&
       rendezvousAddress(context.roster.workspaceId, member.id) === address);
   }
@@ -385,7 +393,7 @@ export class WorkspaceRendezvous {
     finally { this.activeInbound--; }
   }
 
-  private async answerOffer(context: Context, offer: SignalFrame, publicIce: boolean): Promise<SignalFrame | null> {
+  private async answerOffer(context: RendezvousContext, offer: SignalFrame, publicIce: boolean): Promise<SignalFrame | null> {
     const peer = this.addressedMember(context, offer.from);
     if (!peer?.rendezvousEncryptionKey || offer.type !== 'offer' || offer.to !== context.address) return null;
     const now = Date.now();
@@ -438,7 +446,11 @@ export class WorkspaceRendezvous {
     while (!this.stop.signal.aborted) {
       try {
         const context = this.context();
-        if (!context?.brokerIdentity) this.syncRelay(context, false);
+        if (!context?.brokerIdentity) {
+          const expired = this.renewal && this.context(true);
+          if (expired) await this.renewal!.renew(expired);
+          else this.syncRelay(null, false);
+        }
         if (context?.brokerIdentity) {
           await this.refreshGrants().catch(() => undefined);
           const linked = new Set(this.options.linked());
@@ -466,7 +478,7 @@ export class WorkspaceRendezvous {
     }
   }
 
-  private async pollOffers(context: Context, identity: BrokerIdentity, received: SignalReceipt[]): Promise<SignalReceipt[]> {
+  private async pollOffers(context: RendezvousContext, identity: BrokerIdentity, received: SignalReceipt[]): Promise<SignalReceipt[]> {
     const frames = await this.broker!.poll(identity, 'offer', received, this.stop.signal);
     const processed = await Promise.all(frames.map(async frame => {
       try {

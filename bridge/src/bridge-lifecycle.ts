@@ -53,6 +53,16 @@ async function running(target: NonNullable<ReturnType<typeof pointer>>, given?: 
   if (state?.pid === target.pid && typeof state.ready === 'boolean') return state as { pid: number; ready: boolean; version?: string; restart?: boolean };
 }
 
+/** A bridge whose workspace lease is over runs, but no other computer can reach it. Says so, or nothing when that is not known. */
+async function expiredAccess(dataDir: string): Promise<string | undefined> {
+  try {
+    const roster = (await import('./workspace/authority.js')).readWorkspace(dataDir);
+    if (roster && roster.leaseUntil <= Date.now())
+      return `Other computers cannot reach it: its workspace access ended on ${new Date(roster.leaseUntil).toLocaleString()} while it was away. ` +
+        'It renews this by itself as soon as one of your other computers answers.';
+  } catch { /* The bridge itself reports a workspace that cannot be read. */ }
+}
+
 function alive(pid: number): boolean {
   try { process.kill(pid, 0); return true; }
   catch (error) { return (error as NodeJS.ErrnoException).code !== 'ESRCH'; }
@@ -113,6 +123,8 @@ export async function runBridgeStart(argv: string[], launch: (args: string[]) =>
   const existing = pointer(paths);
   if (existing && await running(existing, askState(existing, STARTING_MS))) {
     console.log(`Bridge already running (PID ${existing.pid}).`);
+    const expired = await expiredAccess(paths.dataDir);
+    if (expired) console.log(expired);
     const option = args.filter(arg => arg === '--allow-updates' || arg === '--no-allow-updates').at(-1);
     if (option) console.log(`${option} was not applied. To apply it, run ftown restart ${option}.`);
     return 0;

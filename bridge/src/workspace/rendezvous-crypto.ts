@@ -56,9 +56,12 @@ function description(value: unknown): RendezvousDescription | null {
   return { pairId: value.pairId, sdp: value.sdp };
 }
 
-function associatedData(workspaceId: string, frame: SignalHeader): Buffer {
+/** What a sealed body is for. It is part of the signed and encrypted context, so a body of one kind never opens as another. */
+type SealedKind = 'rendezvous/description' | 'membership/renewal';
+
+function associatedData(kind: SealedKind, workspaceId: string, frame: SignalHeader): Buffer {
   return Buffer.from(JSON.stringify([
-    'ftown/workspace/rendezvous/description/v1', workspaceId, frame.type, frame.from, frame.to, frame.id, frame.expiresAt,
+    `ftown/workspace/${kind}/v1`, workspaceId, frame.type, frame.from, frame.to, frame.id, frame.expiresAt,
   ]));
 }
 
@@ -70,13 +73,8 @@ function cipherKey(secret: Buffer, aad: Buffer): Buffer {
   return Buffer.from(hkdfSync('sha512', secret, Buffer.alloc(0), aad, 32));
 }
 
-export function sealRendezvousDescription(
-  workspaceId: string, frame: SignalHeader, content: RendezvousDescription, signingKey: string, recipientKey: string,
-): SignalFrame {
-  const parsed = description(content);
-  if (!parsed) throw new Error('Invalid rendezvous description');
-  const body = Buffer.from(parsed.pairId + parsed.sdp);
-  const aad = associatedData(workspaceId, frame);
+function seal(kind: SealedKind, workspaceId: string, frame: SignalHeader, body: Buffer, signingKey: string, recipientKey: string): SignalFrame {
+  const aad = associatedData(kind, workspaceId, frame);
   const signature = decodeSignalBytes(signPq(signingKey, signingInput(aad, body)), ML_DSA_BYTES);
   if (!signature) throw new Error('Invalid rendezvous signing key');
   const { ciphertext, sharedKey } = encapsulate(kemPublicKey(recipientKey));
@@ -85,19 +83,17 @@ export function sealRendezvousDescription(
   cipher.setAAD(aad);
   const encrypted = Buffer.concat([cipher.update(signature), cipher.update(body), cipher.final()]);
   const payload = Buffer.concat([ciphertext, nonce, cipher.getAuthTag(), encrypted]);
-  if (payload.length > MAX_SIGNAL_CIPHERTEXT_BYTES) throw new Error('Rendezvous description exceeds limit');
+  if (payload.length > MAX_SIGNAL_CIPHERTEXT_BYTES) throw new Error('Sealed workspace signal exceeds limit');
   return { ...frame, sealed: payload.toString('base64url') };
 }
 
-export function openRendezvousDescription(
-  workspaceId: string, candidate: SignalFrame, decryptionKey: string, senderKey: string,
-): RendezvousDescription | null {
+function open(kind: SealedKind, workspaceId: string, candidate: SignalFrame, decryptionKey: string, senderKey: string): Buffer | null {
   const frame = parseSignal(candidate);
   if (!frame) return null;
   const overhead = ML_KEM_BYTES + NONCE_BYTES + TAG_BYTES;
   const payload = decodeSignalBytes(frame.sealed, overhead + ML_DSA_BYTES + 1, MAX_SIGNAL_CIPHERTEXT_BYTES);
   if (!payload) return null;
-  const aad = associatedData(workspaceId, frame);
+  const aad = associatedData(kind, workspaceId, frame);
   try {
     const secret = decapsulate(createPrivateKey(decryptionKey), payload.subarray(0, ML_KEM_BYTES));
     const nonceEnd = ML_KEM_BYTES + NONCE_BYTES;
@@ -107,6 +103,36 @@ export function openRendezvousDescription(
     const clear = Buffer.concat([cipher.update(payload.subarray(overhead)), cipher.final()]);
     const body = clear.subarray(ML_DSA_BYTES);
     if (!verifyPq(senderKey, signingInput(aad, body), clear.subarray(0, ML_DSA_BYTES).toString('base64url'))) return null;
-    return description({ pairId: body.subarray(0, 36).toString('utf8'), sdp: body.subarray(36).toString('utf8') });
+    return body;
   } catch { return null; }
+}
+
+export function sealRendezvousDescription(
+  workspaceId: string, frame: SignalHeader, content: RendezvousDescription, signingKey: string, recipientKey: string,
+): SignalFrame {
+  const parsed = description(content);
+  if (!parsed) throw new Error('Invalid rendezvous description');
+  return seal('rendezvous/description', workspaceId, frame, Buffer.from(parsed.pairId + parsed.sdp), signingKey, recipientKey);
+}
+
+export function openRendezvousDescription(
+  workspaceId: string, candidate: SignalFrame, decryptionKey: string, senderKey: string,
+): RendezvousDescription | null {
+  const body = open('rendezvous/description', workspaceId, candidate, decryptionKey, senderKey);
+  return body && description({ pairId: body.subarray(0, 36).toString('utf8'), sdp: body.subarray(36).toString('utf8') });
+}
+
+/** A message about the signed member list. The caller checks the value: this proves only who sent it and keeps it from the relay. */
+export function sealMembershipMessage(
+  workspaceId: string, frame: SignalHeader, content: unknown, signingKey: string, recipientKey: string,
+): SignalFrame {
+  return seal('membership/renewal', workspaceId, frame, Buffer.from(JSON.stringify(content)), signingKey, recipientKey);
+}
+
+export function openMembershipMessage(
+  workspaceId: string, candidate: SignalFrame, decryptionKey: string, senderKey: string,
+): unknown {
+  const body = open('membership/renewal', workspaceId, candidate, decryptionKey, senderKey);
+  if (!body) return null;
+  try { return JSON.parse(body.toString('utf8')) as unknown; } catch { return null; }
 }
