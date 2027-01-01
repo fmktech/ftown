@@ -13,6 +13,8 @@ import { recordRestart } from './bridge-restart.js';
 import { restartBridge, runBridgeStart, hasEnded, stopBridge } from './bridge-lifecycle.js';
 import { resolveFtownHome } from './ftown-home.js';
 import { configureUpdateOptions, updateLaunch } from './update-options.js';
+import { createSigningKey, digest, installWriter, put, transaction } from './workspace/authority.js';
+import { localWorkspaceMember } from './workspace/device.js';
 
 const posix = { skip: process.platform === 'win32' };
 const launch = async () => assert.fail('must not start attached');
@@ -68,6 +70,22 @@ test('says that an update option was not applied to a bridge that already runs',
 });
 
 const TOKEN = 'a'.repeat(64);
+
+test('start says why other computers cannot reach a bridge whose workspace lease is over', posix, async t => {
+  const bridge = await runningBridge(t, { status: 202, body: {} });
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const recovery = createSigningKey();
+  const member = await localWorkspaceMember(bridge.dir, digest(Buffer.from(recovery.publicKey, 'base64url')));
+  const { leaseUntil } = installWriter(bridge.dir, recovery, member, 'strict');
+  // Without the key it is a computer that only follows the list, and cannot renew its own lease.
+  transaction(bridge.dir, db => put(db, 'writer', null));
+  const start = (() => assert.fail('must not start a second bridge')) as unknown as typeof spawn;
+  assert.equal(await runBridgeStart(['--data-dir', bridge.dir], launch, true, start), 0);
+  assert.doesNotMatch(bridge.printed(), /cannot reach/);
+  t.mock.timers.setTime(leaseUntil + 1_000);
+  assert.equal(await runBridgeStart(['--data-dir', bridge.dir], launch, true, start), 0);
+  assert.match(bridge.printed(), /already running .*\nOther computers cannot reach it: its workspace access ended on /);
+});
 
 /** A stand-in for the running bridge that records what the command sends. */
 async function runningBridge(t: TestContext, reply: { status: number; body: object }, state: object = { restart: true }, onRestart = () => {}, starting: () => boolean | Promise<boolean> = () => false) {

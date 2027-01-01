@@ -26,6 +26,7 @@ bridge/src/direct-shell.test.ts | runs a real Windows PTY with quoted arguments
 
 # This job has no program of the relay. The tests run in the job unit-tests.
 bridge/src/workspace/browser-relay.integration.test.ts | writer approval, replica sessions and independent live revocation over a real relay
+bridge/src/workspace/membership-renewal.integration.test.ts | a bridge that was away renews its expired lease through a real relay, with a removed bridge in its old list
 bridge/src/workspace/relay-isolation.test.ts | a bridge renews its scoped channels in bounded batches after adding peers
 bridge/src/workspace/relay-isolation.test.ts | a party gets no presence or history on its own pair channel
 bridge/src/workspace/relay-isolation.test.ts | an account-mode connection is refused on relay channels

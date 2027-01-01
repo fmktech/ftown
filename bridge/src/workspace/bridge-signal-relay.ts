@@ -2,6 +2,9 @@ import { BrokerCooldownError } from './pq/broker-gate.js';
 import { RelayClient, RelayAuthorizationError, RELAY_MAX_PEERS, type RelayChannel, type RelayClientOptions } from './pq/relay-client.js';
 import { exactRecord, parseSignal, sharedDelay, type SignalFrame } from './rendezvous-wire.js';
 
+/** What a frame is for. Older bridges ignore the topics they do not know. */
+export type SignalTopic = 'rendezvous-signal' | 'workspace-membership';
+
 /**
  * Bridge-to-bridge rendezvous signals over the workspace relay, so an idle bridge can be dialled without polling the
  * hosted broker. Frames carry the same sealed, signed offers and answers as the broker mailbox; the receiver still
@@ -12,7 +15,7 @@ export interface SignalRelay {
   ready(peer: string): boolean;
   /** Resolves true once subscribed to `peer`, or false after `timeoutMs` or when no connection is under way. */
   whenReady(peer: string, timeoutMs: number): Promise<boolean>;
-  publish(peer: string, frame: SignalFrame): Promise<void>;
+  publish(peer: string, frame: SignalFrame, topic?: SignalTopic): Promise<void>;
   /** Keep the relay subscribed to exactly these peers under this identity. Cheap when nothing changed. */
   update(identity: { namespace: string; peer: string; secret: string } | null, peers: string[]): void;
   close(): void;
@@ -20,7 +23,7 @@ export interface SignalRelay {
 
 export interface SignalRelayOptions {
   brokerOrigin: string;
-  onFrame(frame: SignalFrame, peer: string): void;
+  onFrame(frame: SignalFrame, peer: string, topic: SignalTopic): void;
   fetch?: RelayClientOptions['fetch'];
   websocket?: unknown;
   /** Delay before reconnecting after a failure; doubles per failure up to `maxRetryMs`. */
@@ -29,7 +32,7 @@ export interface SignalRelayOptions {
   client?: (options: RelayClientOptions) => Pick<RelayClient, 'connect' | 'close'>;
 }
 
-const WIRE_TYPE = 'rendezvous-signal';
+const TOPICS: readonly unknown[] = ['rendezvous-signal', 'workspace-membership'] satisfies SignalTopic[];
 
 export function createSignalRelay(options: SignalRelayOptions): SignalRelay {
   const retryMs = options.retryMs ?? 30_000;
@@ -67,10 +70,10 @@ export function createSignalRelay(options: SignalRelayOptions): SignalRelay {
         waiters.add(check);
       });
     },
-    async publish(peer, frame) {
+    async publish(peer, frame, topic = 'rendezvous-signal') {
       const channel = channels.get(peer);
       if (!channel || !ready.has(peer)) throw new Error('Signal relay unavailable');
-      await channel.publish({ type: WIRE_TYPE, frame });
+      await channel.publish({ type: topic, frame });
     },
     update(identity, peers) {
       if (closed) return;
@@ -100,9 +103,9 @@ export function createSignalRelay(options: SignalRelayOptions): SignalRelay {
         for (const channel of list) {
           channels.set(channel.peer, channel);
           channel.onPublication(data => {
-            if (!exactRecord(data, ['type', 'frame']) || data.type !== WIRE_TYPE) return;
+            if (!exactRecord(data, ['type', 'frame']) || !TOPICS.includes(data.type)) return;
             const frame = parseSignal(data.frame);
-            if (frame && frame.from === channel.peer && frame.to === identity.peer) options.onFrame(frame, channel.peer);
+            if (frame && frame.from === channel.peer && frame.to === identity.peer) options.onFrame(frame, channel.peer, data.type as SignalTopic);
           });
           void channel.ready().then(() => {
             if (client === source && channels.get(channel.peer) === channel) { ready.add(channel.peer); notify(); }
